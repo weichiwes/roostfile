@@ -1,0 +1,286 @@
+"""Checks an unzipped portable copy of Roostfile on a real Windows machine.
+
+Run it with the copy's own Python, on a throwaway copy of the unzipped folder:
+
+    <copy>\\runtime\\python.exe windows_check.py <copy> <out folder>
+
+It works only with the made-up study demo inside that copy, except for one
+read-only look for WeChat and QQ file folders, which notes where they are and
+how many files they hold, never what is in them. Every step is independent: a
+failure is written down and the next step still runs.
+
+Two kinds of output, kept apart on purpose:
+- <out>\\local\\: details and screenshots, for the person at this computer only.
+  They can show folder names and the machine's setup, so they never leave it.
+- <out>\\check.log: pass or fail, timings and error text, with every local path
+  and the user name masked. This is the only file meant to be sent anywhere.
+
+A test run's output can be masked the same way before it is shared:
+
+    <copy>\\runtime\\python.exe windows_check.py --clean-log <raw log> <clean log> <copy>
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+
+def masker(*roots):
+    """Replaces this computer's paths and user name in text with placeholders."""
+    pairs = [(str(Path(root).resolve()), "<APP>" if index == 0 else "<OUT>") for index, root in enumerate(roots) if root]
+    pairs.append((str(Path(__file__).resolve().parent), "<TOOLS>"))
+    home, user = str(Path.home()), os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    # Up to a quote or the end of the line: folder names can hold spaces, and too much masked beats too little.
+    drive_path = re.compile(r"(?i)\b[a-z]:[\\/][^\n\"'<>|]*")
+
+    def mask(text):
+        for value, placeholder in pairs:
+            text = text.replace(value, placeholder).replace(value.replace("\\", "/"), placeholder)
+        text = text.replace(home, "<HOME>")
+        text = drive_path.sub("<PATH>", text)
+        return re.sub(rf"\b{re.escape(user)}\b", "<USER>", text) if len(user) > 2 else text
+    return mask
+
+
+if sys.argv[1:2] == ["--clean-log"]:
+    raw, clean, app_root = sys.argv[2], sys.argv[3], sys.argv[4]
+    text = Path(raw).read_text(encoding="utf-8", errors="replace")
+    Path(clean).write_text(masker(app_root)(text), encoding="utf-8")
+    sys.exit(0)
+
+APP = Path(sys.argv[1]).resolve()
+OUT = Path(sys.argv[2]).resolve()
+LOCAL = OUT / "local"
+LOCAL.mkdir(parents=True, exist_ok=True)
+sys.path[:0] = [str(APP / ".vendor"), str(APP)]
+mask = masker(APP, OUT)
+
+results = []
+
+
+def step(name, shareable=()):
+    """shareable: keys of the step's result that are safe to send, because they describe the made-up demo, not this computer."""
+    def wrap(function):
+        started = time.perf_counter()
+        try:
+            detail = function()
+            results.append({"step": name, "ok": True, "seconds": round(time.perf_counter() - started, 2), "detail": detail,
+                            "shared": {key: detail[key] for key in shareable if isinstance(detail, dict) and key in detail}})
+        except Exception:
+            error = traceback.format_exc()
+            results.append({"step": name, "ok": False, "seconds": round(time.perf_counter() - started, 2), "detail": error,
+                            "shared": {"error": mask(error)}})
+        return function
+    return wrap
+
+
+@step("environment")
+def _():
+    return {"windows": platform.platform(), "python": sys.version, "app": str(APP)}
+
+
+import desktop_app as ui  # noqa: E402  (after the path is set)
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtGui import QFontDatabase, QGuiApplication  # noqa: E402
+
+app = ui.QApplication(sys.argv[:1])
+app.setStyle("Fusion")
+app.setStyleSheet(ui.STYLE)
+
+
+def wait(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.02)
+
+
+@step("fonts and screen")
+def _():
+    ui.load_local_fonts()
+    families = set(QFontDatabase.families())
+    screen = QGuiApplication.primaryScreen()
+    return {"yahei": any("YaHei" in name for name in families), "segoe": any("Segoe UI" in name for name in families),
+            "screen": f"{screen.size().width()}x{screen.size().height()} @ {screen.devicePixelRatio()}"}
+
+
+@step("text recognition available", ("available",))
+def _():
+    import ocr
+    return {"available": ocr.available()}
+
+
+window = None
+
+
+@step("study demo opens", ("files", "pages"))
+def _():
+    global window
+    from study_demo import prepare_study_demo
+    prepare_study_demo(ui.BASE, "zh")
+    window = ui.ArchiveWindow(demo="study", language_override="zh")
+    window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+    window.resize(1440, 900)
+    window.show()
+    wait(1.5)
+    window.grab().save(str(LOCAL / "00-home.png"))
+    return {"files": window.core.stats()["total"], "pages": list(window.study_pages)}
+
+
+def shoot(key, size, name, before=None):
+    window.resize(*size)
+    if before:
+        before()
+    started = time.perf_counter()
+    window.select_place(f"study:{key}")
+    opened = round(time.perf_counter() - started, 2)
+    wait(2.5)
+    window.grab().save(str(LOCAL / name))
+    return {"open_seconds": opened, "png": name}
+
+
+for index, key in enumerate(("checklist", "versions", "timeline", "report"), 1):
+    step(f"page {key} at 1440x900", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1440, 900), f"{index:02d}-{key}-1440.png"))
+    step(f"page {key} at 1100x700", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1100, 700), f"{index:02d}-{key}-1100.png"))
+
+
+@step("checklist from the civil-service template", ("open_seconds",))
+def _():
+    page = window.study_pages["checklist"]
+    page.new_list("civil_review")
+    return shoot("checklist", (1440, 900), "11-checklist-civil.png")
+
+
+@step("exam routes for kaoyan, guokao and shengkao", ("open_seconds", "exported"))
+def _():
+    page = window.study_pages["timeline"]
+    for preset in ("kaoyan", "guokao", "shengkao"):
+        page.add_route(preset)
+    detail = shoot("timeline", (1440, 900), "12-timeline-routes.png")
+    before = set(LOCAL.glob("*.png"))
+    page.export_to(str(LOCAL))
+    detail["exported"] = len(set(LOCAL.glob("*.png")) - before)
+    return detail
+
+
+@step("year in files long picture", ("exported",))
+def _():
+    page = window.study_pages["report"]
+    before = set(LOCAL.glob("*.png"))
+    page.export_to(str(LOCAL))
+    return {"exported": len(set(LOCAL.glob("*.png")) - before)}
+
+
+@step("search: text inside a zip, a scanned-looking PDF, and many copies", ("高斯定理", "页表", "六级"))
+def _():
+    core = window.core
+    found = {word: [row["name"] for row in core.search_page(word, limit=10)["rows"]] for word in ("高斯定理", "页表", "六级")}
+    assert "往年卷.zip" in found["高斯定理"], found
+    assert any("王道" in name for name in found["页表"]), found
+    return found
+
+
+@step("words read from demo pictures (Windows text recognition)", ("skipped", "id_card_ok", "offer_date_ok"))
+def _():
+    import ocr
+    import study_timeline
+    if not ocr.available():
+        return {"skipped": "text recognition is not available on this machine"}
+    sample = ui.BASE / "demo-files" / "zh-study"
+    card = ocr.read_image(sample / "证件" / "身份证正面.jpg")
+    offer = ocr.read_image(sample / "求职" / "录用意向书截图.png")
+    dates = study_timeline.extract_dates(offer)
+    return {"id_card_text": card, "offer_text": offer, "dates_from_offer": dates,
+            "id_card_ok": "身份证" in card.replace(" ", ""), "offer_date_ok": any(item.get("start") == "2026-12-15" for item in dates)}
+
+
+@step("WeChat and QQ file folders on this computer (read-only: where and how many)")
+def _():
+    from chat_inbox import chat_folders
+    found = []
+    for folder in chat_folders():
+        count = 0
+        for _, _, files in os.walk(folder["path"]):
+            count += len(files)
+            if count > 50000:
+                break
+        found.append({"app": folder["app"], "path": str(folder["path"]), "files": count})
+    return found
+
+
+@step("busy detection runs", ("user_is_busy",))
+def _():
+    from background import user_is_busy
+    return {"user_is_busy": user_is_busy()}
+
+
+@step("connected tools (MCP) answer over stdio", ("tools", "search_total"))
+def _():
+    data = window.core.data_dir
+    (data / "ui-state.json").write_text(json.dumps({"mcp": True}), encoding="utf-8")
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_files", "arguments": {"query": "六级"}}},
+    ]
+    feed = "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages)
+    done = subprocess.run([sys.executable, str(APP / "mcp_server.py"), "--data", str(data)], input=feed.encode("utf-8"),
+                          capture_output=True, timeout=60)
+    replies = [json.loads(line) for line in done.stdout.decode("utf-8").splitlines() if line.strip()]
+    search = next(reply for reply in replies if reply.get("id") == 3)
+    found = json.loads(search["result"]["content"][0]["text"])
+    return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"]}
+
+
+@step("real start: demo-study launched as people do, still running 15 s later", ("still_running_after_15s",))
+def _():
+    if window is not None:
+        window.hide()
+    pythonw = APP / "runtime" / "pythonw.exe"
+    process = subprocess.Popen([str(pythonw if pythonw.is_file() else sys.executable), str(APP / "desktop_app.py"), "--demo-study"], cwd=str(APP))
+    try:
+        wait(15)
+        # No screenshot here: the screen may show the person's own windows.
+        alive = process.poll() is None
+        assert alive, f"stopped with code {process.poll()}"
+        return {"still_running_after_15s": alive}
+    finally:
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def report():
+    passed = f"{sum(r['ok'] for r in results)} of {len(results)} steps passed."
+    # Everything, for the person at this computer.
+    (LOCAL / "report.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    lines = ["# Roostfile Windows check (stays on this computer)", "", passed, ""]
+    for result in results:
+        lines += [f"## {'OK' if result['ok'] else 'FAILED'} · {result['step']} ({result['seconds']} s)", "", "```",
+                  json.dumps(result["detail"], ensure_ascii=False, indent=2, default=str) if not isinstance(result["detail"], str) else result["detail"], "```", ""]
+    (LOCAL / "report.md").write_text("\n".join(lines), encoding="utf-8")
+    # Only results about the made-up demo and masked errors, safe to send.
+    shared = [passed, ""]
+    for result in results:
+        shared.append(f"{'OK    ' if result['ok'] else 'FAILED'} {result['step']} ({result['seconds']} s)")
+        if result["shared"]:
+            shared.append("       " + mask(json.dumps(result["shared"], ensure_ascii=False, default=str)).replace("\\n", "\n       "))
+    (OUT / "check.log").write_text("\n".join(shared) + "\n", encoding="utf-8")
+    print(f"{passed} Shareable log: {OUT / 'check.log'}  Local details: {LOCAL}")
+
+
+report()
+if window is not None:
+    window.close()
+ui.ocr.release()
+sys.exit(0 if all(r["ok"] for r in results) else 1)

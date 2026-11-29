@@ -103,6 +103,19 @@ class ArchiveTextTests(Scratch):
         info.filename = "already.pdf"
         self.assertEqual(_zip_name(info), "already.pdf")
 
+    def test_look_alike_radicals_from_pdfs_are_searchable(self):
+        """PDF text often has the radicals ⻚ and ⽂ where 页 and 文 were meant."""
+        from core import _clean_text, _normal
+        self.assertEqual(_clean_text("3.2 \u2eda表与地址变换，此\u2f42件"), "3.2 页表与地址变换，此文件")
+        self.assertEqual(_normal("\u2eda表"), "页表")
+        source = self.root / "pdfs"
+        source.mkdir()
+        (source / "lecture.txt").write_text("多级\u2eda表可以减少内存", encoding="utf-8")
+        core = ArchiveCore(self.root / "data")
+        core.add_source(source)
+        core.scan_all()
+        self.assertEqual(core.search_page("页表")["total"], 1)
+
     def test_damaged_archive_is_an_error_not_a_crash(self):
         path = self.root / "broken.zip"
         path.write_bytes(b"PK\x03\x04 not really")
