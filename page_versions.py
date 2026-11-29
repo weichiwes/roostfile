@@ -277,9 +277,8 @@ class TreeCanvas(QWidget):
 
     def play(self, animate=True, start=0.0):
         end = INTRO_MS / 1000
-        if self._animation is not None:
-            self._animation.stop()
-            self._animation = None
+        fun.stop(self._animation)
+        self._animation = None
         if not animate or fun.reduced():
             self.clock = end + 10
             self.update()
@@ -547,8 +546,7 @@ class TreeCanvas(QWidget):
         """Eases one card's lift or squash toward a value; reduced motion jumps there."""
         key = (id(store), file_id)
         running = self._moves.pop(key, None)
-        if running is not None:
-            running.stop()
+        fun.stop(running)
         start = store.get(file_id, 1.0 if store is self.squash else 0.0)
 
         def step(x):

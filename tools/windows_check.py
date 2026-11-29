@@ -146,7 +146,7 @@ def shoot(key, size, name, before=None):
     return {"open_seconds": opened, "png": name}
 
 
-for index, key in enumerate(("checklist", "versions", "timeline", "report"), 1):
+for index, key in enumerate(("checklist", "versions", "timeline", "report", "connect"), 1):
     step(f"page {key} at 1440x900", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1440, 900), f"{index:02d}-{key}-1440.png"))
     step(f"page {key} at 1100x700", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1100, 700), f"{index:02d}-{key}-1100.png"))
 
@@ -221,7 +221,7 @@ def _():
     return {"user_is_busy": user_is_busy()}
 
 
-@step("connected tools (MCP) answer over stdio", ("tools", "search_total"))
+@step("connected tools (MCP) answer over stdio", ("tools", "search_total", "study_tools"))
 def _():
     data = window.core.data_dir
     (data / "ui-state.json").write_text(json.dumps({"mcp": True}), encoding="utf-8")
@@ -230,6 +230,9 @@ def _():
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_files", "arguments": {"query": "六级"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "upcoming_deadlines", "arguments": {"days": 400}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "checklist_status", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "version_families", "arguments": {}}},
     ]
     feed = "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages)
     done = subprocess.run([sys.executable, str(APP / "mcp_server.py"), "--data", str(data)], input=feed.encode("utf-8"),
@@ -237,7 +240,73 @@ def _():
     replies = [json.loads(line) for line in done.stdout.decode("utf-8").splitlines() if line.strip()]
     search = next(reply for reply in replies if reply.get("id") == 3)
     found = json.loads(search["result"]["content"][0]["text"])
-    return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"]}
+    study = {}
+    for number, name in ((4, "upcoming_deadlines"), (5, "checklist_status"), (6, "version_families")):
+        reply = next(r for r in replies if r.get("id") == number)["result"]
+        assert not reply.get("isError"), reply["content"][0]["text"]
+        value = json.loads(reply["content"][0]["text"])
+        study[name] = len(value) if isinstance(value, list) else len(next((v for v in value.values() if isinstance(v, list)), []))
+    return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"], "study_tools": study}
+
+
+@step("calendar (.ics) and Markdown exports", ("ics_events", "ics_ok", "routes_markdown_lines", "checklist_markdown_tasks"))
+def _():
+    import study_timeline
+    page = window.study_pages["timeline"]
+    before = set(LOCAL.glob("*.ics")) | set(LOCAL.glob("*.md"))
+    page.export_ics(folder=str(LOCAL))
+    page.export_markdown(folder=str(LOCAL))
+    window.study_pages["checklist"].export_markdown(folder=str(LOCAL))
+    made = sorted((set(LOCAL.glob("*.ics")) | set(LOCAL.glob("*.md"))) - before, key=lambda path: (path.suffix != ".ics", path.stat().st_mtime))
+    ics = next(path for path in made if path.suffix == ".ics").read_bytes()
+    texts = [path.read_text(encoding="utf-8") for path in made if path.suffix == ".md"]
+    return {"ics_ok": ics.startswith(b"BEGIN:VCALENDAR\r\n") and ics.rstrip().endswith(b"END:VCALENDAR"),
+            "ics_events": ics.count(b"BEGIN:VEVENT"), "routes_markdown_lines": sum(t.count("\n- [") for t in texts[:1]),
+            "checklist_markdown_tasks": sum(t.count("- [") for t in texts[1:])}
+
+
+@step("apps' folders on this computer (connected apps; read-only)")
+def _():
+    import study_connect
+    found = study_connect.find_folders()
+    return {"found": [{"app": item.get("app") or item.get("key"), "path": str(item.get("path"))} for item in found]}
+
+
+@step("sidebar: sections fold and the icon rail", ("rail_width",))
+def _():
+    window.resize(1440, 900)
+    for key in ("collections", "types", "folders"):
+        window.set_section_collapsed(key, True, animate=False)
+    wait(0.5)
+    window.grab().save(str(LOCAL / "30-sections-folded.png"))
+    window.set_rail(True, animate=False)
+    wait(0.5)
+    window.grab().save(str(LOCAL / "31-icon-rail.png"))
+    width = window.findChild(ui.QFrame, "sidebar").width()
+    window.set_rail(False, animate=False)
+    for key in ("collections", "types", "folders"):
+        window.set_section_collapsed(key, False, animate=False)
+    return {"rail_width": width}
+
+
+@step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))
+def _():
+    import study_kit
+    window.save_setting("modules", [])
+    window.fill_module_nav()
+    before = list(window.enabled_modules())
+    window.select_place("library")
+    wait(2)
+    window.grab().save(str(LOCAL / "40-library-new.png"))
+    for key in study_kit.recommended(["kaoyan", "civil"]):
+        window.set_module_enabled(key, True)
+    wait(2)
+    window.grab().save(str(LOCAL / "41-library-added.png"))
+    rows = [place for place in window.nav_buttons if place.startswith("study:")]
+    window.set_module_enabled("timeline", False)
+    assert "study:timeline" not in window.nav_buttons
+    window.set_module_enabled("timeline", True)
+    return {"modules_before": before, "modules_after": window.enabled_modules(), "sidebar_rows_after": len(rows)}
 
 
 @step("real start: demo-study launched as people do, still running 15 s later", ("still_running_after_15s",))

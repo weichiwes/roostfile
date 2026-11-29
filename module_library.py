@@ -540,9 +540,8 @@ class Springy:
         self.owner, self.value, self.animation = owner, value, None
 
     def go(self, target, ms=160):
-        if self.animation is not None:
-            self.animation.stop()
-            self.animation = None
+        fun.stop(self.animation)
+        self.animation = None
         start = self.value
 
         def step(x):

@@ -67,6 +67,22 @@ def tween(owner: QObject, duration_ms: int, on_value, on_done=None, curve=QEasin
     return animation
 
 
+def stop(animation):
+    """Stops an animation from tween(), which deletes itself once it has finished; a finished one is left alone."""
+    if animation is None:
+        return
+    try:
+        import shiboken6
+        if not shiboken6.isValid(animation):
+            return
+    except ImportError:
+        pass
+    try:
+        animation.stop()
+    except RuntimeError:
+        pass  # Already gone.
+
+
 class Ticker(QObject):
     """A shared clock for looping motion such as a pulsing station. Stops while hidden or reduced."""
 
@@ -429,8 +445,7 @@ def animate(widget: QWidget, duration_ms: int, values: dict, curve=QEasingCurve.
         if on_done:
             on_done()
         return None
-    if effect.animation is not None:
-        effect.animation.stop()
+    stop(effect.animation)
     start = {name: getattr(effect, name) for name in values}
     if _reduced or duration_ms <= 0 or not widget.isVisible():
         for name, value in values.items():
@@ -616,9 +631,8 @@ class Toast(QWidget):
         self.place()
         self.show()
         self.raise_()
-        if self.animation is not None:
-            self.animation.stop()
-            self.animation = None
+        stop(self.animation)
+        self.animation = None
         if _reduced or was_showing:
             self.opacity, self.rise = 1.0, 0.0
             self.update()
