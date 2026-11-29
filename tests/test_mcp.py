@@ -209,7 +209,10 @@ class OfficialClientTests(Base):
     # (offline.py), and asyncio needs a local socket pair, so once another test has imported the
     # window, a client in this process could not even start its event loop.
     CLIENT = r"""
-import asyncio, json, sys
+import json, sys
+# The packaged runtime ignores PYTHONPATH (its ._pth file decides), so the paths come as an argument.
+sys.path[:0] = json.loads(sys.argv[4])
+import asyncio
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -240,8 +243,10 @@ print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.ar
         collection = self.core.create_collection("工作")
         self.core.collect(collection, [row["id"] for row in self.core.search_page("周报")["rows"]])
         study_tools = ["upcoming_deadlines", "checklist_status", "version_families", "term_summary"] if mcp_server.EXTENSION else []
-        environment = dict(os.environ, PYTHONPATH=os.pathsep.join(path for path in sys.path if path), PYTHONIOENCODING="utf-8")
-        done = subprocess.run([sys.executable, "-c", self.CLIENT, str(Path(mcp_server.__file__)), str(self.data), json.dumps(study_tools)],
+        environment = dict(os.environ, PYTHONIOENCODING="utf-8")
+        paths = json.dumps([path for path in sys.path if path])
+        # -I: like the packaged runtime, the client gets nothing from the environment but what it is given.
+        done = subprocess.run([sys.executable, "-I", "-c", self.CLIENT, str(Path(mcp_server.__file__)), str(self.data), json.dumps(study_tools), paths],
                               capture_output=True, text=True, encoding="utf-8", timeout=120, env=environment)
         self.assertEqual(done.returncode, 0, done.stderr)
         result = json.loads(done.stdout.strip().splitlines()[-1])

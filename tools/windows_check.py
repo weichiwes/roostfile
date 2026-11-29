@@ -289,6 +289,33 @@ def _():
     return {"rail_width": width}
 
 
+@step("light theme: everything switches at once, and back", ("light_in_style", "dark_again_in_style", "pages_shot"))
+def _():
+    import theme
+    window.resize(1440, 900)
+    had, saved = "appearance" in window.config, window.config.get("appearance")
+    window.set_appearance("light")
+    wait(1)
+    light = theme.LIGHT["BG"] in app.styleSheet() and theme.DARK["BG"] not in app.styleSheet()
+    shot = 0
+    for place in ("all", "study:checklist", "study:versions", "study:timeline", "study:report", "study:connect", "library"):
+        window.select_place(place)
+        wait(1.5)
+        window.grab().save(str(LOCAL / f"50-light-{place.replace(':', '-')}.png"))
+        shot += 1
+    window.set_appearance("dark")
+    wait(1)
+    dark = theme.DARK["BG"] in app.styleSheet()
+    if had:
+        window.save_setting("appearance", saved)
+    else:
+        window.config.pop("appearance", None)
+        window.save_config()
+    theme.use(theme.resolve(window.config.get("appearance", "system")))
+    assert light and dark, (light, dark)
+    return {"light_in_style": light, "dark_again_in_style": dark, "pages_shot": shot}
+
+
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))
 def _():
     import study_kit
