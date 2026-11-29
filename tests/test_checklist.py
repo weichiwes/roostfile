@@ -36,6 +36,12 @@ def demo_copy(target):
     return folder
 
 
+def near(one, other, slack=4):
+    """Two colours within a few steps of each other, as antialiased strokes come out."""
+    channels = lambda value: [int(value.lstrip("#")[index:index + 2], 16) for index in (0, 2, 4)]
+    return bool(one) and all(abs(a - b) <= slack for a, b in zip(channels(one), channels(other)))
+
+
 def by_name(core):
     return {row["name"]: row for row in core.search(limit=500)}
 
@@ -1012,6 +1018,63 @@ class PageTests(unittest.TestCase):
         second = self.page.export_markdown(str(out))
         self.assertEqual((first.name, second.name), ("考公资格复审.md", "考公资格复审 (2).md"))
         self.assertEqual(first.read_text(encoding="utf-8"), text)
+
+    def test_the_page_follows_a_switch_to_light_and_back(self):
+        import theme
+        import page_checklist
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+            else:
+                self.window.config["appearance"] = saved
+            self.window.save_config()
+
+        self.addCleanup(restore)
+        self.window.set_appearance("dark")
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        self.app.processEvents()
+
+        def looks():
+            cell = self.cell("ID card, both sides")
+            chip = [chip for chip in self.live(cell, page_checklist.FileChip) if not chip.isHidden()][0]
+            icon = self.page.card.export.icon().pixmap(16, 16).toImage()
+            inked = [icon.pixelColor(x, y) for x in range(icon.width()) for y in range(icon.height()) if icon.pixelColor(x, y).alpha() > 200]
+            return cell.title.styleSheet(), chip.name.styleSheet(), self.page.card.kicker.styleSheet(), inked[0].name() if inked else ""
+
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.DARK["TEXT"], title)
+        self.assertIn(theme.DARK["TEXT"], name)
+        self.window.set_appearance("light")
+        self.app.processEvents()
+        self.assertTrue(theme.is_light())
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.LIGHT["TEXT"], title, "cell titles must not stay pale on paper")
+        self.assertIn(theme.LIGHT["TEXT"], name)
+        self.assertIn(theme.LIGHT["TEXT_3"], kicker)
+        self.assertTrue(near(ink, theme.LIGHT["TEXT_2"]), ink)
+        self.assertEqual(page_checklist.card_fill(), theme.LIGHT["CARD"])
+        self.assertEqual(page_checklist.ink(40).name().upper(), theme.LIGHT["FUN_RED"].upper())
+        editor = page_checklist.TemplateEditor(self.page, logic.get_template(self.window.core, "civil_review"))
+        self.assertIn(theme.LIGHT["RAISED"], editor.styleSheet())
+        editor.deleteLater()
+        self.window.set_appearance("dark")
+        self.app.processEvents()
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.DARK["TEXT"], title)
+        self.assertTrue(near(ink, theme.DARK["TEXT_2"]), ink)
+
+    def test_light_colours_read_on_paper(self):
+        import theme
+        light = theme.LIGHT
+        for color, ground, least in ((light["WARNING"], light["RAISED"], 4.5), (light["WARNING"], light["CARD"], 4.5),
+                                     (light["TEXT_3"], light["RAISED"], 4.5), (light["FUN_RED"], light["RAISED"], 3),
+                                     (light["FUN_GOLD"], light["CARD"], 3), (light["ACCENT"], light["CARD"], 4.5)):
+            with self.subTest(color=color, ground=ground):
+                self.assertGreaterEqual(theme.contrast(color, ground), least)
 
     def test_lists_live_in_the_rail_and_survive_a_new_window(self):
         first = self.page.new_list("job_kit")

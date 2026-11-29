@@ -418,6 +418,11 @@ class ToolTests(unittest.TestCase):
 
 
 
+def QColorName(color):
+    from PySide6.QtGui import QColor
+    return QColor(color).name()
+
+
 class PageTests(unittest.TestCase):
     """The page on the made-up student's computer. Adding is caught, so the demo archive stays as it is."""
 
@@ -522,6 +527,39 @@ class PageTests(unittest.TestCase):
         self.assertTrue(all(card.appear == 1.0 for card in page.cards.values()))
         page.cards["onedrive"].trigger()
         self.assertEqual(page.cards["onedrive"].check, 1.0)
+
+    def test_switching_to_light_and_back_restyles_the_page(self):
+        import theme
+        page = self.open()
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+            else:
+                self.window.config["appearance"] = saved
+        self.addCleanup(restore)
+        theme.use("dark")
+        page.apply_theme()
+        card = page.cards["qq"]
+
+        def card_fill():
+            card.appear = 1.0  # Past its entrance, which may still be playing.
+            return card.grab().toImage().pixelColor(card.width() // 2, card.height() - 8).name()
+
+        dark_fill = card_fill()
+        self.assertIn(theme.DARK["TEXT"].lower(), page.headings[0].styleSheet().lower())
+        theme.use("light")
+        page.apply_theme()
+        self.assertIn(theme.LIGHT["TEXT"].lower(), page.headings[0].styleSheet().lower())
+        self.assertIn(theme.LIGHT["TEXT_3"].lower(), page.read_pill.styleSheet().lower())
+        self.assertEqual(card_fill(), QColorName(theme.LIGHT["CARD"]))
+        self.assertGreaterEqual(theme.contrast(theme.ACCENT, theme.CARD), 4.5)
+        theme.use("dark")
+        page.apply_theme()
+        self.assertIn(theme.DARK["TEXT"].lower(), page.headings[-1].styleSheet().lower())
+        self.assertEqual(card_fill(), dark_fill)
 
 
 if __name__ == "__main__":

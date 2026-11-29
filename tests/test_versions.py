@@ -374,6 +374,12 @@ class MarkAndExportTests(unittest.TestCase):
         self.assertTrue(path.exists())
 
 
+def QColor_of(color):
+    """A colour as the rgba() prefix the comparison panel writes."""
+    color = color.lstrip("#")
+    return "rgba({},{},{},".format(*(int(color[i:i + 2], 16) for i in (0, 2, 4)))
+
+
 class QtSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -484,6 +490,46 @@ class QtSmokeTests(unittest.TestCase):
         page.forget_mark_name("投递版-字节")
         self.assertNotIn("投递版-字节", sv.mark_names(self.window.core))
         page.unmark_version(first.id)
+
+    def test_light_and_dark_switch_at_once(self):
+        import theme
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+                self.window.save_config()
+            else:
+                self.window.save_setting("appearance", saved)
+        self.addCleanup(restore)
+        self.window.set_appearance("dark")
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        page.show_family("简历", animate=False)
+        page.select_versions(page.version_named("简历终版(2).pdf").id, page.version_named("简历-字节.pdf").id)
+        version = page.family.versions[0]
+        red = QColor_of(theme.DARK["FUN_RED"])
+        self.assertIn(theme.DARK["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.DARK["BG"], page.diff.styleSheet())
+        self.assertIn(red, page.diff.render(page.diff.result))
+        self.window.set_appearance("light")  # The window restyles and calls apply_theme.
+        self.app.processEvents()
+        self.assertEqual(theme.name, "light")
+        self.assertIn(theme.LIGHT["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.LIGHT["BG"], page.diff.styleSheet())
+        self.assertIn(theme.LIGHT["HAIRLINE_STRONG"], page.scroll.styleSheet())
+        self.assertIn(QColor_of(theme.LIGHT["FUN_RED"]), page.diff.text.toHtml().replace(" ", ""))
+        self.assertEqual(page.canvas.lane_color(version).name().upper(), theme.LIGHT["ACCENT"].upper())
+        self.assertEqual(sv.mark_color("review"), theme.LIGHT["FUN_RED"])
+        self.assertGreaterEqual(theme.contrast(theme.TEXT_3, theme.CARD), 4.5)
+        page.canvas.grab()
+        theme.use("dark")
+        page.apply_theme()
+        self.assertIn(theme.DARK["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.DARK["BG"], page.diff.styleSheet())
+        self.assertEqual(sv.mark_color("review"), theme.DARK["FUN_RED"])
 
     def test_intro_animation_runs_and_ends(self):
         self.window.open_module("versions")

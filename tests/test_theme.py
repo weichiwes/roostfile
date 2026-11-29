@@ -76,6 +76,8 @@ class LiveSwitchTests(unittest.TestCase):
         self.window.show()
         saved = dict(self.window.config)
         self.addCleanup(self.restore, saved)
+        # The demo's saved state may hold any appearance from an earlier run; start from dark.
+        self.window.set_appearance("dark")
 
     def restore(self, saved):
         self.window.config.clear()

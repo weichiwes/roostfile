@@ -32,9 +32,33 @@ SHEET_SCALE = 2
 STAGGER = .12
 CHAT_LEAD = .25  # Above this share, the sources card leads with WeChat/QQ.
 
-TYPE_COLORS = {"PDFs": theme.FUN_RED, "Documents": theme.FUN_SKY, "Slides": theme.FUN_GOLD, "Spreadsheets": theme.ACCENT, "Images": theme.FUN_PINK,
-               "Audio & video": theme.FUN_VIOLET, "Archives": theme.WARNING, "Other": theme.TEXT_3}
-BADGE_COLORS = {"gold": theme.FUN_GOLD, "violet": theme.FUN_VIOLET, "red": theme.FUN_RED, "sky": theme.FUN_SKY, "accent": theme.ACCENT, "pink": theme.FUN_PINK}
+# Colours are kept as token names and looked up when painted, so a switch to the light palette reaches them.
+TYPE_TOKENS = {"PDFs": "FUN_RED", "Documents": "FUN_SKY", "Slides": "FUN_GOLD", "Spreadsheets": "ACCENT", "Images": "FUN_PINK",
+               "Audio & video": "FUN_VIOLET", "Archives": "WARNING", "Other": "TEXT_3"}
+BADGE_TOKENS = {"gold": "FUN_GOLD", "violet": "FUN_VIOLET", "red": "FUN_RED", "sky": "FUN_SKY", "accent": "ACCENT", "pink": "FUN_PINK"}
+
+
+def type_color(name):
+    return getattr(theme, TYPE_TOKENS.get(name, "TEXT_3"))
+
+
+def badge_color(name):
+    return getattr(theme, BADGE_TOKENS.get(name, "FUN_GOLD"))
+
+
+def tone(dark, light):
+    """A colour that has no token: one value for each palette."""
+    return light if theme.is_light() else dark
+
+
+def caption_color(color):
+    """Captions sit a little lighter than their accent on dark; on paper the deep accent already reads, so it stays."""
+    return QColor(color) if theme.is_light() else QColor(color).lighter(115)
+
+
+def sheet_surface():
+    """The picture's card fill: raised grey on dark, white card stock on paper."""
+    return theme.CARD if theme.is_light() else theme.RAISED
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -99,11 +123,13 @@ def paint_card_back(p, rect, accent, radius=16, quiet=False):
     path.addRoundedRect(rect, radius, radius)
     p.save()
     p.setClipPath(path)
-    p.fillPath(path, QColor(theme.CARD if quiet else theme.RAISED))
+    p.fillPath(path, QColor(theme.CARD if quiet else sheet_surface()))
     reach = min(rect.width(), 520) * .8 if quiet else max(rect.width(), rect.height()) * .75
     glow = QRadialGradient(QPointF(rect.right() - rect.width() * .08, rect.top() - 10), reach)
-    glow.setColorAt(0, _alpha(accent, .085 if quiet else .20))
-    glow.setColorAt(.55, _alpha(accent, .02 if quiet else .05))
+    # On paper a glow is a faint wash of ink, softer than light on dark.
+    strength = (.055 if quiet else .10) if theme.is_light() else (.085 if quiet else .20)
+    glow.setColorAt(0, _alpha(accent, strength))
+    glow.setColorAt(.55, _alpha(accent, strength / 4))
     glow.setColorAt(1, _alpha(accent, 0))
     p.fillPath(path, glow)
     p.restore()
@@ -149,7 +175,7 @@ def paint_hours(p, rect, hours, progress, size=12):
     slot = chart.width() / 24
     night = QRectF(chart.left() - 3, rect.top(), slot * 5 + 2, rect.height() - 16)
     p.setPen(Qt.NoPen)
-    p.setBrush(_alpha(theme.FUN_VIOLET, .08))
+    p.setBrush(_alpha(theme.FUN_VIOLET, tone(.08, .07)))
     p.drawRoundedRect(night, 8, 8)
     # A crescent over the small hours.
     moon = QPointF(night.left() + 14, rect.top() + 11)
@@ -261,7 +287,7 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
         if book["opened"]:
             local = _local(progress, placed.index((spine, book)), len(placed), .012)
             glow = QRadialGradient(spine.center(), 46)
-            glow.setColorAt(0, _alpha(theme.FUN_GOLD, .30 * local))
+            glow.setColorAt(0, _alpha(theme.FUN_GOLD, tone(.30, .20) * local))
             glow.setColorAt(1, _alpha(theme.FUN_GOLD, 0))
             p.setPen(Qt.NoPen)
             p.setBrush(glow)
@@ -269,9 +295,9 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
     for row in range(rows):
         plank = QRectF(-6, row * SHELF_ROW + SHELF_ROW - 8, rect.width() + 12, 7)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#2E2A22"))
+        p.setBrush(QColor(tone("#2E2A22", "#CDBB9B")))  # Wood: dark walnut, or light oak on paper.
         p.drawRoundedRect(plank, 2, 2)
-        p.setBrush(QColor("#3B352B"))
+        p.setBrush(QColor(tone("#3B352B", "#E2D5BC")))
         p.drawRect(QRectF(plank.left(), plank.top(), plank.width(), 2))
     for index, (spine, book) in enumerate(placed):
         local = _local(progress, index, len(placed), .012)
@@ -280,14 +306,15 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
         drop = (1 - fun.ease_out_back(min(1.0, local), 1.6)) * 26
         box = spine.translated(0, -drop)
         p.setOpacity(min(1.0, local * 2))
-        color = QColor(TYPE_COLORS.get(book["type"], theme.TEXT_3))
+        color = QColor(type_color(book["type"]))
         if book["opened"]:
             body = QLinearGradient(box.left(), 0, box.right(), 0)
-            body.setColorAt(0, _mix(color, "#FFFFFF", .18))
+            body.setColorAt(0, _mix(color, tone("#FFFFFF", "#FFF6E0"), tone(.18, .22)))
             body.setColorAt(1, color)
             p.setBrush(body)
         else:
-            p.setBrush(_mix(color, theme.BG, .72))
+            # Unopened: faded into the shelf on dark, sun-bleached on paper.
+            p.setBrush(_mix(color, theme.BG, tone(.72, .70)))
         p.setPen(Qt.NoPen)
         p.drawRoundedRect(box, 2, 2)
         band = _mix(color, theme.BG, .45) if book["opened"] else _mix(color, theme.BG, .82)
@@ -295,7 +322,7 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
         p.drawRect(QRectF(box.left(), box.top() + 8, box.width(), 3))
         p.drawRect(QRectF(box.left(), box.bottom() - 12, box.width(), 3))
         if not book["opened"]:
-            p.setBrush(_alpha(theme.TEXT_2, .35))
+            p.setBrush(_alpha(tone(theme.TEXT_2, "#9C9384"), tone(.35, .55)))  # A layer of dust on top.
             p.drawRect(QRectF(box.left(), box.top(), box.width(), 1.5))
         p.setOpacity(1)
     if progress >= 1:
@@ -307,7 +334,7 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
             cycle = (seconds * speck["speed"] + speck["phase"]) % 1.0
             x = spine.center().x() + math.sin((cycle + speck["phase"]) * math.tau) * speck["drift"]
             y = spine.top() - 4 - cycle * 34
-            p.setBrush(_alpha(theme.TEXT_2, .55 * math.sin(cycle * math.pi)))
+            p.setBrush(_alpha(tone(theme.TEXT_2, "#8F8676"), tone(.55, .65) * math.sin(cycle * math.pi)))
             p.drawEllipse(QPointF(x, y), speck["size"], speck["size"])
     p.restore()
 
@@ -315,10 +342,11 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
 BADGE_H = 92.0
 
 
-def paint_badge(p, rect, title, reason, color, local, size=16, hover=0.0, base=theme.RAISED):
+def paint_badge(p, rect, title, reason, color, local, size=16, hover=0.0, base=None):
     """One badge: a tilted seal with the title's first character, the title and why. local 0..1 flips it in; hover lifts it."""
     if local <= 0:
         return
+    base = base or sheet_surface()
     p.save()
     if hover > 0:
         rect = rect.translated(0, -2 * hover)
@@ -372,7 +400,7 @@ def badge_tiles(rect, count, columns=2, gap=12.0):
             for index in range(count)]
 
 
-def paint_badges(p, rect, items, progress, columns=2, gap=12.0, size=16, hovers=None, base=theme.RAISED):
+def paint_badges(p, rect, items, progress, columns=2, gap=12.0, size=16, hovers=None, base=None):
     """items: (title, reason, color). They flip in one after another."""
     for index, ((title, reason, color), tile) in enumerate(zip(items, badge_tiles(rect, len(items), columns, gap))):
         hover = hovers.get(index, 0.0) if hovers else 0.0
@@ -397,6 +425,9 @@ class Badges(QWidget):
 
     def play(self):
         fun.tween(self, 1500, self.set_progress)
+
+    def finish(self):
+        self.set_progress(1.0)
 
     def set_progress(self, value):
         self.progress = value
@@ -472,10 +503,15 @@ class Painted(QWidget):
         self.finished = []
 
     def play(self):
-        def done():
-            for callback in self.finished:
-                callback()
-        fun.tween(self, self.duration, self.set_progress, done)
+        fun.tween(self, self.duration, self.set_progress, self.done)
+
+    def finish(self):
+        self.set_progress(1.0)
+        self.done()
+
+    def done(self):
+        for callback in self.finished:
+            callback()
 
     def set_progress(self, value):
         self.progress = value
@@ -526,11 +562,11 @@ class Card(QFrame):
         self.layout_.setContentsMargins(3 * theme.SPACE, 3 * theme.SPACE, 3 * theme.SPACE, 3 * theme.SPACE)
         self.layout_.setSpacing(theme.SPACE)
 
-    def text(self, text, size=14, color=theme.TEXT_2, wrap=True, selectable=False):
+    def text(self, text, size=14, color=None, wrap=True, selectable=False):
         label = QLabel(text)
         label.setTextFormat(Qt.PlainText)
         label.setWordWrap(wrap)
-        label.setStyleSheet(f"color:{QColor(color).name()}; font-size:{size}px; background:transparent;")
+        label.setStyleSheet(f"color:{QColor(color or theme.TEXT_2).name()}; font-size:{size}px; background:transparent;")
         if selectable:
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.layout_.addWidget(label)
@@ -557,7 +593,7 @@ class Card(QFrame):
 
     def caption(self, text):
         self.layout_.addSpacing(theme.SPACE)
-        label = self.text(t("“{words}”", words=text), 15, self.accent.lighter(115))
+        label = self.text(t("“{words}”", words=text), 15, caption_color(self.accent))
         return label
 
     def drawing(self, widget):
@@ -566,16 +602,21 @@ class Card(QFrame):
         self.drawings.append(widget)
         return widget
 
-    def reveal(self):
+    def reveal(self, instant=False):
+        """Counts up and plays the drawings; instant shows the last frame, as after a theme switch."""
         if self.revealed:
             return
         self.revealed = True
         for label, target, format_value in self.counters:
-            fun.count_up(label, target, format_value, 1000)
+            if instant:
+                label.setText(format_value(target))
+            else:
+                fun.count_up(label, target, format_value, 1000)
         for widget in self.drawings:
-            widget.play()
-        for callback in self.on_reveal:
-            callback()
+            widget.finish() if instant else widget.play()
+        if not instant:
+            for callback in self.on_reveal:
+                callback()
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -586,12 +627,12 @@ class Card(QFrame):
 class Link(QLabel):
     """Text that shortens itself in the middle when the row is narrow."""
 
-    def __init__(self, text, color=theme.TEXT, size=14):
+    def __init__(self, text, color=None, size=14):
         super().__init__(text)
         self.full = text
         self.setTextFormat(Qt.PlainText)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setStyleSheet(f"color:{color}; font-size:{size}px; background:transparent;")
+        self.setStyleSheet(f"color:{color or theme.TEXT}; font-size:{size}px; background:transparent;")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setMinimumWidth(60)
 
@@ -691,9 +732,9 @@ class ShareSheet(QWidget):
 
     # Drawing helpers: each takes a top edge and returns the next one.
 
-    def text(self, p, x, y, width, text, size=16, color=theme.TEXT_2, gap=6.0):
+    def text(self, p, x, y, width, text, size=16, color=None, gap=6.0):
         p.setFont(fun.font(size))
-        p.setPen(QColor(color))
+        p.setPen(QColor(color or theme.TEXT_2))
         flags = Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap
         box = p.fontMetrics().boundingRect(0, 0, int(width), 10_000, flags, text)
         p.drawText(QRectF(x, y, width, box.height() + 2), flags, text)
@@ -713,7 +754,7 @@ class ShareSheet(QWidget):
         return y + height + 2
 
     def caption(self, p, x, y, width, text, color):
-        return self.text(p, x, y + 8, width, t("\u201c{words}\u201d", words=text), 17, QColor(color).lighter(112), 0)
+        return self.text(p, x, y + 8, width, t("\u201c{words}\u201d", words=text), 17, caption_color(color), 0)
 
     # Blocks
 
@@ -724,7 +765,7 @@ class ShareSheet(QWidget):
         y = self.text(p, x, y, width, t("{size} in all", size=sr.size_text(r["size"])), 17, theme.TEXT, 14)
         types = r["types"][:6]
         top = max((item["count"] for item in types), default=1)
-        items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": TYPE_COLORS.get(item["type"], theme.TEXT_3),
+        items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": type_color(item["type"]),
                   "note": t("{count} files", count=item["count"])} for item in types]
         paint_bars(p, QRectF(x, y, width, len(items) * 30), items, 1.0, 30, 92, 64, 15)
         return self.caption(p, x, y + len(items) * 30 + 4, width, hero_caption(r), theme.FUN_GOLD)
@@ -791,7 +832,7 @@ class ShareSheet(QWidget):
             if left + advance > x + width:
                 left, y = x, y + 24
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(TYPE_COLORS.get(item["type"], theme.TEXT_3)))
+            p.setBrush(QColor(type_color(item["type"])))
             p.drawRoundedRect(QRectF(left, y + 6, 10, 10), 2, 2)
             p.setPen(QColor(theme.TEXT_2))
             p.drawText(QRectF(left + 15, y, advance, 22), Qt.AlignLeft | Qt.AlignVCenter, name)
@@ -811,7 +852,7 @@ class ShareSheet(QWidget):
     def badges(self, p, x, y, width):
         r = self.report
         y = self.text(p, x, y, width, t("Your titles this time"), 16, theme.TEXT_2, 12)
-        items = [(*badge_text(badge, self.names), BADGE_COLORS[badge["color"]]) for badge in r["badges"]]
+        items = [(*badge_text(badge, self.names), badge_color(badge["color"])) for badge in r["badges"]]
         paint_badges(p, QRectF(x, y, width, 0), items, 1.0, size=18)
         return y + badge_rows(len(items)) * (BADGE_H + 12) - 12
 
@@ -822,7 +863,7 @@ class ShareSheet(QWidget):
         p.scale(SHEET_SCALE, SHEET_SCALE)
         p.fillRect(QRectF(0, 0, SHEET_W, self.logical_h), QColor(theme.BG))
         top = QRadialGradient(QPointF(SHEET_W * .85, 0), SHEET_W * .9)
-        top.setColorAt(0, _alpha(theme.FUN_VIOLET, .26))
+        top.setColorAt(0, _alpha(theme.FUN_VIOLET, tone(.26, .10)))
         top.setColorAt(1, _alpha(theme.FUN_VIOLET, 0))
         p.fillRect(QRectF(0, 0, SHEET_W, SHEET_W), top)
         left = self.PAD + 4
@@ -1037,7 +1078,8 @@ class Page(StudyPage):
         card.show()  # Now rather than on the next turn of the event loop, so it can be laid out and measured at once.
         return card
 
-    def rebuild(self):
+    def rebuild(self, keep=None):
+        """Builds the story. keep: cards already seen, which come back at their last frame, where the view was."""
         self.clear()
         r = self.report
         self.save_button.setEnabled(bool(r["count"]))
@@ -1059,8 +1101,32 @@ class Page(StudyPage):
         if r["badges"]:
             self.add_badges(r)
         self.add_duplicates(r)
-        self.scroll.verticalScrollBar().setValue(0)
+        if keep is None:
+            self.scroll.verticalScrollBar().setValue(0)
+        else:
+            # Before anything else runs (settling the layout can run a queued reveal check), so seen cards never replay.
+            for name in keep:
+                if name in self.cards:
+                    self.cards[name].reveal(instant=True)
+            self.settle_layout()
         QTimer.singleShot(0, self, self.check_reveal)
+
+    def apply_theme(self):
+        """After a switch between light and dark: the same story at once in the new palette, no replay, same place."""
+        if self.report is None:
+            return
+        bar = self.scroll.verticalScrollBar()
+        where = bar.value()
+        seen = {name for name, card in self.cards.items() if card.revealed}
+        self.setUpdatesEnabled(False)
+        try:
+            self.rebuild(keep=seen)
+            self.settle_layout()
+            bar.setValue(where)
+        finally:
+            self.setUpdatesEnabled(True)
+        if bar.value() != where:  # The scroll range catches up a moment later.
+            QTimer.singleShot(0, self, lambda: bar.setValue(where))
 
     def add_hero(self, r):
         card = self.add("hero", Card(theme.FUN_GOLD))
@@ -1069,7 +1135,7 @@ class Page(StudyPage):
         card.big(r["count"], lambda value: f"{value:,.0f}", t("new files"))
         card.text(t("{size} in all", size=sr.size_text(r["size"])), 15, theme.TEXT)
         top = max((item["count"] for item in r["types"]), default=1)
-        items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": TYPE_COLORS.get(item["type"], theme.TEXT_3),
+        items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": type_color(item["type"]),
                   "note": f"{t('{count} files', count=item['count'])} · {sr.size_text(item['size'])}"} for item in r["types"]]
         card.drawing(Painted(len(items) * 30, lambda p, rect, progress: paint_bars(p, rect, items, progress)))
         card.caption(hero_caption(r))
@@ -1131,7 +1197,7 @@ class Page(StudyPage):
         legend.setSpacing(2 * theme.SPACE)
         for item in r["types"][:6]:
             chip = QLabel(f"■ {type_label(item['type'])}")
-            chip.setStyleSheet(f"color:{TYPE_COLORS.get(item['type'], theme.TEXT_3)}; font-size:12px; background:transparent;")
+            chip.setStyleSheet(f"color:{type_color(item['type'])}; font-size:12px; background:transparent;")
             legend.addWidget(chip)
         legend.addStretch(1)
         card.layout_.addLayout(legend)
@@ -1140,7 +1206,7 @@ class Page(StudyPage):
     def add_badges(self, r):
         card = self.add("badges", Card(theme.FUN_PINK))
         card.kicker(t("Your titles this time"))
-        items = [(*badge_text(badge, True), BADGE_COLORS[badge["color"]]) for badge in r["badges"]]
+        items = [(*badge_text(badge, True), badge_color(badge["color"])) for badge in r["badges"]]
         self.badges = card.drawing(Badges(items))
 
     def add_duplicates(self, r):
@@ -1273,6 +1339,6 @@ class Page(StudyPage):
             fun.toast(self, t("Could not save the picture there."), 4, check=False)
             return None
         fun.toast(self, t("Saved {name} in {folder}", name=path.name, folder=str(folder)), 4)
-        fun.stamp(self.save_button, t("Picture saved"), color=theme.FUN_GOLD, size=16)
+        fun.stamp(self.save_button, t("Picture saved"), size=16)  # Red ink, in either palette.
         self.host.roo_say(t("Ready to share!"), "happy", 3)
         return path

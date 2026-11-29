@@ -27,12 +27,16 @@ from i18n import app_name, t
 from study_kit import StudyPage
 import theme
 
-# The shared card style, with the older tokens where a theme does not have them yet.
-CARD = getattr(theme, "CARD", theme.RAISED)
-CARD_HOVER = getattr(theme, "CARD_HOVER", theme.RAISED_HOVER)
-PRESSED = getattr(theme, "PRESSED", theme.BG)
-FOCUS_RING = getattr(theme, "FOCUS_RING", theme.HAIRLINE_STRONG)
 RADIUS = getattr(theme, "RADIUS", 12)
+
+
+def token(name, fallback):
+    """A colour of the shared card style, read at paint time so a theme switch shows at once."""
+    return getattr(theme, name, None) or getattr(theme, fallback)
+
+
+def heading_style():
+    return f"color:{theme.TEXT}; font-size:16px; font-weight:400; background:transparent;"
 
 COLUMN = 1080
 CARD_H = 156
@@ -246,16 +250,19 @@ class AppCard(QWidget):
         if self.hover > 0:  # A soft shadow that grows as the card lifts.
             p.setPen(Qt.NoPen)
             for step in range(4):
-                p.setBrush(with_alpha("#000000", .07 * self.hover))
+                # The light palette's shadow is a warm brown at a much lower strength; keep it just visible.
+                strength = .07 if not theme.is_light() else .05
+                p.setBrush(with_alpha(theme.SHADOW, strength * self.hover))
                 p.drawRoundedRect(box.translated(0, 2 + step).adjusted(-step, 0, step, step), RADIUS + step, RADIUS + step)
         dim = self.tone in ("missing", "looking")
-        fill = mix(CARD, CARD_HOVER, self.hover)
+        fill = mix(token("CARD", "RAISED"), token("CARD_HOVER", "RAISED_HOVER"), self.hover)
         if self.pressed:
-            fill = mix(fill, PRESSED, .7)
+            fill = mix(fill, token("PRESSED", "BG"), .7)
         if self.glow > 0:
             fill = mix(fill, theme.ACCENT, .10 * self.glow)
         p.setBrush(fill)
-        edge = FOCUS_RING if self.hasFocus() else None
+        # On paper a white card needs a hairline to keep its edge; on dark the fill alone is enough.
+        edge = token("FOCUS_RING", "HAIRLINE_STRONG") if self.hasFocus() else (theme.HAIRLINE if theme.is_light() else None)
         if self.glow > 0:
             edge = with_alpha(theme.ACCENT, .25 + .5 * self.glow)
         p.setPen(QPen(QColor(edge), 1) if edge is not None else Qt.NoPen)
@@ -431,6 +438,7 @@ class Page(StudyPage):
         self.looking = False
         self.just_added = set()
         self.cards = {}
+        self.headings = []
         self.signals = _Signals(self)
         self.signals.found.connect(self.take)
         self.revealed = False
@@ -488,7 +496,8 @@ class Page(StudyPage):
     def section(self, title, note="", card_h=136):
         self.story.addSpacing(24)
         heading = QLabel(t(title))
-        heading.setStyleSheet(f"color:{theme.TEXT}; font-size:16px; font-weight:400; background:transparent;")
+        heading.setStyleSheet(heading_style())
+        self.headings.append(heading)
         self.story.addWidget(heading)
         if note:
             line = QLabel(note)
@@ -505,7 +514,8 @@ class Page(StudyPage):
     def build_assistants(self):
         self.story.addSpacing(24)
         heading = QLabel(t("Connect an AI assistant"))
-        heading.setStyleSheet(f"color:{theme.TEXT}; font-size:16px; font-weight:400; background:transparent;")
+        heading.setStyleSheet(heading_style())
+        self.headings.append(heading)
         self.story.addWidget(heading)
         note = QLabel(t("An assistant that supports local MCP can search your archive, see upcoming deadlines and checklists, "
                         "find the newest draft and name Zotero PDFs. Changing anything needs the second switch."))
@@ -760,6 +770,15 @@ class Page(StudyPage):
         if self.result is not None:
             self.fill()
         self.look()
+
+    def apply_theme(self):
+        """The window switched palettes: restyle what was styled once, then repaint the cards."""
+        _pixmaps.clear()  # Icons are cached per colour; the old palette's are not needed any more.
+        for heading in self.headings:
+            heading.setStyleSheet(heading_style())
+        self.fill_switches()
+        for card in self.cards.values():
+            card.update()
 
     def caption(self):
         if not self.result:

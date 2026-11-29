@@ -34,7 +34,17 @@ COMPACT_CARD_W = 216.0
 DOT_GAP = 16.0  # From a lane's dot to its card.
 PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
 COMPACT_PAD_X = 32.0
-LANE_COLORS = (theme.ACCENT, theme.FUN_SKY, theme.FUN_PINK, theme.FUN_VIOLET, theme.FUN_GOLD)
+LANE_TOKENS = ("ACCENT", "FUN_SKY", "FUN_PINK", "FUN_VIOLET", "FUN_GOLD")  # Read at paint time, so a theme switch shows at once.
+
+
+def rgba(color, alpha):
+    found = QColor(color)
+    return f"rgba({found.red()},{found.green()},{found.blue()},{alpha:.2f})"
+
+
+def ink_on(fill):
+    """Whichever of the text and the page colour reads better on a filled badge."""
+    return max((theme.TEXT, theme.BG, theme.CARD), key=lambda ink: theme.contrast(ink, fill))
 INTRO_MS = 1600
 EDGE_GROW = .24  # Seconds a branch takes to reach its card.
 CARD_POP = .3
@@ -325,7 +335,7 @@ class TreeCanvas(QWidget):
                 self.paint_circle(p, version)
 
     def lane_color(self, version):
-        return QColor(LANE_COLORS[version.lane % len(LANE_COLORS)])
+        return QColor(getattr(theme, LANE_TOKENS[version.lane % len(LANE_TOKENS)]))
 
     def paint_edge(self, p, version):
         land = self.appear_at(version)
@@ -394,7 +404,7 @@ class TreeCanvas(QWidget):
                 p.setBrush(shade)
                 p.drawRoundedRect(rect.adjusted(-spread / 2, spread / 3 + 2, spread / 2, spread), theme.RADIUS + spread / 2, theme.RADIUS + spread / 2)
             glow = self.lane_color(version) if version.copy_of is None else QColor(theme.FUN_GOLD)
-            glow.setAlphaF(.32 * lift)
+            glow.setAlphaF((.2 if theme.is_light() else .32) * lift)  # Softer on paper.
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(glow, 3))
             p.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), theme.RADIUS + 1.5, theme.RADIUS + 1.5)
@@ -477,7 +487,7 @@ class TreeCanvas(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(theme.FUN_GOLD))
         p.drawRoundedRect(box, 10, 10)
-        p.setPen(QColor("#2B2410"))
+        p.setPen(QColor(ink_on(theme.FUN_GOLD)))
         p.drawText(box, Qt.AlignCenter, text)
         p.restore()
 
@@ -523,7 +533,9 @@ class TreeCanvas(QWidget):
                 p.rotate(-8)
             scale = fun.ease_out_back(tag_share, 2.2) if tag_share < 1 else 1.0
             p.scale(scale, scale)
-            p.setPen(QColor(0, 0, 0, 150))
+            shadow = QColor(theme.SHADOW)
+            shadow.setAlphaF(.12 if theme.is_light() else .6)  # Ink on paper barely casts one.
+            p.setPen(shadow)
             p.drawText(QRectF(1.5, -9, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
             p.setPen(ink)
             p.drawText(QRectF(0, -10.5, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
@@ -666,7 +678,7 @@ class FamilyDelegate(QStyledItemDelegate):
             notes.append(t("{count} identical", count=family.copies))
         if any(version.old for version in family.versions):
             notes.append(t("Has an old edition"))
-        p.setPen(QColor(theme.TEXT_3))
+        p.setPen(QColor(theme.TEXT_2 if selected else theme.TEXT_3))  # TEXT_3 is too faint on the pill in light.
         meta = QRectF(inner.left(), inner.top() + 21, inner.width(), 18)
         p.drawText(meta, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText("  ·  ".join(notes), Qt.ElideRight, int(meta.width())))
         p.restore()
@@ -680,7 +692,6 @@ class DiffPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("versionsDiff")
-        self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {theme.HAIRLINE}; background:{theme.BG}; }}")
         column = QVBoxLayout(self)
         column.setContentsMargins(theme.SPACE * 3, theme.SPACE * 2, theme.SPACE * 3, theme.SPACE * 2)
         column.setSpacing(theme.SPACE)
@@ -705,6 +716,13 @@ class DiffPanel(QFrame):
         self.text.setFrameShape(QFrame.NoFrame)
         column.addWidget(self.text, 1)
         self.result = None
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Stylesheets and the rendered comparison hold colours, so they are redone on a switch."""
+        self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {theme.HAIRLINE}; background:{theme.BG}; }}")
+        if self.result is not None:
+            self.text.setHtml(self.render(self.result))
 
     def show_diff(self, old, new, old_text, new_text):
         self.result = sv.diff(old_text, new_text)
@@ -718,8 +736,10 @@ class DiffPanel(QFrame):
     def render(result):
         if not result["entries"]:
             return f'<p style="color:{theme.TEXT_3}">{html.escape(t("No text to compare"))}</p>'
-        colors = {"added": ("rgba(120,200,140,0.13)", "rgba(120,200,140,0.38)", "#A8DDB5", "+"),
-                  "removed": ("rgba(229,103,94,0.13)", "rgba(229,103,94,0.40)", "#F0A39C", "−")}
+        # Green and red from the palette: pale washes on paper, glowing ones on dark.
+        light = theme.is_light()
+        colors = {"added": (rgba(theme.ACCENT, .14 if light else .16), rgba(theme.ACCENT, .30 if light else .38), theme.ACCENT, "+"),
+                  "removed": (rgba(theme.FUN_RED, .08 if light else .13), rgba(theme.FUN_RED, .22 if light else .40), theme.FUN_RED, "\u2212")}
         parts, waiting = [], 0
 
         def flush():
@@ -836,7 +856,6 @@ class Page(StudyPage):
         facts.addWidget(self.meta)
         self.finals = QLabel()
         self.finals.setTextFormat(Qt.PlainText)
-        self.finals.setStyleSheet(f"color:{theme.FUN_GOLD}; font-size:12px;")
         facts.addWidget(self.finals)
         self.warning = QLabel()
         self.warning.setTextFormat(Qt.PlainText)
@@ -868,11 +887,6 @@ class Page(StudyPage):
         self.split.setChildrenCollapsible(False)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setStyleSheet(
-            f"QScrollBar:horizontal {{ background:transparent; height:6px; margin:0; }}"
-            f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
-            "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
-            "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }")
         self.scroll.setWidgetResizable(True)
         self.canvas = TreeCanvas()
         self.canvas.picked.connect(self.pick_version)
@@ -898,6 +912,7 @@ class Page(StudyPage):
         self.empty.hide()
         shell.addWidget(main, 1)
         self.update_actions()
+        self.apply_theme()
 
     def action(self, text, callback):
         widget = QPushButton(text)
@@ -1227,6 +1242,18 @@ class Page(StudyPage):
         if watched is self.scroll.viewport() and event.type() == event.Type.Resize:
             self.canvas.fit(event.size().width())
         return super().eventFilter(watched, event)
+
+    def apply_theme(self):
+        """Called by the window after a light or dark switch: redoes what was coloured once at build time."""
+        self.finals.setStyleSheet(f"color:{theme.FUN_GOLD}; font-size:12px;")
+        self.scroll.setStyleSheet(
+            f"QScrollBar:horizontal {{ background:transparent; height:6px; margin:0; }}"
+            f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
+            "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
+            "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }")
+        self.diff.apply_theme()
+        self.canvas.update()
+        self.list.viewport().update()
 
     def toast(self, text, seconds=2.6, check=True):
         """A confirmation pill along the bottom of the window."""

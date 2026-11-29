@@ -438,7 +438,9 @@ class FileTile(QGraphicsObject):
         rect = QRectF(-self.WIDTH / 2, -self.HEIGHT / 2, self.WIDTH, self.HEIGHT)
         for spread, alpha in ((13, 3), (10, 5), (7, 7), (4, 10)):
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(0, 0, 0, alpha))
+            shadow = QColor(theme.SHADOW)
+            shadow.setAlpha(alpha if not theme.is_light() else alpha * 2)  # A paper shadow is a warm grey, so it needs a little more.
+            p.setBrush(shadow)
             p.drawRoundedRect(rect.adjusted(-spread, -spread + 7, spread, spread + 10), 14 + spread, 14 + spread)
         path = _round_path(rect, 11)
         p.setClipPath(path)
@@ -503,8 +505,7 @@ class ArchiveDeck(QGraphicsView):
         self.covers = covers
         self.setScene(QGraphicsScene(self))
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
-        self.setBackgroundBrush(QColor(theme.BG))
-        self.setStyleSheet(f"background: {theme.BG}; border: none;")
+        self.apply_theme()
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -583,6 +584,14 @@ class ArchiveDeck(QGraphicsView):
             self._selected_id = file_id
             self._reposition(True)
 
+    def apply_theme(self):
+        """The background is held by the view, not painted from the palette each time, so a switch redoes it."""
+        self.setBackgroundBrush(QColor(theme.BG))
+        self.setStyleSheet(f"background: {theme.BG}; border: none;")
+        if getattr(self, "_tiles", None):
+            self._reposition(animate=False)  # How far cards fade depends on the page behind them.
+        self.viewport().update()
+
     def set_reduced_motion(self, enabled):
         self._reduced_motion = bool(enabled)
         if enabled:
@@ -655,7 +664,8 @@ class ArchiveDeck(QGraphicsView):
                 angle = 0.
                 y = 17 + min(magnitude, 2) * 3
                 scale = max(.72, 1 - .065 * magnitude) * card_scale
-            opacity = max(.40, 1.0 - magnitude * .13)
+            # Far cards recede into the page: into the dark at night, more gently into paper, which washes out fast.
+            opacity = max(.62, 1.0 - magnitude * .08) if theme.is_light() else max(.40, 1.0 - magnitude * .13)
             transform = QTransform()
             transform.translate(x, y - 14)
             transform.rotate(angle)

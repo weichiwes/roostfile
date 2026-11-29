@@ -24,7 +24,11 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 ## Tokens
 
-Defined in `theme.py`.
+Defined in `theme.py`, in two palettes with the same names: dark (below) and light. Light is warm paper (`#F6F4EE`) with ink text (`#1C1D19`), white-ish cards and a deeper moss (`#3C6A49`) that carries white type; the playful colours are deepened so stamps read as ink on paper. Every text colour, the accent and the playful colours keep 4.5:1 on every surface in both, which `tests/test_theme.py` checks.
+
+**Light and dark are the same design, not an inversion.** Settings › Appearance offers Match the system, Light and Dark, and a change applies at once: nothing is rebuilt, so the page, the selection and the scroll position stay. Code reads `theme.X` when it paints and never copies a colour at import; whatever caches a colour (a stylesheet, a rendered icon, a page's own styles) redoes it when the palette changes. File covers keep their own look in both, because they show the file. A colour that was saved, such as a route's, is stored as its dark value and painted through `theme.fun()`, so it reads in either palette.
+
+The dark values:
 
 | Token | Value | Use |
 | --- | --- | --- |

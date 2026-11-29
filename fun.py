@@ -218,7 +218,8 @@ class _FloatText(_Effect):
         color = QColor(self.color)
         color.setAlphaF(fade)
         rect = QRectF(-300, -self.size, 600, self.size * 2)
-        shadow = QColor(0, 0, 0, int(160 * fade))
+        shadow = QColor(theme.SHADOW)
+        shadow.setAlpha(int((60 if theme.is_light() else 160) * fade))  # A soft lift on paper, a dark halo at night.
         p.setPen(shadow)
         p.drawText(rect.translated(1.5, 1.5), Qt.AlignCenter, self.text)
         p.setPen(color)

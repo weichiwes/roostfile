@@ -987,6 +987,56 @@ class PageTests(unittest.TestCase):
         page.copy_markdown()
         self.assertEqual(QGuiApplication.clipboard().text(), page.markdown())
 
+    def test_light_theme_switches_without_rebuilding(self):
+        import theme
+        import page_timeline as ui_page
+        from PySide6.QtGui import QImage
+        self.addCleanup(theme.use, "dark")
+        theme.use("dark")  # Whatever the saved appearance, start from dark.
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.window.core, key)
+        self.window.select_place("study:timeline")
+        self.settle()
+        page = self.page
+        page.apply_theme()
+        kaoyan = next(r for r in page.routes if r["preset"] == "kaoyan")
+        self.assertEqual(kaoyan["color"], theme.DARK["FUN_RED"])  # Stored once, in the dark palette's value.
+        dialog = ui_page.TemplateDialog(page, logic.template(self.window.core, "kaoyan"), DAY)
+        dialog.show()
+        self.addCleanup(dialog.reject)
+        dark_sheet = page.styleSheet()
+        self.assertIn(theme.DARK["RAISED"], dark_sheet)
+        ics_before, _, _ = logic.to_ics(page.routes, now=datetime(2026, 11, 29, tzinfo=timezone.utc))
+        markdown_before = page.markdown()
+        theme.use("light")
+        page.apply_theme()
+        self.settle()
+        sheet = page.styleSheet()
+        self.assertIn(theme.LIGHT["CARD"], sheet)
+        self.assertNotIn(theme.DARK["RAISED"], sheet)
+        self.assertNotEqual(sheet, dark_sheet)
+        self.assertIn(theme.LIGHT["CARD"], dialog.styleSheet())  # An open dialog follows on its own.
+        self.assertIn(theme.LIGHT["FUN_RED"].lower(), dialog.swatches[0].styleSheet().lower())
+        self.assertEqual(ui_page.color_of(kaoyan).name().upper(), theme.LIGHT["FUN_RED"].upper())
+        self.assertEqual(ui_page.paper().name().upper(), theme.LIGHT["CARD"].upper())
+        for key in theme.FUN_KEYS + ("ACCENT",):  # Badge text and route-coloured text stay readable on paper.
+            self.assertGreaterEqual(theme.contrast(ui_page.on_color().name(), theme.LIGHT[key]), 4.5, key)
+            self.assertGreaterEqual(theme.contrast(theme.LIGHT["BG"], theme.LIGHT[key]), 4.5, key)
+        picture = page.export_to(self.scratch)
+        self.assertEqual(QImage(str(picture)).pixelColor(4, 4).name().upper(), theme.LIGHT["BG"].upper())
+        # Calendar and note exports do not depend on the palette.
+        self.assertEqual(logic.to_ics(page.routes, now=datetime(2026, 11, 29, tzinfo=timezone.utc))[0], ics_before)
+        self.assertEqual(page.markdown(), markdown_before)
+        theme.use("dark")
+        page.apply_theme()
+        self.assertEqual(page.styleSheet(), dark_sheet)
+        self.assertIn(theme.DARK["RAISED"], dialog.styleSheet())
+        self.assertEqual(ui_page.color_of(kaoyan).name().upper(), theme.DARK["FUN_RED"].upper())
+        for key in theme.FUN_KEYS + ("ACCENT",):
+            self.assertGreaterEqual(theme.contrast(ui_page.on_color().name(), theme.DARK[key]), 4.5, key)
+        dark_picture = page.export_to(self.scratch)
+        self.assertEqual(QImage(str(dark_picture)).pixelColor(4, 4).name().upper(), theme.DARK["BG"].upper())
+
     def test_empty_state_offers_presets(self):
         self.window.open_module("timeline")
         self.settle()

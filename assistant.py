@@ -93,14 +93,20 @@ class Bubble(QFrame):
         row.setContentsMargins(14, 8, 14, 8)
         self.text = QLabel()
         self.text.setTextFormat(Qt.PlainText)
-        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px; background:transparent;")
+        self.apply_theme()
         self.text.setWordWrap(True)
         row.addWidget(self.text)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
 
+    def apply_theme(self):
+        """The words take the palette's ink; the bubble itself is painted from it each time."""
+        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px; background:transparent;")
+        self.update()
+
     def say(self, text, anchor: QRectF, seconds=5):
+        self.apply_theme()
         self.text.setText(text)
         # Left to itself a wrapping label breaks short sentences well before it runs out of room.
         self.text.setFixedWidth(min(BUBBLE_WIDTH, self.text.fontMetrics().horizontalAdvance(text) + 2))

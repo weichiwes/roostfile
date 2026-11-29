@@ -30,8 +30,26 @@ import theme
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 FUZZY = {"early": "Early {month}", "mid": "Mid {month}", "late": "Late {month}"}
-PAPER = QColor("#F3EFE4")
-INK = QColor("#1C1B18")
+DARK_PAPER, DARK_INK, DARK_MUTED = "#F3EFE4", "#1C1B18", "#6E6B62"
+
+
+def paper() -> QColor:
+    """The tear-off calendar's page: cream card stock on dark, a white card on paper."""
+    return QColor(DARK_PAPER if not theme.is_light() else theme.CARD)
+
+
+def ink() -> QColor:
+    """Type printed on the calendar, and on a route's coloured badge."""
+    return QColor(DARK_INK if not theme.is_light() else theme.TEXT)
+
+
+def muted_ink() -> QColor:
+    return QColor(DARK_MUTED if not theme.is_light() else theme.TEXT_3)
+
+
+def on_color() -> QColor:
+    """Text on a filled route colour: dark ink on dark's pastel lines, white on light's deep ones."""
+    return QColor(DARK_INK if not theme.is_light() else theme.CARD)
 
 LEFT_PAD = 64.0  # Where the first column sits.
 RIGHT_PAD = 120.0  # Room for the terminus and the add button.
@@ -124,7 +142,7 @@ def station_name(station) -> str:
 
 
 def color_of(route, alpha=1.0) -> QColor:
-    color = QColor(route["color"] or theme.ACCENT)
+    color = QColor(theme.fun(route["color"]) or theme.ACCENT)
     color.setAlphaF(alpha)
     return color
 
@@ -206,7 +224,7 @@ class Countdown(QWidget):
         # Pages underneath, for a stack that has some thickness.
         p.setPen(Qt.NoPen)
         for depth in (2, 1):
-            shade = QColor(PAPER).darker(100 + depth * 14)
+            shade = paper().darker(100 + depth * (14 if not theme.is_light() else 6))
             p.setBrush(shade)
             p.drawRoundedRect(card.adjusted(depth * 2, depth * 3, depth * 2, depth * 3), 8, 8)
         body = QRectF(card.left(), card.top() + 26, card.width(), card.height() - 26)
@@ -239,7 +257,7 @@ class Countdown(QWidget):
         for x in (head.left() + 26, head.right() - 26):
             p.drawEllipse(QPointF(x, head.top() + 8), 3.2, 3.2)
         p.setFont(fun.font(12, bold=True))
-        p.setPen(QColor(INK))
+        p.setPen(on_color())
         header = t("Ends in") if ongoing else t("Days to go")
         if value == 0 and not ongoing:
             header = month_day(self.on)
@@ -302,17 +320,22 @@ class Countdown(QWidget):
     def _page(self, p, rect, value, empty, ongoing, torn=False):
         p.save()
         p.setPen(Qt.NoPen)
-        p.setBrush(PAPER)
+        p.setBrush(paper())
         path = QPainterPath()
         path.setFillRule(Qt.WindingFill)
         path.addRoundedRect(rect, 8, 8)
         path.addRect(QRectF(rect.left(), rect.top(), rect.width(), 10))
         p.drawPath(path.simplified())
+        if theme.is_light():  # A white card on paper needs its edge.
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path.simplified())
+            p.setPen(Qt.NoPen)
         if torn:  # A ragged top edge where the page came off the binding.
             p.setBrush(QColor(theme.BG))
             for i in range(int(rect.width() // 8)):
                 p.drawEllipse(QPointF(rect.left() + 4 + i * 8, rect.top() - 1), 2.2, 2.2)
-        p.setPen(INK)
+        p.setPen(ink())
         if empty:
             p.setFont(fun.font(40))
             p.drawText(rect.adjusted(0, -8, 0, 0), Qt.AlignCenter, "–")
@@ -320,14 +343,14 @@ class Countdown(QWidget):
             p.setFont(fun.font(30, bold=True))
             p.drawText(rect.adjusted(0, -6, 0, 0), Qt.AlignCenter, t("Today"))
             p.setFont(fun.font(11))
-            p.setPen(QColor("#6E6B62"))
+            p.setPen(muted_ink())
             p.drawText(rect.adjusted(0, 0, 0, -8), Qt.AlignHCenter | Qt.AlignBottom, t("Go for it"))
         else:
             size = 56 if value < 100 else 42 if value < 1000 else 32
             p.setFont(fun.font(size, bold=True))
             p.drawText(rect.adjusted(0, -10, 0, 0), Qt.AlignCenter, str(value))
             p.setFont(fun.font(12))
-            p.setPen(QColor("#6E6B62"))
+            p.setPen(muted_ink())
             p.drawText(rect.adjusted(0, 0, 0, -8), Qt.AlignHCenter | Qt.AlignBottom, t("days"))
         p.restore()
 
@@ -496,7 +519,7 @@ class MetroMap(QWidget):
         p.setBrush(color if route.get("next") is None else color_of(route, .18))
         p.drawRoundedRect(flag, 11, 11)
         p.setFont(fun.font(12, bold=True))
-        p.setPen(INK if route.get("next") is None else color)
+        p.setPen(on_color() if route.get("next") is None else color)
         p.drawText(flag, Qt.AlignCenter, t("Ashore"))
         plus = QRectF(flag.right() + 12, y - 11, 22, 22)
         self._plus(p, plus, color)
@@ -516,7 +539,7 @@ class MetroMap(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(color)
         p.drawRoundedRect(badge, 6, 6)
-        p.setPen(INK)
+        p.setPen(on_color())
         p.drawText(badge, Qt.AlignCenter, name)
         self.hits.append((badge.adjusted(-4, -4, 4, 4), "route", route, None))
         stop = route.get("next_dated") or route.get("next")
@@ -625,7 +648,7 @@ class MetroMap(QWidget):
                 p.drawEllipse(QPointF(0, 0), r, r)
             else:
                 p.setPen(QPen(color_of(route, .45) if dim else (QColor(theme.TEXT) if interchange else color), 3.2))
-                p.setBrush(QColor(theme.BG) if not is_next else QColor(theme.TEXT))
+                p.setBrush(QColor(theme.BG) if not is_next else QColor(theme.TEXT) if not theme.is_light() else color)
                 p.drawEllipse(QPointF(0, 0), r, r)
             if self.hover == station["id"]:
                 glow = QColor(color)
@@ -678,7 +701,7 @@ class MetroMap(QWidget):
         p.translate(at + QPointF(0, bob))
         body = QRectF(-15, -8, 30, 15)
         p.setPen(QPen(QColor(theme.BG), 1.5))
-        p.setBrush(QColor(theme.TEXT))
+        p.setBrush(QColor(theme.TEXT if not theme.is_light() else theme.TEXT_2))
         p.drawRoundedRect(body, 5, 5)
         p.setPen(Qt.NoPen)
         p.setBrush(color)
@@ -686,7 +709,7 @@ class MetroMap(QWidget):
         p.setBrush(QColor(theme.BG))
         for wx in (-10, -3, 4):
             p.drawRoundedRect(QRectF(wx, -5, 5, 5), 1, 1)
-        p.setBrush(QColor(INK))
+        p.setBrush(QColor(theme.TEXT_2) if theme.is_light() else ink())
         p.drawEllipse(QPointF(-8, 8), 2.4, 2.4)
         p.drawEllipse(QPointF(8, 8), 2.4, 2.4)
         p.setPen(QPen(QColor(theme.TEXT_2), 1.2))
@@ -879,16 +902,18 @@ def _label(text, name=""):
     return result
 
 
-STYLE = f"""
+def style():
+    """The page's own stylesheet, in the palette in use. Rebuilt on every theme switch."""
+    return f"""
 QFrame#tlSide {{ background:{theme.BG}; border:none; }}
-QFrame#tlCard {{ background:{theme.RAISED}; border:none; border-radius:12px; }}
-QFrame#tlCard:hover {{ background:{theme.RAISED_HOVER}; }}
+QFrame#tlCard {{ background:{theme.CARD if theme.is_light() else theme.RAISED}; border:none; border-radius:12px; }}
+QFrame#tlCard:hover {{ background:{theme.CARD_HOVER if theme.is_light() else theme.RAISED_HOVER}; }}
 QLabel#tlFound {{ font-size:14px; color:{theme.TEXT}; }}
 QLabel#tlFound[past="true"] {{ color:{theme.TEXT_2}; }}
 QLabel#tlEmpty {{ font-size:13px; color:{theme.TEXT_2}; }}
-QPushButton#tlAdd {{ background:{theme.BG}; border:none; border-radius:8px; color:{theme.ACCENT}; padding:6px 10px; text-align:left; }}
-QPushButton#tlAdd:hover {{ background:#262A24; }}
-QPushButton#tlAdd:pressed {{ background:#1A1D18; padding:7px 10px 5px 11px; }}
+QPushButton#tlAdd {{ background:{theme.RAISED if theme.is_light() else theme.BG}; border:none; border-radius:8px; color:{theme.ACCENT}; padding:6px 10px; text-align:left; }}
+QPushButton#tlAdd:hover {{ background:{theme.CARD_HOVER}; }}
+QPushButton#tlAdd:pressed {{ background:{theme.PRESSED}; padding:7px 10px 5px 11px; }}
 QPushButton#tlChip {{ background:{theme.RAISED}; border:none; border-radius:14px; padding:6px 14px; color:{theme.TEXT_2}; }}
 QPushButton#tlChip:hover {{ color:{theme.TEXT}; background:{theme.RAISED_HOVER}; }}
 QPushButton#tlChip:pressed {{ background:{theme.HAIRLINE}; padding:7px 14px 5px 14px; }}
@@ -902,6 +927,31 @@ QListWidget#tlStations::item:selected {{ background:{theme.RAISED}; color:{theme
 
 
 # ---------------------------------------------------------------- editing stations and templates
+
+def follow_theme(dialog):
+    """A dialog the window cannot reach restyles itself on a theme switch while it is open.
+
+    It stops listening when it closes or goes away, and a hidden one only refreshes its
+    stylesheet (it is rebuilt in full when shown), so a stale dialog never touches the archive.
+    """
+    def changed(_name):
+        try:
+            from shiboken6 import isValid
+            if not isValid(dialog):
+                stop()
+                return
+            if dialog.isVisible():
+                dialog.apply_theme()
+            else:
+                dialog.setStyleSheet(style())
+        except Exception:  # A restyle must never break the switch for everything else.
+            stop()
+
+    stop = theme.on_change(changed)
+    dialog.finished.connect(lambda _result: stop())
+    dialog.destroyed.connect(lambda *_: stop())
+    return stop
+
 
 DATE_MODES = ("tba", "day", "range", "fuzzy")
 DATE_MODE_NAMES = {"tba": "To be announced", "day": "One day", "range": "Several days", "fuzzy": "Part of a month"}
@@ -952,7 +1002,8 @@ class StationDialog(QDialog):
     def __init__(self, parent, item, on, deletable=False):
         super().__init__(parent)
         self.setWindowTitle(t("Edit station") if item else t("New station"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
+        self.stop_following = follow_theme(self)
         self.original = item or {}
         self.deleted = False
         start, end = _date((item or {}).get("start")), _date((item or {}).get("end"))
@@ -1024,6 +1075,9 @@ class StationDialog(QDialog):
         self.sync()
         self.resize(420, self.sizeHint().height())
 
+    def apply_theme(self):
+        self.setStyleSheet(style())
+
     def sync(self):
         mode = self.mode.currentData()
         for widget, shown in ((self.start, mode in ("day", "range")), (self.end, mode == "range"),
@@ -1076,7 +1130,8 @@ class TemplateDialog(QDialog):
         self.on = on
         self.restored = False
         self.setWindowTitle(t("Edit template"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
+        self.stop_following = follow_theme(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 14)
         layout.setSpacing(10)
@@ -1100,14 +1155,13 @@ class TemplateDialog(QDialog):
             swatch.setFixedSize(24, 24)
             swatch.setCursor(Qt.PointingHandCursor)
             swatch.setProperty("color", color)
-            swatch.setStyleSheet(f"QPushButton {{ background:{color}; border:2px solid {theme.BG}; border-radius:12px; }}"
-                                 f"QPushButton:checked {{ border:2px solid {theme.TEXT}; }}")
-            swatch.setChecked(color.lower() == self.color.lower())
+            swatch.setChecked(theme.fun(color).lower() == theme.fun(self.color).lower())
             swatch.clicked.connect(lambda _=False, chosen=color: self.pick_color(chosen))
             swatches.addWidget(swatch)
             self.swatches.append(swatch)
         swatches.addStretch()
         form.addRow(t("Colour"), swatches)
+        self.paint_swatches()
         layout.addLayout(form)
         layout.addWidget(_label(t("Stations"), "section"))
         self.list = QListWidget()
@@ -1138,10 +1192,19 @@ class TemplateDialog(QDialog):
         self.fill()
         self.resize(520, 600)
 
+    def paint_swatches(self):
+        for swatch in self.swatches:
+            swatch.setStyleSheet(f"QPushButton {{ background:{theme.fun(swatch.property('color'))}; border:2px solid {theme.BG}; border-radius:12px; }}"
+                                 f"QPushButton:checked {{ border:2px solid {theme.TEXT}; }}")
+
+    def apply_theme(self):
+        self.setStyleSheet(style())
+        self.paint_swatches()
+
     def pick_color(self, color):
         self.color = color
         for swatch in self.swatches:
-            swatch.setChecked(swatch.property("color") == color)
+            swatch.setChecked(theme.fun(swatch.property("color")) == theme.fun(color))
 
     def fill(self, select=None):
         self.list.clear()
@@ -1207,7 +1270,8 @@ class TemplateManager(QDialog):
         super().__init__(page)
         self.page = page
         self.setWindowTitle(t("Route templates"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
+        self.stop_following = follow_theme(self)
         self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
@@ -1266,7 +1330,7 @@ class TemplateManager(QDialog):
         line.setSpacing(8)
         swatch = QLabel()
         swatch.setFixedSize(12, 28)
-        swatch.setStyleSheet(f"background:{tpl['color'] or theme.ACCENT}; border-radius:4px;")
+        swatch.setStyleSheet(f"background:{theme.fun(tpl['color']) or theme.ACCENT}; border-radius:4px;")
         line.addWidget(swatch)
         words = QVBoxLayout()
         words.setSpacing(2)
@@ -1294,6 +1358,14 @@ class TemplateManager(QDialog):
         self.rows[tpl["id"]] = row
         return row
 
+    def apply_theme(self):
+        self.setStyleSheet(style())
+        self.fill()
+
+    def closeEvent(self, event):
+        self.stop_following()
+        super().closeEvent(event)
+
     def dragEnterEvent(self, event):
         self.page.dragEnterEvent(event)
 
@@ -1307,7 +1379,8 @@ class NewCycleDialog(QDialog):
     def __init__(self, parent, route):
         super().__init__(parent)
         self.setWindowTitle(t("Start the next cycle"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
+        self.stop_following = follow_theme(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 14)
         layout.setSpacing(10)
@@ -1336,6 +1409,9 @@ class NewCycleDialog(QDialog):
         layout.addWidget(buttons)
         self.resize(460, self.sizeHint().height())
 
+    def apply_theme(self):
+        self.setStyleSheet(style())
+
 
 # ---------------------------------------------------------------- the page
 
@@ -1347,7 +1423,7 @@ class Page(StudyPage):
     def __init__(self, host, parent=None):
         super().__init__(host, parent)
         logic.ensure_schema(host.core)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.routes = []
         self.offers = []
         self.found = []
@@ -1397,9 +1473,7 @@ class Page(StudyPage):
         self.scroll.setWidgetResizable(False)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll.setStyleSheet("QScrollBar:horizontal { background:transparent; height:6px; }"
-                                  f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
-                                  "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }")
+        self.style_scroll()
         holder = QWidget()
         holder.setObjectName("content")
         self.map = MetroMap(self)
@@ -1457,6 +1531,21 @@ class Page(StudyPage):
         self.chip_box.setSpacing(8)
         layout.addLayout(self.chip_box)
         return box
+
+    def style_scroll(self):
+        self.scroll.setStyleSheet("QScrollBar:horizontal { background:transparent; height:6px; }"
+                                  f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
+                                  "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }")
+
+    def apply_theme(self):
+        """Called by the window after a theme switch: everything that copied a colour is rebuilt."""
+        self.setStyleSheet(style())
+        self.style_scroll()
+        self.show_offers()  # Cards are rebuilt in the new palette (without the fade-in).
+        if not self.routes:
+            self.fill_chips()
+        self.map.update()
+        self.countdown.update()
 
     def fill_chips(self):
         """The person's templates first, then the built-ins they have not hidden."""

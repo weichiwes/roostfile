@@ -340,5 +340,45 @@ class PageTests(unittest.TestCase):
             self.assertTrue([text for text in drawn if any(name in text for name in names)])
 
 
+    def test_light_theme_switches_at_once_and_the_picture_follows(self):
+        import theme
+        import page_report
+        from PySide6.QtGui import QImage
+        self.addCleanup(theme.use, "dark")
+        theme.use("dark")  # Whatever the saved appearance, start from dark; the setting itself is never written.
+        self.window.select_place("study:report")
+        self.settle(1300)
+        page = self.page
+        page.apply_theme()
+        page.scroll_to("shelf")
+        self.settle(1600)
+        where = page.scroll.verticalScrollBar().value()
+        hero = page.cards["hero"]
+        self.assertIn(theme.DARK["FUN_GOLD"].lower(), hero.counters[0][0].styleSheet().lower())
+        theme.use("light")
+        page.apply_theme()
+        hero = page.cards["hero"]
+        number, target, form = hero.counters[0]
+        self.assertIn(theme.LIGHT["FUN_GOLD"].lower(), number.styleSheet().lower())  # Was fixed at build time before.
+        self.assertEqual(number.text(), form(target))  # The last frame at once, no replay.
+        self.assertTrue(page.cards["shelf"].revealed)
+        self.assertEqual(page.shelf.progress, 1.0)
+        self.assertEqual(page.scroll.verticalScrollBar().value(), where)
+        self.assertEqual(page_report.type_color("PDFs"), theme.LIGHT["FUN_RED"])
+        self.assertEqual(page_report.badge_color("sky"), theme.LIGHT["FUN_SKY"])
+        # Every colour used for text reads on the light card.
+        for token in ("FUN_RED", "FUN_GOLD", "FUN_SKY", "FUN_PINK", "FUN_VIOLET", "ACCENT", "WARNING", "TEXT_2", "TEXT_3"):
+            with self.subTest(token=token):
+                self.assertGreaterEqual(theme.contrast(page_report.caption_color(theme.LIGHT[token]).name(), theme.LIGHT["CARD"]), 4.5)
+        with tempfile.TemporaryDirectory() as folder:
+            image = QImage(str(page.export_to(folder)))
+            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.LIGHT["BG"].lower())  # Paper, not inverted dark.
+            theme.use("dark")
+            page.apply_theme()
+            self.assertIn(theme.DARK["FUN_GOLD"].lower(), page.cards["hero"].counters[0][0].styleSheet().lower())
+            image = QImage(str(page.export_to(folder)))
+            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.DARK["BG"].lower())
+
+
 if __name__ == "__main__":
     unittest.main()

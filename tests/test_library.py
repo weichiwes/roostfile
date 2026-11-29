@@ -390,6 +390,48 @@ class PageTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIn("cet", page.scenarios)
 
+    def test_switching_to_light_and_back_restyles_what_was_built_once(self):
+        import theme
+        page = self.open(modules=[])
+        saved = self.window.config.get("appearance")
+        self.addCleanup(theme.use, "dark")
+        self.addCleanup(lambda: self.window.save_setting("appearance", saved) if saved else self.window.config.pop("appearance", None))
+        card = self.card("timeline")
+        self.assertIn(theme.DARK["TEXT"], page.headline.styleSheet())
+        self.assertIn(theme.DARK["RAISED_HOVER"], page.undo_bar.styleSheet())
+        self.assertIn(theme.DARK["ACCENT_PRESSED"], page.add_all.styleSheet())
+        self.assertEqual(card.color, theme.DARK["FUN_SKY"])
+        self.window.set_appearance("light")
+        self.app.processEvents()
+        self.assertEqual(theme.name, "light")
+        self.assertIn(theme.LIGHT["TEXT"], page.headline.styleSheet())
+        self.assertIn(theme.LIGHT["TEXT_3"], page.sections[0].count.styleSheet())
+        self.assertIn(theme.LIGHT["CARD"], page.undo_bar.styleSheet())
+        self.assertIn(theme.LIGHT["ACCENT_PRESSED"], page.add_all.styleSheet())
+        self.assertIn(theme.LIGHT["TEXT_2"], page.advice_note.styleSheet())
+        self.assertEqual(card.color, theme.LIGHT["FUN_SKY"])
+        self.assertEqual(library.module_color("checklist"), theme.LIGHT["FUN_RED"])
+        page.toggle_card(card)
+        self.wait(80)
+        flyers = self.flyers()
+        self.assertTrue(flyers)
+        self.assertEqual(flyers[0].color, theme.LIGHT["FUN_SKY"])
+        grabbed = card.grab().toImage()
+        self.assertGreater(grabbed.pixelColor(card.width() // 2, card.height() - 6).lightness(), 200, "a paper card, not a dark one")
+        self.window.set_appearance("dark")
+        self.app.processEvents()
+        self.assertIn(theme.DARK["TEXT"], page.headline.styleSheet())
+        self.assertIn(theme.DARK["RAISED_HOVER"], page.undo_bar.styleSheet())
+        self.assertEqual(card.color, theme.DARK["FUN_SKY"])
+
+    def test_icons_are_drawn_in_the_current_palette(self):
+        import theme
+        self.addCleanup(theme.use, "dark")
+        dark = library.glyph_pixmap("route").toImage()
+        theme.use("light")
+        light = library.glyph_pixmap("route").toImage()
+        self.assertNotEqual(dark, light, "the default colour is read when drawing, not at import")
+
     def test_columns_follow_the_width(self):
         page = self.open(size=(1100, 700))
         self.assertEqual(page.columns, 2)

@@ -135,7 +135,21 @@ def join_names(names) -> str:
 # ---------------------------------------------------------------------------
 # Drawing helpers
 
-COLORS = {"timeline": theme.FUN_SKY, "checklist": theme.FUN_RED, "versions": theme.FUN_VIOLET, "report": theme.FUN_GOLD, "connect": theme.ACCENT}
+# Each module's colour, as a theme token so it follows a switch between light and dark.
+COLOR_TOKENS = {"timeline": "FUN_SKY", "checklist": "FUN_RED", "versions": "FUN_VIOLET", "report": "FUN_GOLD", "connect": "ACCENT"}
+
+
+def module_color(key) -> str:
+    """A module's colour in the current palette."""
+    return getattr(theme, COLOR_TOKENS.get(key, "FUN_PINK"))
+
+
+def shadow(alpha) -> QColor:
+    """The palette's shadow colour; light paper gets a much softer one."""
+    color = QColor(theme.SHADOW)
+    color.setAlphaF(max(0.0, min(1.0, alpha * theme.SHADOW_ALPHA / .45)))
+    return color
+
 STROKES = {
     "route": '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h7a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h7"/>',
     "check": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 9 2 2 4-4M8 16h8"/>',
@@ -151,8 +165,9 @@ STROKES = {
 _pixmaps = {}
 
 
-def glyph_pixmap(name, color=theme.TEXT_2, size=18, width=1.6):
-    """A line icon as a crisp pixmap, cached."""
+def glyph_pixmap(name, color=None, size=18, width=1.6):
+    """A line icon as a crisp pixmap, cached by colour, so each palette gets its own."""
+    color = color or theme.TEXT_2
     key = (name, color, size, width)
     if key not in _pixmaps:
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}"'
@@ -278,10 +293,10 @@ def paint_stamps(p, r, color, phase, live):
     p.rotate(-3)
     p.translate(-card.center())
     p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
-    p.setBrush(QColor("#121310"))
+    p.setBrush(QColor(theme.CARD))
     p.drawRoundedRect(card, 8, 8)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(theme.BG))
+    p.setBrush(mix(theme.BG, color, .07))  # The picture's own ground shows through the punched notches.
     for x in (card.left(), card.right()):
         p.drawEllipse(QPointF(x, card.center().y()), 5, 5)
     columns, rows = 4, 2
@@ -628,7 +643,7 @@ class ScenarioChip(QWidget):
         radius = box.height() / 2
         if self.checked:
             p.setPen(Qt.NoPen)
-            p.setBrush(mix(theme.ACCENT, theme.TEXT, .25 * hover) if not self.pressed else mix(theme.ACCENT, theme.BG, .15))
+            p.setBrush(mix(theme.ACCENT, theme.ACCENT_HOVER, hover) if not self.pressed else QColor(theme.ACCENT_PRESSED))
             p.drawRoundedRect(box, radius, radius)
             ink = QColor(theme.ON_ACCENT)
         else:
@@ -670,7 +685,6 @@ class ModuleCard(QWidget):
     def __init__(self, key, info):
         super().__init__()
         self.key, self.info = key, info
-        self.color = COLORS.get(key, theme.FUN_PINK)
         self.title = t(info["title"])
         self.summary = t(info["summary"])
         self.enabled = False
@@ -693,6 +707,10 @@ class ModuleCard(QWidget):
         self._describe()
 
     # State ------------------------------------------------------------------
+
+    @property
+    def color(self):
+        return module_color(self.key)
 
     def set_state(self, enabled, recommended, picked):
         changed = (enabled, recommended, set(picked)) != (self.enabled, self.recommended, self.picked)
@@ -849,11 +867,15 @@ class ModuleCard(QWidget):
         if height > .1:
             p.setPen(Qt.NoPen)
             for spread, alpha in ((2, .22), (5, .12), (9, .06)):
-                p.setBrush(QColor(0, 0, 0, int(255 * alpha * min(1.0, height / 3))))
+                p.setBrush(shadow(alpha * min(1.0, height / 3)))
                 p.drawRoundedRect(box.adjusted(-spread / 2, spread + height / 2, spread / 2, spread + height / 2), 14, 14)
         p.setPen(Qt.NoPen)
-        p.setBrush(mix(theme.RAISED, theme.RAISED_HOVER, hover * .7))
+        p.setBrush(mix(theme.CARD, theme.CARD_HOVER, hover))
         p.drawRoundedRect(box, 12, 12)
+        if theme.is_light() and not self.recommended:
+            p.setPen(QPen(QColor(theme.HAIRLINE), 1))  # White on paper needs an edge.
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 12, 12)
         if self.recommended:
             p.setPen(QPen(tint(theme.ACCENT, .75 + .25 * hover), 1.4))
             p.setBrush(Qt.NoBrush)
@@ -927,7 +949,7 @@ class ModuleCard(QWidget):
         text = self.toggle_text()
         if not self.enabled:
             p.setPen(Qt.NoPen)
-            p.setBrush(mix(theme.ACCENT, theme.BG, .18) if pressed else mix(theme.ACCENT, theme.TEXT, .35) if self.toggle_hover else QColor(theme.ACCENT))
+            p.setBrush(QColor(theme.ACCENT_PRESSED) if pressed else QColor(theme.ACCENT_HOVER) if self.toggle_hover else QColor(theme.ACCENT))
             p.drawRoundedRect(toggle, radius, radius)
             ink = QColor(theme.ON_ACCENT)
             mark = "plus"
@@ -1022,17 +1044,21 @@ class ModuleCard(QWidget):
 class Flyer(QWidget):
     """A small copy of a card that flies between the library and the sidebar, over the whole window."""
 
-    def __init__(self, window, start, end, color, glyph, title, inward=True):
+    def __init__(self, window, start, end, key, glyph, title, inward=True):
         super().__init__(window)
         self.setObjectName("libraryFlyer")
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.start, self.end = start, end  # Callables giving a QRectF in window coordinates.
-        self.color, self.glyph, self.title, self.inward = color, glyph, title, inward
+        self.key, self.glyph, self.title, self.inward = key, glyph, title, inward
         self.progress = 0.0
         self.setGeometry(window.rect())
         self.show()
         self.raise_()
+
+    @property
+    def color(self):
+        return module_color(self.key)
 
     def run(self, ms):
         def done():
@@ -1071,9 +1097,9 @@ class Flyer(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setOpacity(opacity)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 90))
+        p.setBrush(shadow(.35))
         p.drawRoundedRect(rect.translated(0, 6), 10, 10)
-        p.setBrush(QColor(theme.RAISED_HOVER))
+        p.setBrush(QColor(theme.CARD if theme.is_light() else theme.RAISED_HOVER))
         p.setPen(QPen(tint(self.color, .8), 1.2))
         p.drawRoundedRect(rect, 10, 10)
         tile = QRectF(rect.left() + 8, rect.center().y() - 12, 24, 24)
@@ -1109,16 +1135,11 @@ class UndoBar(QFrame):
         self.page = page
         self.setObjectName("libraryUndo")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(f"QFrame#libraryUndo {{ background:{theme.RAISED_HOVER}; border:1px solid {theme.HAIRLINE_STRONG}; border-radius:12px; }}"
-                           f"QPushButton#undo {{ border:none; color:{theme.ACCENT}; padding:6px 10px; border-radius:8px; }}"
-                           f"QPushButton#undo:hover {{ background:{theme.RAISED}; }}"
-                           f"QPushButton#undo:pressed {{ background:{theme.HAIRLINE}; }}")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 6, 8, 6)
         layout.setSpacing(8)
         self.text = QLabel()
         self.text.setTextFormat(Qt.PlainText)
-        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px;")
         layout.addWidget(self.text)
         self.undo = QPushButton(t("Undo"))
         self.undo.setObjectName("undo")
@@ -1129,7 +1150,16 @@ class UndoBar(QFrame):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.dismiss)
+        self.apply_theme()
         self.hide()
+
+    def apply_theme(self):
+        fill = theme.CARD if theme.is_light() else theme.RAISED_HOVER
+        self.setStyleSheet(f"QFrame#libraryUndo {{ background:{fill}; border:1px solid {theme.HAIRLINE_STRONG}; border-radius:12px; }}"
+                           f"QPushButton#undo {{ border:none; color:{theme.ACCENT}; padding:6px 10px; border-radius:8px; }}"
+                           f"QPushButton#undo:hover {{ background:{theme.RAISED}; }}"
+                           f"QPushButton#undo:pressed {{ background:{theme.HAIRLINE}; }}")
+        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px;")
 
     def offer(self, text, action, seconds=6):
         self.text.setText(text)
@@ -1165,22 +1195,19 @@ class GroupSection(QWidget):
 
     def __init__(self, key, title, glyph):
         super().__init__()
-        self.key = key
+        self.key, self.glyph = key, glyph
         self.cards = []
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(12)
         head = QHBoxLayout()
         head.setSpacing(8)
-        mark = QLabel()
-        mark.setPixmap(glyph_pixmap(glyph, theme.TEXT_3, 16))
+        self.mark = mark = QLabel()
         mark.setFixedSize(18, 18)
         head.addWidget(mark)
         self.title = QLabel(t(title))
-        self.title.setStyleSheet(f"font-size:15px; color:{theme.TEXT};")
         head.addWidget(self.title)
         self.count = QLabel()
-        self.count.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
         head.addSpacing(4)
         head.addWidget(self.count)
         head.addStretch()
@@ -1191,6 +1218,12 @@ class GroupSection(QWidget):
         self.grid.setContentsMargins(0, 0, 0, 0)
         column.addLayout(self.grid)
         self.columns = 0
+        self.apply_theme()
+
+    def apply_theme(self):
+        self.mark.setPixmap(glyph_pixmap(self.glyph, theme.TEXT_3, 16))
+        self.title.setStyleSheet(f"font-size:15px; color:{theme.TEXT};")
+        self.count.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
 
     def arrange(self, columns, force=False):
         shown = [card for card in self.cards if getattr(card, "_wanted", True)]
@@ -1226,6 +1259,8 @@ class LibraryPage(QWidget):
         self.columns = 0
         self.offer_pairs = []
         self.offer_scenarios = []
+        self._styles = []
+        self.note_tone = "plain"
         self._build()
         self.refresh()
 
@@ -1252,11 +1287,11 @@ class LibraryPage(QWidget):
         welcome.setContentsMargins(0, 8, 0, 24)
         welcome.setSpacing(8)
         self.headline = QLabel(t("Make the sidebar yours"))
-        self.headline.setStyleSheet(f"font-size:26px; color:{theme.TEXT};")
+        self._style(self.headline, lambda: f"font-size:26px; color:{theme.TEXT};")
         welcome.addWidget(self.headline)
         self.lede = QLabel(t("Nobody needs every tool. Tell us what you are preparing for and we will pick the modules that help. Add or remove any of them later; removing only hides a module, its data stays."))
         self.lede.setWordWrap(True)
-        self.lede.setStyleSheet(f"font-size:14px; color:{theme.TEXT_2};")
+        self._style(self.lede, lambda: f"font-size:14px; color:{theme.TEXT_2};")
         welcome.addWidget(self.lede)
         column.addWidget(self.welcome)
 
@@ -1264,10 +1299,10 @@ class LibraryPage(QWidget):
         ask = QHBoxLayout()
         ask.setSpacing(8)
         self.question = QLabel(t("I'm preparing for…"))
-        self.question.setStyleSheet(f"font-size:15px; color:{theme.TEXT};")
+        self._style(self.question, lambda: f"font-size:15px; color:{theme.TEXT};")
         ask.addWidget(self.question)
         self.multi = QLabel(t("Pick any"))
-        self.multi.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
+        self._style(self.multi, lambda: f"font-size:12px; color:{theme.TEXT_3};")
         ask.addWidget(self.multi, 0, Qt.AlignVCenter)
         ask.addStretch()
         self.search = QLineEdit()
@@ -1275,7 +1310,7 @@ class LibraryPage(QWidget):
         self.search.setPlaceholderText(t("Search modules"))
         self.search.setAccessibleName(t("Search modules"))
         self.search.setClearButtonEnabled(True)
-        self.search.addAction(QIcon(glyph_pixmap("search", theme.TEXT_3, 16)), QLineEdit.LeadingPosition)
+        self.search_icon = self.search.addAction(QIcon(), QLineEdit.LeadingPosition)
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self.apply_filter)
         ask.addWidget(self.search)
@@ -1303,13 +1338,11 @@ class LibraryPage(QWidget):
         self.add_all = QPushButton()
         self.add_all.setObjectName("primary")
         self.add_all.setCursor(Qt.PointingHandCursor)
-        self.add_all.setIcon(QIcon(glyph_pixmap("plus", theme.ON_ACCENT, 16, 2)))
-        self.add_all.setStyleSheet(f"QPushButton#primary {{ border-radius:8px; padding:8px 16px; font-size:14px; }}"
-                                   f"QPushButton#primary:pressed {{ background:#A9CDB2; padding-top:9px; padding-bottom:7px; }}")
+        self._style(self.add_all, lambda: f"QPushButton#primary {{ border-radius:8px; padding:8px 16px; font-size:14px; }}"
+                                          f"QPushButton#primary:pressed {{ background:{theme.ACCENT_PRESSED}; padding-top:9px; padding-bottom:7px; }}")
         self.add_all.clicked.connect(self.add_recommended)
         advice.addWidget(self.add_all)
         self.advice_note = QLabel()
-        self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.TEXT_2};")
         advice.addWidget(self.advice_note)
         advice.addStretch()
         column.addWidget(self.advice)
@@ -1319,23 +1352,22 @@ class LibraryPage(QWidget):
         self.offer = QFrame()
         self.offer.setObjectName("libraryOffer")
         self.offer.setAttribute(Qt.WA_StyledBackground, True)
-        self.offer.setStyleSheet(f"QFrame#libraryOffer {{ background:{theme.RAISED}; border-radius:12px; }}")
+        self._style(self.offer, lambda: f"QFrame#libraryOffer {{ background:{theme.RAISED}; border-radius:12px; }}")
         offer = QHBoxLayout(self.offer)
         offer.setContentsMargins(16, 12, 12, 12)
         offer.setSpacing(12)
-        spark = QLabel()
-        spark.setPixmap(glyph_pixmap("sparkle", theme.FUN_GOLD, 20))
+        self.spark = spark = QLabel()
         offer.addWidget(spark, 0, Qt.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(2)
         self.offer_text = QLabel()
         self.offer_text.setWordWrap(True)
         self.offer_text.setTextFormat(Qt.PlainText)
-        self.offer_text.setStyleSheet(f"font-size:14px; color:{theme.TEXT};")
+        self._style(self.offer_text, lambda: f"font-size:14px; color:{theme.TEXT};")
         words.addWidget(self.offer_text)
         self.offer_note = QLabel(t("Made from the templates, with this cycle's dates where known. Change them any time."))
         self.offer_note.setWordWrap(True)
-        self.offer_note.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
+        self._style(self.offer_note, lambda: f"font-size:12px; color:{theme.TEXT_3};")
         words.addWidget(self.offer_note)
         offer.addLayout(words, 1)
         self.offer_yes = QPushButton(t("Set them up"))
@@ -1371,7 +1403,7 @@ class LibraryPage(QWidget):
             column.addWidget(section)
             column.addSpacing(32)
         self.nothing = QLabel()
-        self.nothing.setStyleSheet(f"font-size:14px; color:{theme.TEXT_3};")
+        self._style(self.nothing, lambda: f"font-size:14px; color:{theme.TEXT_3};")
         self.nothing.hide()
         column.addWidget(self.nothing)
         if not self.cards:
@@ -1381,6 +1413,31 @@ class LibraryPage(QWidget):
         self.scroll.setWidget(body)
         self.scroll.viewport().installEventFilter(self)
         self.undo_bar = UndoBar(self)
+        self.apply_theme()
+
+    def _style(self, widget, make):
+        """A stylesheet built from the palette, set now and again after each switch."""
+        self._styles.append((widget, make))
+        widget.setStyleSheet(make())
+
+    def apply_theme(self):
+        """Puts the current palette on what was built once: stylesheets and rendered icons. Painting follows by itself."""
+        for widget, make in self._styles:
+            widget.setStyleSheet(make())
+        self.search_icon.setIcon(QIcon(glyph_pixmap("search", theme.TEXT_3, 16)))
+        self.add_all.setIcon(QIcon(glyph_pixmap("plus", theme.ON_ACCENT, 16, 2)))
+        self.spark.setPixmap(glyph_pixmap("sparkle", theme.FUN_GOLD, 20))
+        self._tone_note(self.note_tone)
+        for section in self.sections:
+            section.apply_theme()
+        self.undo_bar.apply_theme()
+        for widget in (self, *self.cards, *self.chips.values()):
+            widget.update()
+
+    def _tone_note(self, tone):
+        """The line beside the main button: plain, or moss once something is done."""
+        self.note_tone = tone
+        self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.ACCENT if tone == 'done' else theme.TEXT_2};")
 
     def _tab_order(self):
         chain = [*self.chips.values(), self.search, self.add_all, self.offer_yes, self.offer_no, *self.cards]
@@ -1425,10 +1482,10 @@ class LibraryPage(QWidget):
                                  else t("Add the {count} recommended modules", count=len(waiting)))
             titles = [t(study_kit.MODULES[key]["title"]) for key in waiting]
             self.advice_note.setText(join_names(titles))
-            self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.TEXT_2};")
+            self._tone_note("plain")
         elif self.scenarios:
             self.advice_note.setText(t("Everything recommended is in your sidebar ✓"))
-            self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.ACCENT};")
+            self._tone_note("done")
         if self.isVisible():
             self.host.set_page_caption(self.caption())
 
@@ -1543,11 +1600,11 @@ class LibraryPage(QWidget):
         info = study_kit.MODULES[card.key]
         if inward:
             source = self._card_rect(card)
-            flyer = Flyer(window, lambda: source, lambda: self._sidebar_rect(card.key), card.color, info.get("glyph", "book"), card.title)
+            flyer = Flyer(window, lambda: source, lambda: self._sidebar_rect(card.key), card.key, info.get("glyph", "book"), card.title)
             flyer.run(720)
         else:
             origin = start if start is not None else self._sidebar_rect(card.key)
-            flyer = Flyer(window, lambda: origin, lambda: self._card_rect(card), card.color, info.get("glyph", "book"), card.title, inward=False)
+            flyer = Flyer(window, lambda: origin, lambda: self._card_rect(card), card.key, info.get("glyph", "book"), card.title, inward=False)
             flyer.run(420)
 
     # Scenarios -----------------------------------------------------------------
@@ -1604,7 +1661,7 @@ class LibraryPage(QWidget):
             text = t("You already have these, so nothing new was made.")
         self.host.show_status(text, 6)
         self.advice_note.setText(text)
-        self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.ACCENT};")
+        self._tone_note("done")
         self.advice.show()
         self.offer_pairs = []
         return made

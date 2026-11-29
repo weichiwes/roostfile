@@ -44,6 +44,12 @@ def pillow():
     return Image
 
 
+def discard(app, window):
+    """Deletes a closed window. Hundreds of them kept alive make every palette switch repolish them all."""
+    window.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 class StayingQuickSearch(ui.QuickSearch):
     """Open however the test machine's windows are stacked; one test covers closing."""
 
@@ -119,6 +125,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = scratch.name
         self.window = ui.ArchiveWindow(demo=True, language_override=self.language)
+        self.addCleanup(lambda: discard(self.app, self.window))  # Added first, so it runs after every other cleanup.
         self.window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
         self.window.show()
         self.app.processEvents()
@@ -1756,7 +1763,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(table.isVisible())
         self.assertFalse(self.window.preview_text.isVisible())
         self.assertEqual((table.horizontalHeaderItem(1).text(), table.item(1, 1).text()), ("金额", "300"))
-        self.assertEqual(table.item(1, 0).foreground().color().name().upper(), ui.ACCENT.upper())
+        self.assertEqual(table.item(1, 0).foreground().color().name().upper(), ui.theme.ACCENT.upper())
 
     def test_a_document_goes_back_to_text_after_a_sheet(self):
         self.use_library({"预算.csv": "项目,金额\n物业费,1200\n", "备忘.txt": "内容"})
@@ -2442,6 +2449,7 @@ class ShellTests(unittest.TestCase):
             config.pop(key, None)
         state.write_text(json.dumps(config), encoding="utf-8")
         self.window = self.open_window()
+        self.addCleanup(lambda: discard(self.app, self.window))  # Runs last.
         self.addCleanup(self.forget_shell_state)
 
     def open_window(self):
@@ -2460,7 +2468,7 @@ class ShellTests(unittest.TestCase):
         """The demo's settings file is shared, so nothing folded here leaks into other tests."""
         ui.fun.set_reduced(False)
         config = self.window.load_config()
-        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules"):
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules", "appearance"):
             config.pop(key, None)
         self.window.config = config
         self.window.save_config()
@@ -2657,6 +2665,110 @@ class ShellTests(unittest.TestCase):
         QTest.mousePress(window.add_button, ui.Qt.LeftButton)
         self.assertIsNone(window.add_button.graphicsEffect())
         QTest.mouseRelease(window.add_button, ui.Qt.LeftButton, pos=ui.QPoint(-50, -50))
+
+
+class ShellThemeTests(ShellTests):
+    """The shell in the light palette, switched while it runs, and back to dark unchanged."""
+
+    # Only these run here; the inherited shell tests already ran in ShellTests.
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.back_to_dark)
+
+    def back_to_dark(self):
+        ui.theme.use("dark")
+        self.app.setStyleSheet(ui.build_style())
+
+    def light(self):
+        self.window.set_appearance("light")
+        self.app.processEvents()
+        self.assertEqual(ui.theme.name, "light")
+
+    def test_the_deck_and_its_tiles_take_the_paper(self):
+        deck = self.window.deck
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.DARK["BG"].lower())
+        self.light()
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.LIGHT["BG"].lower())
+        self.assertIn(ui.theme.LIGHT["BG"], deck.styleSheet())
+        self.window.set_appearance("dark")
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.DARK["BG"].lower())
+
+    def test_marked_words_in_the_preview_are_marked_again(self):
+        self.window.search.setText("认知负荷")
+        self.window.refresh_results()
+        self.window.select_file(self.window.rows[0]["id"])
+        marks = lambda: {s.format.background().color().name() for s in self.window.preview_text.extraSelections()}
+        self.assertEqual(marks(), {ui.theme.DARK["MARK_BG"].lower()})
+        self.light()
+        self.assertEqual(marks(), {ui.theme.LIGHT["MARK_BG"].lower()})
+
+    def test_roos_words_follow_the_palette(self):
+        bubble = ui.Bubble() if hasattr(ui, "Bubble") else __import__("assistant").Bubble()
+        self.addCleanup(bubble.deleteLater)
+        self.assertIn(ui.theme.DARK["TEXT"], bubble.text.styleSheet())
+        self.light()
+        bubble.apply_theme()
+        self.assertIn(ui.theme.LIGHT["TEXT"], bubble.text.styleSheet())
+
+    def test_the_pill_and_the_toast_are_painted_in_the_light_palette(self):
+        self.light()
+        self.settle(60)
+        pill = self.window.nav_indicator
+        self.assertEqual(pill.grab().toImage().pixelColor(pill.width() // 2, pill.height() // 2).name(), ui.theme.LIGHT["RAISED_HOVER"].lower())
+        toast = ui.fun.toast(self.window.main_area, "x", 2)
+        self.settle(300)
+        image = toast.grab().toImage()
+        middle = image.pixelColor(image.width() - 20, image.height() // 2)
+        self.assertEqual(middle.name(), ui.theme.LIGHT["RAISED_HOVER"].lower())
+
+    def test_appearance_switches_while_settings_is_open(self):
+        seen = {}
+
+        def choose():
+            # This window's own Settings, not whatever another test left modal.
+            dialog = self.window.appearance_buttons["light"].window()
+            try:
+                self.window.appearance_buttons["light"].click()
+                self.app.processEvents()
+                seen["theme"] = ui.theme.name
+                seen["checked"] = self.window.appearance_buttons["light"].isChecked()
+                seen["style"] = ui.theme.LIGHT["BG"] in self.app.styleSheet()
+                seen["open"] = dialog.isVisible()
+            finally:
+                dialog.reject()
+
+        ui.QTimer.singleShot(0, choose)
+        self.window.show_settings()
+        self.assertEqual(seen, {"theme": "light", "checked": True, "style": True, "open": True})
+        self.assertEqual(self.window.config["appearance"], "light")
+        self.assertEqual(self.window.load_config().get("appearance"), "light", self.window.config_file)
+
+    def test_dark_again_looks_exactly_like_dark(self):
+        self.window.set_reduced_motion(True)  # Nothing mid-flight in either picture.
+        self.window.set_view("grid")
+        self.window.select_file(self.window.rows[0]["id"])
+        self.settle(100)
+        before = self.window.grab().toImage()
+        self.light()
+        self.settle(100)
+        lit = self.window.grab().toImage()
+        self.window.set_appearance("dark")
+        self.settle(100)
+        after = self.window.grab().toImage()
+        self.assertNotEqual(lit, before)
+        self.assertEqual(after, before)
+
+    # The inherited shell tests stay with ShellTests.
+    test_a_folded_section_hides_its_rows_counts_them_and_is_remembered = None
+    test_the_sidebar_folds_to_a_rail_by_button_and_by_ctrl_b = None
+    test_the_pill_slides_to_the_selected_row = None
+    test_a_copy_is_confirmed_by_a_toast = None
+    test_buttons_squash_when_pressed_and_settle_after = None
+    test_a_page_change_dissolves_without_waiting = None
+    test_search_results_fade_in_one_after_another = None
+    test_module_pages_keep_still_when_the_sidebar_changes = None
+    test_connected_tools_show_in_settings_without_a_global_shortcut = None
+    test_reduced_motion_makes_everything_instant = None
 
 
 class EnglishDefaultTests(unittest.TestCase):

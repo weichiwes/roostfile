@@ -143,6 +143,9 @@ STROKES = {
     "chart": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     "trophy": '<path d="M8 4h8v5a4 4 0 0 1-8 0ZM8 6H4a3 3 0 0 0 4 4M16 6h4a3 3 0 0 1-4 4M12 13v4M8 21h8M9 17h6"/>',
     "inbox": '<path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6Z"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+    "moon": '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/>',
+    "contrast": '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M12 7.5h6M12 12h8.5M12 16.5h6"/>',
     "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16M5.5 8h1.5M5.5 11h1.5"/>',
 }
 SIDEBAR_WIDTH = 216
@@ -574,6 +577,8 @@ def clear_layout(layout):
         if item.widget():
             item.widget().hide()
             item.widget().deleteLater()
+        elif item.layout():
+            clear_layout(item.layout())  # Rows inside a nested row go too, not just its frame.
 
 
 def draw_marked(painter, rect, text, terms, color):
@@ -1391,6 +1396,7 @@ QLineEdit { background:@raised; border:1px solid transparent; border-radius:8px;
 QLineEdit:hover { background:@raisedHover; }
 QLineEdit:focus { border-color:@focus; background:@raised; }
 QFrame#tip { background:@selected; border:none; border-radius:12px; }
+QFrame#sourceRow { background:transparent; border:1px solid @hairline; border-radius:8px; }
 QFrame#searchBox { background:@card; border:1px solid @hairline; border-radius:12px; }
 QFrame#searchBox:hover { background:@raised; }
 QFrame#searchBox[focused="true"] { background:@raised; border-color:@focus; }
@@ -1551,6 +1557,8 @@ class ArchiveWindow(QMainWindow):
         self.shortcuts = []
         self.build()
         self.unlisten_theme = theme.on_change(lambda name: self.restyle())
+        # A window kept in the tray is never closed for good, so it also stops listening when it is deleted.
+        self.destroyed.connect(lambda *args, stop=self.unlisten_theme: stop())
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(self.system_scheme_changed)
@@ -2986,8 +2994,9 @@ class ArchiveWindow(QMainWindow):
         self.availability.setText(message)
         self.availability.setVisible(bool(message))
 
-    def mark_preview(self, terms):
+    def mark_preview(self, terms, scroll=True):
         """Highlight every match, and scroll to the first."""
+        self.preview_terms = list(terms)
         document = self.preview_text.document()
         marker = QTextCharFormat()
         marker.setBackground(QColor(theme.MARK_BG))
@@ -3007,7 +3016,7 @@ class ArchiveWindow(QMainWindow):
                 if first is None or cursor.position() < first.position():
                     first = QTextCursor(cursor)
         self.preview_text.setExtraSelections(selections)
-        if first is not None:
+        if first is not None and scroll:
             first.clearSelection()
             self.preview_text.setTextCursor(first)
             self.preview_text.ensureCursorVisible()
@@ -3397,8 +3406,7 @@ class ArchiveWindow(QMainWindow):
         changed = [False]
         for source in self.core.sources():
             line = QFrame()
-            line.setObjectName("sourceRow")
-            line.setStyleSheet(f"QFrame#sourceRow{{border:1px solid {theme.HAIRLINE};border-radius:8px;}}")
+            line.setObjectName("sourceRow")  # Styled by the app stylesheet, so it follows a switch.
             row = QHBoxLayout(line)
             texts = QVBoxLayout()
             texts.setSpacing(2)
@@ -3852,11 +3860,22 @@ class ArchiveWindow(QMainWindow):
         layout.addWidget(choice)
         layout.addSpacing(6)
         layout.addWidget(label(t("Appearance"), "caption"))
-        look = QComboBox()
-        for value, title in (("system", "Match the system"), ("light", "Light"), ("dark", "Dark")):
-            look.addItem(t(title), value)
-        look.setCurrentIndex(max(0, look.findData(self.config.get("appearance", "system"))))
-        look.activated.connect(lambda index: self.set_appearance(look.itemData(index)))  # At once, while Settings is open.
+        # Three choices side by side, like the view switch: each takes effect at once, Settings included.
+        look = QFrame()
+        look.setObjectName("viewSwitch")
+        look_row = QHBoxLayout(look)
+        look_row.setContentsMargins(2, 2, 2, 2)
+        look_row.setSpacing(2)
+        group = QButtonGroup(look)
+        self.appearance_buttons = {}
+        current = self.config.get("appearance", "system")
+        for value, title, glyph in (("system", "Match the system", "contrast"), ("light", "Light", "sun"), ("dark", "Dark", "moon")):
+            choice_button = button(t(title), lambda checked=False, v=value: self.set_appearance(v), None, "view", True)
+            themed(choice_button, lambda b=choice_button, g=glyph: (b.setIcon(icon(g, theme.TEXT_2, 16)), b.setIconSize(QSize(16, 16))))
+            choice_button.setChecked(value == current if current in theme.CHOICES else value == "system")
+            group.addButton(choice_button)
+            self.appearance_buttons[value] = choice_button
+            look_row.addWidget(choice_button, 1)
         layout.addWidget(look)
         layout.addSpacing(6)
         motion = QCheckBox(t("Reduce motion"))
@@ -3911,10 +3930,26 @@ class ArchiveWindow(QMainWindow):
             if page is not None and hasattr(page, "apply_theme"):
                 page.apply_theme()
         if hasattr(self, "deck"):
+            self.deck.apply_theme()
             self.deck.refresh_covers()
+        self.retheme_details()
+        if self.assistant is not None:
+            self.assistant.bubble.apply_theme()
         self.update_covers()
         for widget in QApplication.allWidgets():
             widget.update()
+
+    def retheme_details(self):
+        """Marked words in the preview and the table hold their colours, so they are marked again."""
+        if not hasattr(self, "preview_text"):
+            return
+        self.mark_preview(getattr(self, "preview_terms", []), scroll=False)
+        for y in range(self.preview_table.rowCount()):
+            for x in range(self.preview_table.columnCount()):
+                item = self.preview_table.item(y, x)
+                if item is not None and item.background().style() != Qt.NoBrush:
+                    item.setBackground(QColor(theme.MARK_BG))
+                    item.setForeground(QColor(theme.ACCENT))
 
     def change_archive_location(self):
         if self.scanning or self.sorting:
