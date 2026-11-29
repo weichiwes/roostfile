@@ -1,4 +1,4 @@
-param([switch]$Demo)
+param([switch]$Demo, [switch]$DemoStudy)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -27,6 +27,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $root '.vendor\PySide6'))) {
 }
 $arguments = @('"' + (Join-Path $root 'desktop_app.py') + '"')
 if ($Demo) { $arguments += '--demo' }
+if ($DemoStudy) { $arguments += '--demo-study' }
 # Without a console, so nothing is left open when the window closes to the tray.
 $windowed = Join-Path (Split-Path -Parent $python) 'pythonw.exe'
 if (Test-Path -LiteralPath $windowed) {

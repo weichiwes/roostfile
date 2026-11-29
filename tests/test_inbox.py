@@ -226,5 +226,30 @@ class QuieterArrivalTests(unittest.TestCase):
             self.assertTrue(self.window.assistant.isVisible())
 
 
+
+class PackageTests(unittest.TestCase):
+    def test_the_portable_copy_has_every_module_the_app_imports(self):
+        """A module left out of the package only shows when the packaged app fails to start."""
+        import ast
+        import package_windows
+        packaged = set(package_windows.APP_FILES + package_windows.STUDY_FILES())
+        local = {path.stem for path in ROOT.glob("*.py")}
+        needed, waiting = set(), ["desktop_app", "mcp_server"]
+        while waiting:
+            name = waiting.pop()
+            if name in needed:
+                continue
+            needed.add(name)
+            tree = ast.parse((ROOT / f"{name}.py").read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    waiting += [alias.name.split(".")[0] for alias in node.names if alias.name.split(".")[0] in local]
+                elif isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in local:
+                    waiting.append(node.module.split(".")[0])
+        from core import STUDY_MODULES
+        from study_kit import PAGES
+        needed |= set(STUDY_MODULES) | {f"page_{key}" for key in PAGES} | {f"words_{key}" for key in PAGES}
+        self.assertEqual(sorted(f"{name}.py" for name in needed if f"{name}.py" not in packaged), [])
+
 if __name__ == "__main__":
     unittest.main()
