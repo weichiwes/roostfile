@@ -172,11 +172,15 @@ class ProtocolTests(Base):
 
     def test_every_tool_says_how_to_call_it(self):
         tools = self.exchange({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0]["result"]["tools"]
-        self.assertEqual(len(tools), 7)
+        self.assertEqual(len(tools), len(mcp_server.ALL_TOOLS))
+        self.assertEqual(len({tool["name"] for tool in tools}), len(tools))
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
-        self.assertEqual([tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]], ["link_files", "add_to_collection"])
+        writes = [tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]]
+        self.assertEqual(writes[:2], ["link_files", "add_to_collection"])
+        if mcp_server.EXTENSION:  # The study kit's tools.
+            self.assertEqual(writes[2:], ["assign_to_checklist", "add_route_station"])
 
     def test_it_runs_with_only_the_standard_library(self):
         # -I keeps out site-packages' paths from the environment, as the embedded runtime does.

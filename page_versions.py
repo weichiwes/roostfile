@@ -14,7 +14,7 @@ import math
 import threading
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -27,15 +27,17 @@ import study_versions as sv
 from i18n import t
 from study_kit import StudyPage
 from theme import (
-    ACCENT, BG, FONT_FAMILIES, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE, HAIRLINE_STRONG,
-    RAISED, RAISED_HOVER, SELECTED, TEXT, TEXT_2, TEXT_3, WARNING,
+    ACCENT, BG, CARD, CARD_HOVER, FONT_FAMILIES, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE,
+    HAIRLINE_STRONG, NAV_HOVER, PRESSED, RADIUS, RADIUS_SMALL, RAISED_HOVER, SELECTED, SHADOW, SHADOW_ALPHA, SPACE,
+    TEXT, TEXT_2, TEXT_3, WARNING,
 )
 
 CARD_W, CARD_H = 252.0, 76.0
 ROW_H = 108.0
-LANE_W = CARD_W + 64.0
+COMPACT_CARD_W = 216.0
 DOT_GAP = 16.0  # From a lane's dot to its card.
 PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
+COMPACT_PAD_X = 32.0
 LANE_COLORS = (ACCENT, FUN_SKY, FUN_PINK, FUN_VIOLET, FUN_GOLD)
 INTRO_MS = 1600
 EDGE_GROW = .24  # Seconds a branch takes to reach its card.
@@ -161,6 +163,10 @@ class TreeCanvas(QWidget):
         self.circle_share = {}  # file id -> share drawn, for a mark made after the intro
         self.final_numbers = {}  # file id -> which "final" this one was, when there were several
         self.press = None
+        self.compact = False
+        self.lift = {}  # file id -> 0..1, how far a card has risen under the pointer
+        self.squash = {}  # file id -> scale while pressed
+        self._moves = {}
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setMinimumSize(400, 300)
@@ -168,24 +174,52 @@ class TreeCanvas(QWidget):
 
     # Layout ---------------------------------------------------------------
 
+    # A narrow window gets a compact tree: slimmer cards, day gaps beside the line, the tag above the card.
+
+    @property
+    def card_w(self):
+        return COMPACT_CARD_W if self.compact else CARD_W
+
+    @property
+    def lane_w(self):
+        return self.card_w + 64.0
+
+    @property
+    def pad_x(self):
+        return COMPACT_PAD_X if self.compact else PAD_X
+
+    def width_needed(self, compact):
+        if not self.family:
+            return 400
+        card_w = COMPACT_CARD_W if compact else CARD_W
+        reach = 24 if compact or not self.circled() else 150  # Room for the tag beside a marked card, or a badge's overhang.
+        pad = COMPACT_PAD_X if compact else PAD_X
+        return pad * 2 + (self.family.lanes - 1) * (card_w + 64.0) + DOT_GAP + card_w + reach
+
+    def fit(self, available):
+        """Chooses the compact tree when the full one would not fit the visible width."""
+        compact = bool(self.family) and available < self.width_needed(False)
+        if compact != self.compact:
+            self.compact = compact
+            self.update()
+        self.setMinimumSize(self.content_size())
+
     def content_size(self):
         if not self.family:
             return QSize(400, 300)
-        reach = 150 if self.circled() else 24  # Room for the tag beside a marked card, or a badge's overhang.
-        width = PAD_X * 2 + (self.family.lanes - 1) * LANE_W + DOT_GAP + CARD_W + reach
         height = PAD_TOP + len(self.family.versions) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM
-        return QSize(int(width), int(height))
+        return QSize(int(self.width_needed(self.compact)), int(height))
 
     def offset_x(self):
         width = self.content_size().width()
-        return max(PAD_X, (self.width() - width) / 2 + PAD_X)
+        return max(self.pad_x, (self.width() - width) / 2 + self.pad_x)
 
     def dot(self, version) -> QPointF:
-        return QPointF(self.offset_x() + version.lane * LANE_W, PAD_TOP + version.row * ROW_H + CARD_H / 2)
+        return QPointF(self.offset_x() + version.lane * self.lane_w, PAD_TOP + version.row * ROW_H + CARD_H / 2)
 
     def card(self, version) -> QRectF:
         at = self.dot(version)
-        return QRectF(at.x() + DOT_GAP, at.y() - CARD_H / 2, CARD_W, CARD_H)
+        return QRectF(at.x() + DOT_GAP, at.y() - CARD_H / 2, self.card_w, CARD_H)
 
     def edge(self, version) -> QPainterPath:
         parent = self.family.version(version.parent)
@@ -228,7 +262,9 @@ class TreeCanvas(QWidget):
         self.family = family
         self.marks = marks or {}
         self.selected = self.second = self.hover = None
-        self.setMinimumSize(self.content_size())
+        self.lift, self.squash = {}, {}
+        viewport = self.parentWidget()
+        self.fit(viewport.width() if viewport is not None else self.width())
         finals = [version.id for version in family.versions if version.final] if family else []
         self.final_numbers = {file_id: number for number, file_id in enumerate(finals, 1)} if len(finals) > 1 else {}
         self.circle_share = {}
@@ -317,8 +353,12 @@ class TreeCanvas(QWidget):
             p.setOpacity(min(1.0, (share - .6) / .4))
             p.setFont(_font(11))
             p.setPen(QColor(TEXT_3))
-            box = QRectF(at.x() - 82, at.y() - ROW_H / 2 - 9, 72, 18)
-            p.drawText(box, Qt.AlignRight | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
+            if self.compact:  # Beside the line, in the gap between two cards.
+                box = QRectF(at.x() + 8, at.y() - ROW_H / 2 - 9, 90, 18)
+                p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
+            else:
+                box = QRectF(at.x() - 82, at.y() - ROW_H / 2 - 9, 72, 18)
+                p.drawText(box, Qt.AlignRight | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
             p.setOpacity(1.0)
 
     def paint_dot(self, p, version):
@@ -342,18 +382,37 @@ class TreeCanvas(QWidget):
             return
         pop = fun.ease_out_back(min(1.0, age), 1.6) if age < 1 else 1.0
         rect = self.card(version)
+        lift = self.lift.get(version.id, 0.0)
+        scale = (.6 + .4 * pop) * self.squash.get(version.id, 1.0)
         p.save()
-        p.translate(rect.left(), rect.center().y())
-        p.scale(.6 + .4 * pop, .6 + .4 * pop)
+        p.translate(rect.left(), rect.center().y() - 3 * lift)
+        p.scale(scale, scale)
         p.translate(-rect.left(), -rect.center().y())
         p.setOpacity(min(1.0, age * 2.5))
         selected = version.id == self.selected
         second = version.id == self.second
-        fill = QColor(SELECTED if selected or second else RAISED_HOVER if version.id == self.hover else RAISED)
-        border = QColor(ACCENT if selected else FUN_SKY if second else HAIRLINE)
-        p.setPen(QPen(border, 1.2 if selected or second else 1))
+        if lift > 0:  # A soft shadow under a lifted card, and a glow in its branch's colour.
+            p.setPen(Qt.NoPen)
+            for spread, share in ((10, .10), (6, .18), (3, .30)):
+                shade = QColor(SHADOW)
+                shade.setAlphaF(SHADOW_ALPHA * share * lift)
+                p.setBrush(shade)
+                p.drawRoundedRect(rect.adjusted(-spread / 2, spread / 3 + 2, spread / 2, spread), RADIUS + spread / 2, RADIUS + spread / 2)
+            glow = self.lane_color(version) if version.copy_of is None else QColor(FUN_GOLD)
+            glow.setAlphaF(.32 * lift)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(glow, 3))
+            p.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), RADIUS + 1.5, RADIUS + 1.5)
+        fill = QColor(SELECTED if selected or second else CARD)
+        if not (selected or second) and lift > 0:
+            hover = QColor(CARD_HOVER)
+            fill = QColor.fromRgbF(fill.redF() + (hover.redF() - fill.redF()) * lift, fill.greenF() + (hover.greenF() - fill.greenF()) * lift,
+                                   fill.blueF() + (hover.blueF() - fill.blueF()) * lift)
+        if self.squash.get(version.id, 1.0) < .99:
+            fill = QColor(PRESSED) if not (selected or second) else fill
+        p.setPen(QPen(QColor(ACCENT if selected else FUN_SKY), 1.2) if selected or second else Qt.NoPen)
         p.setBrush(fill)
-        p.drawRoundedRect(rect, 9, 9)
+        p.drawRoundedRect(rect, RADIUS, RADIUS)
         dim = .5 if version.old and not selected else 1.0
         p.setOpacity(p.opacity() * dim)
         inner = rect.adjusted(14, 10, -14, -10)
@@ -372,7 +431,7 @@ class TreeCanvas(QWidget):
             chip_rect = QRectF(inner.right() - chip_w, inner.top() - 1, chip_w, 18)
             p.setPen(QPen(ink, 1))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(chip_rect, 5, 5)
+            p.drawRoundedRect(chip_rect, RADIUS_SMALL - 2, RADIUS_SMALL - 2)
             p.drawText(chip_rect, Qt.AlignCenter, chip)
             chip_w += 8
         p.setFont(_font(13))
@@ -458,24 +517,54 @@ class TreeCanvas(QWidget):
             tag_share = min(1.0, (share - .7) / .3)
             rect = self.card(version)
             p.save()
-            p.translate(rect.right() + 18, rect.top() - 4)
-            p.rotate(-8)
-            scale = fun.ease_out_back(tag_share, 2.2) if tag_share < 1 else 1.0
-            p.scale(scale, scale)
             p.setFont(_font(15, bold=True))
             text = t("Changed after marking") if warn else t("The real final")
             width = QFontMetrics(p.font()).horizontalAdvance(text)
+            if self.compact:  # Above the card's right corner, inside the narrow view.
+                p.translate(rect.right() - width + 6, rect.top() - 22)
+                p.rotate(-4)
+            else:
+                p.translate(rect.right() + 18, rect.top() - 4)
+                p.rotate(-8)
+            scale = fun.ease_out_back(tag_share, 2.2) if tag_share < 1 else 1.0
+            p.scale(scale, scale)
             p.setPen(QColor(0, 0, 0, 150))
             p.drawText(QRectF(1.5, -9, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
             p.setPen(ink)
             p.drawText(QRectF(0, -10.5, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
-            arrow = QPainterPath(QPointF(-4, 6))
-            arrow.quadTo(QPointF(-12, 16), QPointF(-22, 14))
-            p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap))
-            p.drawPath(arrow)
-            p.drawLine(QPointF(-22, 14), QPointF(-16, 9))
-            p.drawLine(QPointF(-22, 14), QPointF(-15, 18))
+            if not self.compact:
+                arrow = QPainterPath(QPointF(-4, 6))
+                arrow.quadTo(QPointF(-12, 16), QPointF(-22, 14))
+                p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap))
+                p.drawPath(arrow)
+                p.drawLine(QPointF(-22, 14), QPointF(-16, 9))
+                p.drawLine(QPointF(-22, 14), QPointF(-15, 18))
             p.restore()
+
+    # Feedback -------------------------------------------------------------
+
+    def _move(self, store, file_id, target, ms, curve=QEasingCurve.OutCubic):
+        """Eases one card's lift or squash toward a value; reduced motion jumps there."""
+        key = (id(store), file_id)
+        running = self._moves.pop(key, None)
+        if running is not None:
+            running.stop()
+        start = store.get(file_id, 1.0 if store is self.squash else 0.0)
+
+        def step(x):
+            store[file_id] = start + (target - start) * x
+            self.update()
+
+        self._moves[key] = fun.tween(self, ms, step, lambda: self._moves.pop(key, None), curve)
+
+    def set_hover(self, file_id):
+        if file_id == self.hover:
+            return
+        if self.hover is not None:
+            self._move(self.lift, self.hover, 0.0, 180)
+        self.hover = file_id
+        if file_id is not None:
+            self._move(self.lift, file_id, 1.0, 140)
 
     # Input ----------------------------------------------------------------
 
@@ -483,6 +572,7 @@ class TreeCanvas(QWidget):
         version = self.version_at(event.position())
         if event.button() == Qt.LeftButton and version:
             self.press = (event.position(), version.id)
+            self._move(self.squash, version.id, .97, 70, QEasingCurve.OutQuad)
             self.picked.emit(version.id, bool(event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)))
         elif event.button() == Qt.RightButton and version:
             self.picked.emit(version.id, False)
@@ -499,13 +589,15 @@ class TreeCanvas(QWidget):
         version = self.version_at(event.position())
         hover = version.id if version else None
         if hover != self.hover:
-            self.hover = hover
+            self.set_hover(hover)
             self.setCursor(Qt.PointingHandCursor if version else Qt.ArrowCursor)
             self.setToolTip(f"{version.name}\n{version.path}" if version else "")
-            self.update()
 
     def mouseReleaseEvent(self, event):
         self.press = None
+        for file_id, scale in list(self.squash.items()):
+            if scale != 1.0:
+                self._move(self.squash, file_id, 1.0, 220, QEasingCurve.OutBack)
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
@@ -514,9 +606,7 @@ class TreeCanvas(QWidget):
             self.opened.emit(version.id)
 
     def leaveEvent(self, event):
-        if self.hover is not None:
-            self.hover = None
-            self.update()
+        self.set_hover(None)
 
     def keyPressEvent(self, event):
         if not self.family:
@@ -533,10 +623,18 @@ class TreeCanvas(QWidget):
 
 
 class FamilyDelegate(QStyledItemDelegate):
-    """A family in the rail: its name, how many versions in how many folders, and a count."""
+    """A family in the rail: its name, how many versions in how many folders, and a count.
+
+    Rows fade in one after another when the list fills; the selection is the same soft
+    pill with a moss bar as the main sidebar.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.reveal = fun.Reveal(lambda: parent.viewport().update(), parent=self)
 
     def sizeHint(self, option, index):
-        return QSize(220, 54)
+        return QSize(220, 56)
 
     def paint(self, p, option, index):
         family = index.data(Qt.UserRole)
@@ -544,25 +642,26 @@ class FamilyDelegate(QStyledItemDelegate):
             return
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(option.rect).adjusted(4, 2, -4, -2)
-        if option.state & QStyle.State_Selected:
+        shown = self.reveal.alpha(index.row(), family.key)
+        p.setOpacity(shown)
+        p.translate(0, 6 * (1 - shown))
+        rect = QRectF(option.rect).adjusted(0, 2, 0, -2)
+        selected = bool(option.state & QStyle.State_Selected)
+        if selected or option.state & QStyle.State_MouseOver:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(RAISED_HOVER))
-            p.drawRoundedRect(rect, 6, 6)
-        elif option.state & QStyle.State_MouseOver:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(RAISED))
-            p.drawRoundedRect(rect, 6, 6)
-        inner = rect.adjusted(10, 7, -10, -7)
+            p.setBrush(QColor(RAISED_HOVER if selected else NAV_HOVER))
+            p.drawRoundedRect(rect, RADIUS_SMALL, RADIUS_SMALL)
+            if selected:
+                bar = 14.0
+                p.setBrush(QColor(ACCENT))
+                p.drawRoundedRect(QRectF(rect.left(), rect.center().y() - bar / 2, 3, bar), 1.5, 1.5)
+        inner = rect.adjusted(SPACE + 4, SPACE, -SPACE - 4, -SPACE)
         count = str(len(family.versions))
         p.setFont(_font(12))
-        count_w = QFontMetrics(p.font()).horizontalAdvance(count) + 14
-        badge = QRectF(inner.right() - count_w, inner.top() + 1, count_w, 20)
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(badge, 6, 6)
-        p.setPen(QColor(TEXT_2))
-        p.drawText(badge, Qt.AlignCenter, count)
+        count_w = QFontMetrics(p.font()).horizontalAdvance(count) + 4
+        badge = QRectF(inner.right() - count_w, inner.top(), count_w, 20)
+        p.setPen(QColor(TEXT if selected else TEXT_3))
+        p.drawText(badge, Qt.AlignRight | Qt.AlignVCenter, count)
         p.setFont(_font(13))
         p.setPen(QColor(TEXT))
         title_rect = QRectF(inner.left(), inner.top(), inner.width() - count_w - 8, 20)
@@ -589,8 +688,8 @@ class DiffPanel(QFrame):
         self.setObjectName("versionsDiff")
         self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {HAIRLINE}; background:{BG}; }}")
         column = QVBoxLayout(self)
-        column.setContentsMargins(24, 12, 24, 12)
-        column.setSpacing(6)
+        column.setContentsMargins(SPACE * 3, SPACE * 2, SPACE * 3, SPACE * 2)
+        column.setSpacing(SPACE)
         row = QHBoxLayout()
         self.heading = QLabel()
         self.heading.setTextFormat(Qt.PlainText)
@@ -684,10 +783,9 @@ class Page(StudyPage):
         rail.setObjectName("versionsRail")
         rail.setFixedWidth(256)
         self.rail = rail
-        rail.setStyleSheet(f"QFrame#versionsRail {{ border-right:1px solid {HAIRLINE}; }}")
         column = QVBoxLayout(rail)
-        column.setContentsMargins(0, 4, 12, 8)
-        column.setSpacing(8)
+        column.setContentsMargins(0, 0, SPACE * 2, SPACE)
+        column.setSpacing(SPACE)
         self.filter = QLineEdit()
         self.filter.setPlaceholderText(t("Filter families"))
         self.filter.setClearButtonEnabled(True)
@@ -712,7 +810,10 @@ class Page(StudyPage):
         self.list = QListWidget()
         self.list.setObjectName("versionsList")
         self.list.setStyleSheet("QListWidget#versionsList { background:transparent; border:none; outline:none; }")
-        self.list.setItemDelegate(FamilyDelegate(self.list))
+        self.delegate = FamilyDelegate(self.list)
+        self.list.setItemDelegate(self.delegate)
+        self.list.setSpacing(0)
+        self.list.setCursor(Qt.PointingHandCursor)
         self.list.setMouseTracking(True)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -725,8 +826,8 @@ class Page(StudyPage):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         header = QVBoxLayout()
-        header.setContentsMargins(24, 4, 0, 0)
-        header.setSpacing(2)
+        header.setContentsMargins(SPACE * 3, 0, 0, 0)
+        header.setSpacing(SPACE // 2)
         titles = header
         self.heading = QLabel()
         self.heading.setTextFormat(Qt.PlainText)
@@ -734,7 +835,7 @@ class Page(StudyPage):
         self.heading.setMinimumWidth(10)
         titles.addWidget(self.heading)
         facts = QHBoxLayout()
-        facts.setSpacing(12)
+        facts.setSpacing(SPACE * 2)
         self.meta = QLabel()
         self.meta.setTextFormat(Qt.PlainText)
         self.meta.setObjectName("caption")
@@ -750,14 +851,14 @@ class Page(StudyPage):
         facts.addStretch()
         titles.addLayout(facts)
         actions = QHBoxLayout()
-        actions.setContentsMargins(0, 10, 0, 0)
-        actions.setSpacing(8)
+        actions.setContentsMargins(0, SPACE, 0, 0)
+        actions.setSpacing(SPACE)
         self.mark_button = self.action(t("Mark as"), self.show_mark_menu)
         self.compare_button = self.action(t("Compare with parent"), self.compare_with_parent)
         self.export_button = self.action(t("Export timeline"), self.export_timeline)
         for widget in (self.mark_button, self.compare_button, self.export_button):
             actions.addWidget(widget)
-        actions.addSpacing(8)
+        actions.addSpacing(SPACE)
         self.hint = QLabel(t("Click a version to show it. Ctrl-click a second one to compare. Double-click to open."))
         self.hint.setTextFormat(Qt.PlainText)
         self.hint.setObjectName("caption")
@@ -766,7 +867,7 @@ class Page(StudyPage):
         actions.addStretch()
         header.addLayout(actions)
         body.addLayout(header)
-        body.addSpacing(4)
+        body.addSpacing(SPACE)
 
         self.split = QSplitter(Qt.Vertical)
         self.split.setHandleWidth(1)
@@ -785,6 +886,7 @@ class Page(StudyPage):
         self.canvas.dragged.connect(self.host.drag_file)
         self.canvas.menu.connect(self.host.show_file_menu)
         self.scroll.setWidget(self.canvas)
+        self.scroll.viewport().installEventFilter(self)
         self.split.addWidget(self.scroll)
         self.diff = DiffPanel()
         self.diff.closed.connect(self.close_diff)
@@ -883,6 +985,7 @@ class Page(StudyPage):
         self.fill_list(self.family.key if self.family else None, animate=False)
 
     def fill_list(self, keep=None, animate=True):
+        before = {family.key for family in self.shown}
         self.shown = sv.filter_families(sv.sort_families(self.found, self.order), self.filter.text())
         self.list.blockSignals(True)
         self.list.clear()
@@ -892,6 +995,7 @@ class Page(StudyPage):
             item.setToolTip(family.title)
             self.list.addItem(item)
         self.list.blockSignals(False)
+        self.delegate.reveal.start(known=before)  # Only rows that were not there before fade in.
         if not self.found:
             self.show_empty(t("No versions to line up yet. When one document is saved under several names, in any folders, its versions line up here.")
                             if not self.loading else t("Lining up versions…"))
@@ -1063,7 +1167,7 @@ class Page(StudyPage):
 
     def forget_mark_name(self, name):
         sv.forget_mark_name(self.host.core, name)
-        self.host.show_status(t("{name} is no longer offered. Versions already marked keep it.", name=name), 5)
+        self.toast(t("{name} is no longer offered. Versions already marked keep it.", name=name), 4)
 
     def mark_version(self, file_id, label):
         if not self.family or not self.family.version(file_id):
@@ -1071,7 +1175,7 @@ class Page(StudyPage):
         try:
             record = sv.mark(self.host.core, file_id, label, self.family.ids)
         except (OSError, ValueError):
-            self.host.show_status(t("Could not read this file to mark it."), 5)
+            self.toast(t("Could not read this file to mark it."), 4, check=False)
             return None
         record["state"] = "same"
         label = record["label"]
@@ -1081,7 +1185,7 @@ class Page(StudyPage):
         self.marks[file_id] = record
         self.canvas.marks = self.family_marks()
         self.canvas.circle_from = {key: value for key, value in self.canvas.circle_from.items() if key in self.canvas.marks}
-        self.canvas.setMinimumSize(self.canvas.content_size())
+        self.canvas.fit(self.scroll.viewport().width())
         if label == CIRCLED:
             self.canvas.draw_circle(file_id)
         else:
@@ -1090,7 +1194,7 @@ class Page(StudyPage):
             fun.stamp(self.canvas, mark_display(label), QPointF(rect.right() - 54, rect.center().y() + 6), sv.mark_color(label), 16, -10)
         self.show_family_facts()
         when = dt.datetime.fromtimestamp(record["marked_at"]).strftime("%Y-%m-%d %H:%M")
-        self.host.show_status(t("Marked as {label}. SHA-256 {digest} kept, {time}.", label=mark_display(label), digest=record["sha256"][:12] + "…", time=when), 8)
+        self.toast(t("Marked as {label}. SHA-256 {digest} kept, {time}.", label=mark_display(label), digest=record["sha256"][:12] + "…", time=when), 5)
         self.host.roo_say(t("Fingerprint saved. If this file changes, you will know."), "happy", 4)
         return record
 
@@ -1100,7 +1204,7 @@ class Page(StudyPage):
         self.canvas.marks = self.family_marks()
         self.canvas.update()
         self.show_family_facts()
-        self.host.show_status(t("Mark removed"), 3)
+        self.toast(t("Mark removed"), 2.6)
 
     # Export ---------------------------------------------------------------
 
@@ -1118,12 +1222,21 @@ class Page(StudyPage):
         try:
             path = sv.export_timeline(self.family, folder, filename, headers, self.family_marks(), names)
         except OSError as error:
-            self.host.show_status(t("Could not save the timeline: {error}", error=error.strerror or str(error)), 6)
+            self.toast(t("Could not save the timeline: {error}", error=error.strerror or str(error)), 5, check=False)
             return None
         finally:
             QApplication.restoreOverrideCursor()
-        self.host.show_status(t("Timeline saved to {path}", path=str(path)), 8)
+        self.toast(t("Timeline saved to {path}", path=str(path)), 5)
         return path
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() == event.Type.Resize:
+            self.canvas.fit(event.size().width())
+        return super().eventFilter(watched, event)
+
+    def toast(self, text, seconds=2.6, check=True):
+        """A confirmation pill along the bottom of the window."""
+        fun.toast(self.window(), text, seconds, check)
 
     def resizeEvent(self, event):
         # Narrow windows give the tree the room: a slimmer rail, and the hint goes.

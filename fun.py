@@ -326,3 +326,418 @@ def wobble_path(rect: QRectF, seconds: float, amount=2.0) -> QPainterPath:
 def save_png(widget: QWidget, path) -> bool:
     """Saves a widget as a picture, for sharing a report or a route map."""
     return widget.grab().save(str(path), "PNG")
+
+
+# Interaction feedback --------------------------------------------------------
+# Buttons squash when pressed and the main action glows under the pointer; a
+# panel slides in, a page dissolves into the next, a toast confirms an action,
+# and list items fade in one after another. None of it waits: the result is on
+# screen and usable at once, the motion only plays over it.
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize
+from PySide6.QtGui import QFontMetrics, QPixmap
+from PySide6.QtWidgets import QApplication, QGraphicsEffect, QPushButton
+
+from theme import ACCENT, BG, HAIRLINE_STRONG, RADIUS_SMALL, RAISED_HOVER, SHADOW, SHADOW_ALPHA
+
+try:  # Lets a deferred clean-up skip a widget that has been deleted meanwhile.
+    from shiboken6 import isValid as _alive
+except ImportError:  # pragma: no cover - shiboken ships with PySide6
+    def _alive(obj):
+        return obj is not None
+
+
+class Motion(QGraphicsEffect):
+    """Draws a widget scaled, shifted, faded or glowing, without touching its layout.
+
+    It is attached only while something moves and removed when it settles, so a
+    widget at rest is painted exactly as before.
+    """
+
+    GLOW = 6
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scale = 1.0
+        self.dx = 0.0
+        self.dy = 0.0
+        self.opacity = 1.0
+        self.glow = 0.0
+        self.glow_color = QColor(ACCENT)
+        self.radius = RADIUS_SMALL
+        self.animation = None
+
+    def resting(self):
+        return self.scale == 1.0 and not self.dx and not self.dy and self.opacity >= 1.0 and self.glow <= 0.0
+
+    def boundingRectFor(self, rect):
+        return QRectF(rect).adjusted(-self.GLOW - 2, -self.GLOW - 2, self.GLOW + 2, self.GLOW + 2)
+
+    def draw(self, painter):
+        if self.resting():
+            self.drawSource(painter)
+            return
+        source = self.sourceBoundingRect(Qt.LogicalCoordinates)
+        pixmap = self.sourcePixmap(Qt.LogicalCoordinates, None, QGraphicsEffect.NoPad)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        center = source.center()
+        painter.translate(center.x() + self.dx, center.y() + self.dy)
+        painter.scale(self.scale, self.scale)
+        painter.translate(-center.x(), -center.y())
+        if self.glow > 0:
+            painter.setPen(Qt.NoPen)
+            for ring in range(4):
+                spread = (ring + 1) * self.GLOW / 4
+                color = QColor(self.glow_color)
+                color.setAlphaF(max(0.0, min(1.0, self.glow * (.16 - ring * .035))))
+                painter.setBrush(color)
+                painter.drawRoundedRect(source.adjusted(-spread, -spread, spread, spread), self.radius + spread, self.radius + spread)
+        painter.setOpacity(painter.opacity() * max(0.0, min(1.0, self.opacity)))
+        painter.drawPixmap(source.topLeft(), pixmap)
+        painter.restore()
+
+
+def motion(widget: QWidget):
+    """The widget's Motion effect, attached if needed; None when it already has another effect."""
+    effect = widget.graphicsEffect()
+    if isinstance(effect, Motion):
+        return effect
+    if effect is not None:
+        return None  # A page's own effect (a shadow, a fade) is left alone.
+    effect = Motion(widget)
+    widget.setGraphicsEffect(effect)
+    return effect
+
+
+def settle(widget: QWidget):
+    """Removes the Motion effect once it is back at rest. Deferred, so it never runs inside its own animation."""
+    def detach():
+        if not _alive(widget):
+            return
+        effect = widget.graphicsEffect()
+        if isinstance(effect, Motion) and effect.resting() and (effect.animation is None or effect.animation.state() != QVariantAnimation.Running):
+            widget.setGraphicsEffect(None)
+    QTimer.singleShot(0, detach)
+
+
+def animate(widget: QWidget, duration_ms: int, values: dict, curve=QEasingCurve.OutCubic, on_done=None):
+    """Moves the widget's Motion fields (scale, dx, dy, opacity, glow) to the given values, then settles."""
+    effect = motion(widget)
+    if effect is None:
+        if on_done:
+            on_done()
+        return None
+    if effect.animation is not None:
+        effect.animation.stop()
+    start = {name: getattr(effect, name) for name in values}
+    if _reduced or duration_ms <= 0 or not widget.isVisible():
+        for name, value in values.items():
+            setattr(effect, name, value)
+        effect.update()
+        settle(widget)
+        if on_done:
+            on_done()
+        return None
+    animation = QVariantAnimation(effect)
+    animation.setStartValue(0.0)
+    animation.setEndValue(1.0)
+    animation.setDuration(duration_ms)
+    animation.setEasingCurve(curve)
+
+    def step(x):
+        x = float(x)
+        for name, value in values.items():
+            setattr(effect, name, start[name] + (value - start[name]) * x)
+        effect.update()
+
+    def finished():
+        for name, value in values.items():
+            setattr(effect, name, value)
+        effect.update()
+        settle(widget)
+        if on_done:
+            on_done()
+
+    animation.valueChanged.connect(step)
+    animation.finished.connect(finished)
+    effect.animation = animation
+    animation.start()
+    return animation
+
+
+class Feedback(QObject):
+    """Every push button reacts: a quick squash when pressed, a soft glow over the main action.
+
+    Hover and pressed colours come from the stylesheet; this adds the movement.
+    A button sets the property "squash" to change how far it gives (nav rows
+    give less), or 1.0 to opt out.
+    """
+
+    EVENTS = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease, QEvent.Type.Enter, QEvent.Type.Leave}
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in self.EVENTS or not isinstance(watched, QPushButton) or _reduced:
+            return False
+        if not watched.isEnabled():
+            return False
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            if event.button() == Qt.LeftButton:
+                squash = watched.property("squash")
+                squash = float(squash) if squash is not None else .95
+                if squash < 1:
+                    animate(watched, 70, {"scale": squash}, QEasingCurve.OutQuad)
+        elif kind == QEvent.Type.MouseButtonRelease:
+            effect = watched.graphicsEffect()
+            if isinstance(effect, Motion) and effect.scale != 1.0:
+                animate(watched, 220, {"scale": 1.0}, QEasingCurve.OutBack)
+        elif watched.objectName() == "primary":
+            animate(watched, 160 if kind == QEvent.Type.Enter else 220, {"glow": 1.0 if kind == QEvent.Type.Enter else 0.0})
+        elif kind == QEvent.Type.Leave:
+            effect = watched.graphicsEffect()
+            if isinstance(effect, Motion) and effect.scale != 1.0:
+                animate(watched, 160, {"scale": 1.0})
+        return False
+
+
+def install_feedback(app=None) -> Feedback:
+    """Adds button feedback to the whole application, once."""
+    app = app or QApplication.instance()
+    found = app.findChild(Feedback, "funFeedback")
+    if found is None:
+        found = Feedback(app)
+        found.setObjectName("funFeedback")
+        app.installEventFilter(found)
+    return found
+
+
+def slide_in(widget: QWidget, dx=28, duration_ms=200):
+    """A panel arrives from the side instead of popping: it is usable at once, only its picture moves."""
+    effect = motion(widget)
+    if effect is None or _reduced:
+        if effect is not None:
+            settle(widget)
+        return None
+    effect.dx, effect.opacity = float(dx), 0.0
+    effect.update()
+    return animate(widget, duration_ms, {"dx": 0.0, "opacity": 1.0})
+
+
+class _Snapshot(QWidget):
+    """A picture of what was on screen, fading out over what replaced it. It never takes the mouse."""
+
+    def __init__(self, host: QWidget, pixmap: QPixmap):
+        super().__init__(host)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.pixmap = pixmap
+        self.opacity = 1.0
+        self.shift = 0.0
+        self.setGeometry(host.rect())
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setOpacity(max(0.0, self.opacity))
+        p.drawPixmap(QPointF(self.shift, 0), self.pixmap)
+
+
+def crossfade(host: QWidget, pixmap: QPixmap, duration_ms=160, drift=-12):
+    """Fades a snapshot of the old content away over the new, drifting a little. Instant with reduced motion."""
+    for old in host.findChildren(_Snapshot, options=Qt.FindDirectChildrenOnly):
+        old.deleteLater()
+    if _reduced or duration_ms <= 0 or pixmap.isNull() or not host.isVisible():
+        return None
+    shot = _Snapshot(host, pixmap)
+    shot.show()
+    shot.raise_()
+
+    def step(x):
+        shot.opacity = 1 - x
+        shot.shift = drift * x
+        shot.update()
+
+    return tween(shot, duration_ms, step, shot.deleteLater, QEasingCurve.OutCubic)
+
+
+class Toast(QWidget):
+    """A small pill along the bottom that confirms what just happened, then slides away.
+
+    It never takes the mouse or the keyboard. One per host: a new message
+    replaces the one showing.
+    """
+
+    HEIGHT = 36
+    MARGIN = 24
+    MAX_WIDTH = 560
+
+    def __init__(self, host: QWidget):
+        super().__init__(host)
+        self.setObjectName("funToast")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.text = ""
+        self.check = True
+        self.opacity = 1.0
+        self.rise = 0.0
+        self.animation = None
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.leave)
+        host.installEventFilter(self)
+        self.hide()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and self.isVisible():
+            self.place()
+        return False
+
+    def sizeHint(self):
+        return QSize(self.pill_width(), self.HEIGHT + 2 * Motion.GLOW)
+
+    def pill_width(self):
+        metrics = QFontMetrics(font(13))
+        text = min(metrics.horizontalAdvance(self.text), self.MAX_WIDTH - 64)
+        return int(text + (60 if self.check else 36))
+
+    def place(self):
+        host = self.parentWidget()
+        width = self.pill_width() + 2 * Motion.GLOW
+        height = self.HEIGHT + 2 * Motion.GLOW
+        x = (host.width() - width) // 2
+        y = host.height() - self.MARGIN - height + Motion.GLOW
+        self.setGeometry(QRect(x, y, width, height))
+
+    def present(self, text, seconds=2.6, check=True):
+        was_showing = self.isVisible() and self.opacity > .5
+        self.text, self.check = text, check
+        self.place()
+        self.show()
+        self.raise_()
+        if self.animation is not None:
+            self.animation.stop()
+            self.animation = None
+        if _reduced or was_showing:
+            self.opacity, self.rise = 1.0, 0.0
+            self.update()
+        else:
+            self.opacity, self.rise = 0.0, 14.0
+
+            def step(x):
+                self.opacity, self.rise = x, 14 * (1 - x)
+                self.update()
+
+            self.animation = tween(self, 200, step, curve=QEasingCurve.OutCubic)
+        self.timer.start(int(max(.5, seconds) * 1000))
+
+    def leave(self):
+        self.timer.stop()
+        if _reduced or not self.isVisible():
+            self.hide()
+            return
+
+        def step(x):
+            self.opacity, self.rise = 1 - x, -8 * x
+            self.update()
+
+        def gone():
+            self.animation = None
+            if self.opacity <= 0.01:
+                self.hide()
+
+        self.animation = tween(self, 260, step, gone, QEasingCurve.InCubic)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(max(0.0, min(1.0, self.opacity)))
+        g = Motion.GLOW
+        pill = QRectF(g, g + self.rise, self.width() - 2 * g, self.HEIGHT)
+        p.setPen(Qt.NoPen)
+        for ring in range(3):
+            spread = (ring + 1) * 2.0
+            shadow = QColor(SHADOW)
+            shadow.setAlphaF(SHADOW_ALPHA * (.35 - ring * .1))
+            p.setBrush(shadow)
+            p.drawRoundedRect(pill.adjusted(-spread, -spread + 2, spread, spread + 2), self.HEIGHT / 2 + spread, self.HEIGHT / 2 + spread)
+        p.setBrush(QColor(RAISED_HOVER))
+        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        p.drawRoundedRect(pill.adjusted(.5, .5, -.5, -.5), self.HEIGHT / 2, self.HEIGHT / 2)
+        x = pill.left() + 16
+        if self.check:
+            dot = QRectF(x, pill.center().y() - 8, 16, 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(ACCENT))
+            p.drawEllipse(dot)
+            tick = QPainterPath()
+            tick.moveTo(dot.left() + 4.4, dot.center().y() + .2)
+            tick.lineTo(dot.left() + 7.0, dot.center().y() + 2.8)
+            tick.lineTo(dot.right() - 4.0, dot.center().y() - 2.6)
+            p.setPen(QPen(QColor(BG), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(tick)
+            x += 24
+        p.setFont(font(13))
+        p.setPen(QColor(TEXT))
+        room = int(pill.right() - 16 - x)
+        p.drawText(QRectF(x, pill.top(), room, pill.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                   p.fontMetrics().elidedText(self.text, Qt.ElideMiddle, room))
+
+
+def toast(host: QWidget, text: str, seconds=2.6, check=True) -> Toast:
+    """Shows a confirmation pill along the bottom of host. With reduced motion it simply appears and goes."""
+    found = host.findChild(Toast, "funToast", Qt.FindDirectChildrenOnly)
+    if found is None:
+        found = Toast(host)
+    found.present(text, seconds, check)
+    return found
+
+
+class Reveal(QObject):
+    """Items of a list or grid fade in one after another, a few dozen ms apart.
+
+    A painter asks alpha(position) for each item; the owner's update callback runs
+    every frame until the last item is in. Items already on screen before can be
+    passed as `known` and stay put.
+    """
+
+    def __init__(self, update, step_ms=26, fade_ms=200, most=24, parent=None):
+        super().__init__(parent)
+        self.update = update
+        self.step_ms, self.fade_ms, self.most = step_ms, fade_ms, most
+        self.born = None
+        self.known = set()
+        self.timer = QTimer(self)
+        self.timer.setInterval(FRAME_MS)
+        self.timer.timeout.connect(self._step)
+
+    @property
+    def running(self):
+        return self.born is not None
+
+    def start(self, known=()):
+        self.known = set(known)
+        if _reduced:
+            self.stop()
+            return
+        self.born = time.monotonic()
+        self.timer.start()
+
+    def stop(self):
+        self.born = None
+        self.timer.stop()
+        self.update()
+
+    def alpha(self, position: int, key=None) -> float:
+        if self.born is None or key in self.known:
+            return 1.0
+        elapsed = (time.monotonic() - self.born) * 1000 - min(position, self.most) * self.step_ms
+        return max(0.0, min(1.0, elapsed / self.fade_ms))
+
+    def _step(self):
+        if _reduced or (time.monotonic() - self.born) * 1000 > self.most * self.step_ms + self.fade_ms:
+            self.stop()
+            return
+        self.update()

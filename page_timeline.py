@@ -25,7 +25,7 @@ import fun
 import study_timeline as logic
 from i18n import app_name, t
 from study_kit import StudyPage
-from theme import ACCENT, BG, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, TEXT, TEXT_2, TEXT_3, WARNING
+from theme import ACCENT, BG, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, RAISED_HOVER, TEXT, TEXT_2, TEXT_3, WARNING
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -351,6 +351,7 @@ class MetroMap(QWidget):
         self.drawn = 1.0
         self.hits = []  # (rect, kind, route, station)
         self.hover = None
+        self.pressed = None
         self.selected = None
         self.ticker = fun.Ticker(self)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -600,6 +601,10 @@ class MetroMap(QWidget):
             p.translate(centre)
             p.scale(pop, pop)
             r = RADIUS + (1.5 if interchange or is_next else 0)
+            if self.hover == station["id"]:
+                r += 2  # Grows under the pointer...
+            if self.pressed == station["id"]:
+                p.scale(1.15, .78)  # ...and squashes when pressed.
             if state == "done":
                 p.setPen(QPen(color_of(route, .55), 3))
                 p.setBrush(color_of(route, .55))
@@ -622,7 +627,13 @@ class MetroMap(QWidget):
                 p.setPen(QPen(color_of(route, .45) if dim else (QColor(TEXT) if interchange else color), 3.2))
                 p.setBrush(QColor(BG) if not is_next else QColor(TEXT))
                 p.drawEllipse(QPointF(0, 0), r, r)
-            if self.selected == station["id"] or self.hover == station["id"]:
+            if self.hover == station["id"]:
+                glow = QColor(color)
+                glow.setAlphaF(.22)
+                p.setPen(Qt.NoPen)
+                p.setBrush(glow)
+                p.drawEllipse(QPointF(0, 0), r + 7, r + 7)
+            if self.selected == station["id"]:
                 p.setPen(QPen(QColor(ACCENT), 1.6))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(QPointF(0, 0), r + 5, r + 5)
@@ -717,7 +728,7 @@ class MetroMap(QWidget):
         if event.button() != Qt.LeftButton:
             return
         if kind == "station":
-            self.selected = station["id"]
+            self.selected = self.pressed = station["id"]
             self.update()
             self.page.station_clicked(route, station)
         elif kind == "add":
@@ -726,6 +737,11 @@ class MetroMap(QWidget):
             self.page.route_menu(route, event.globalPosition().toPoint())
         elif kind == "newcycle":
             self.page.new_cycle(route)
+
+    def mouseReleaseEvent(self, event):
+        if self.pressed is not None:
+            self.pressed = None
+            self.update()
 
     def mouseDoubleClickEvent(self, event):
         kind, route, station = self.hit(event.position())
@@ -864,15 +880,20 @@ def _label(text, name=""):
 
 
 STYLE = f"""
-QFrame#tlSide {{ background:{BG}; border:none; border-left:1px solid {HAIRLINE}; }}
-QFrame#tlCard {{ background:transparent; border:1px solid {HAIRLINE}; border-radius:8px; }}
-QFrame#tlCard:hover {{ border-color:{HAIRLINE_STRONG}; background:{RAISED}; }}
+QFrame#tlSide {{ background:{BG}; border:none; }}
+QFrame#tlCard {{ background:{RAISED}; border:none; border-radius:12px; }}
+QFrame#tlCard:hover {{ background:{RAISED_HOVER}; }}
 QLabel#tlFound {{ font-size:14px; color:{TEXT}; }}
 QLabel#tlFound[past="true"] {{ color:{TEXT_2}; }}
 QLabel#tlEmpty {{ font-size:13px; color:{TEXT_2}; }}
-QPushButton#tlAdd {{ border:1px solid {HAIRLINE_STRONG}; color:{ACCENT}; padding:5px 9px; text-align:left; }}
-QPushButton#tlChip {{ border:1px dashed {HAIRLINE_STRONG}; border-radius:14px; padding:5px 12px; color:{TEXT_2}; }}
-QPushButton#tlChip:hover {{ color:{TEXT}; border-style:solid; }}
+QPushButton#tlAdd {{ background:{BG}; border:none; border-radius:8px; color:{ACCENT}; padding:6px 10px; text-align:left; }}
+QPushButton#tlAdd:hover {{ background:#262A24; }}
+QPushButton#tlAdd:pressed {{ background:#1A1D18; padding:7px 10px 5px 11px; }}
+QPushButton#tlChip {{ background:{RAISED}; border:none; border-radius:14px; padding:6px 14px; color:{TEXT_2}; }}
+QPushButton#tlChip:hover {{ color:{TEXT}; background:{RAISED_HOVER}; }}
+QPushButton#tlChip:pressed {{ background:{HAIRLINE}; padding:7px 14px 5px 14px; }}
+QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
+QMenu::item:disabled {{ color:{TEXT_3}; font-size:12px; padding-top:0px; }}
 QDateEdit {{ background:{RAISED}; border:1px solid {HAIRLINE}; border-radius:6px; padding:5px 8px; }}
 QListWidget#tlStations {{ border:1px solid {HAIRLINE}; border-radius:8px; padding:4px; }}
 QListWidget#tlStations::item {{ padding:6px 8px; border-radius:5px; color:{TEXT}; }}
@@ -1356,9 +1377,9 @@ class Page(StudyPage):
         self.templates_button.clicked.connect(self.open_templates)
         first.addWidget(self.templates_button)
         tools.addLayout(first)
-        self.export_button = QPushButton(t("Save as picture"))
+        self.export_button = QPushButton(t("Export") + "  \u25be")
         self.export_button.setCursor(Qt.PointingHandCursor)
-        self.export_button.clicked.connect(self.export_png)
+        self.export_button.clicked.connect(self.show_export_menu)
         tools.addWidget(self.export_button)
         self.side_button = QPushButton("")
         self.side_button.setObjectName("quiet")
@@ -1368,10 +1389,7 @@ class Page(StudyPage):
         tools.addStretch()
         top.addLayout(tools)
         outer.addLayout(top)
-        line = QFrame()
-        line.setFixedHeight(1)
-        line.setStyleSheet(f"background:{HAIRLINE};")
-        outer.addWidget(line)
+        outer.addSpacing(8)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
@@ -1399,7 +1417,7 @@ class Page(StudyPage):
         self.side.setObjectName("tlSide")
         self.side.setFixedWidth(292)
         side = QVBoxLayout(self.side)
-        side.setContentsMargins(14, 12, 6, 8)
+        side.setContentsMargins(16, 8, 8, 8)
         side.setSpacing(8)
         self.side_title = _label("", "section")
         side.addWidget(self.side_title)
@@ -1421,6 +1439,7 @@ class Page(StudyPage):
         self.scan_timer.timeout.connect(self.scan)
         self.setAcceptDrops(True)
         self.manager = None
+        self.seen_offers = set()
 
     def _empty_state(self):
         box = QWidget()
@@ -1500,8 +1519,15 @@ class Page(StudyPage):
                 widget.deleteLater()
         count = len(self.offers)
         self.side_title.setText(t("Dates found in your files") if count else t("Dates found in your files"))
+        fresh = 0
         for offer in self.offers[:40]:
-            self.cards_layout.addWidget(SuggestionCard(self, offer, self.on))
+            card = SuggestionCard(self, offer, self.on)
+            self.cards_layout.addWidget(card)
+            key = (offer["file_id"], offer["signature"])
+            if key not in self.seen_offers:
+                self.seen_offers.add(key)
+                self.fade_in(card, fresh * 45)
+                fresh += 1
         if not count:
             quiet = _label(t("No new dates in your files. Notices, admission letters and offer screenshots with dates show up here."), "caption")
             quiet.setWordWrap(True)
@@ -1509,6 +1535,23 @@ class Page(StudyPage):
         self.cards_layout.addStretch()
         self.side_button.setText(t("Hide found dates") if self.side_open else t("Found dates ({count})", count=count))
         self.side.setVisible(self.side_open)
+
+    def fade_in(self, widget, delay):
+        """New cards drift in one after another; with reduced motion they are simply there."""
+        if fun.reduced() or not self.isVisible():
+            return
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+
+        def start():
+            try:
+                fun.tween(widget, 260, effect.setOpacity, lambda: widget.setGraphicsEffect(None), curve=QEasingCurve.OutCubic)
+            except RuntimeError:  # The card was replaced before its turn.
+                pass
+
+        QTimer.singleShot(delay, widget, start)
 
     def caption(self):
         if not self.routes:
@@ -1631,6 +1674,7 @@ class Page(StudyPage):
         menu.addSeparator()
         menu.addAction(t("Start the next cycle...")).triggered.connect(lambda: self.new_cycle(route))
         menu.addAction(t("Save as template...")).triggered.connect(lambda: self.save_route_as_template(route))
+        menu.addAction(t("Add this route to a calendar...")).triggered.connect(lambda: self.export_ics([route]))
         menu.addAction(t("Archive route")).triggered.connect(lambda: self.archive(route))
         menu.addSeparator()
         menu.addAction(t("Delete route...")).triggered.connect(lambda: self.delete_route(route))
@@ -1927,6 +1971,66 @@ class Page(StudyPage):
         self.show_offers()
 
     # Export ---------------------------------------------------------
+
+    def show_export_menu(self):
+        menu = self.export_menu()
+        menu.exec(self.export_button.mapToGlobal(self.export_button.rect().bottomLeft()))
+
+    def export_menu(self):
+        menu = QMenu(self)
+        menu.addAction(t("Save as picture...")).triggered.connect(self.export_png)
+        menu.addSeparator()
+        menu.addAction(t("Add to a calendar (.ics)...")).triggered.connect(lambda: self.export_ics())
+        hint = menu.addAction(t("Outlook, Google, Apple Calendar, Feishu, DingTalk"))
+        hint.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction(t("Copy as Markdown")).triggered.connect(self.copy_markdown)
+        menu.addAction(t("Save as Markdown...")).triggered.connect(lambda: self.export_markdown())
+        hint = menu.addAction(t("Notion, Obsidian, Feishu Docs, Yuque"))
+        hint.setEnabled(False)
+        return menu
+
+    def export_ics(self, route_list=None, folder=None):
+        """Writes the routes (or one) as a calendar file. Returns (path, events, skipped) or None."""
+        route_list = route_list or self.routes
+        folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the calendar file"))
+        if not folder:
+            return None
+        base = route_name(route_list[0]) if len(route_list) == 1 and route_list is not self.routes else t("Exam routes map")
+        try:
+            path, count, skipped = logic.export_ics(route_list, folder, f"{base} {self.on.isoformat()}", t, t("Exam routes map"))
+        except OSError:
+            self.host.show_status(t("Could not save the calendar file."), 6)
+            return None
+        message = t("Saved {name} with {count} events.", name=path.name, count=count)
+        if skipped:
+            message += " " + t("{count} stations without an exact date were left out.", count=skipped)
+        self.host.show_status(message, 8)
+        fun.float_text(self.export_button, t("Calendar ready"), color=ACCENT, size=15)
+        return path, count, skipped
+
+    def markdown(self):
+        return logic.to_markdown(logic.routes(self.host.core), self.on, t, t("Exam routes map"))
+
+    def copy_markdown(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(self.markdown())
+        self.host.show_status(t("Copied the route map as Markdown. Paste it into Notion, Obsidian, Feishu or Yuque."), 6)
+        fun.float_text(self.export_button, t("Copied"), color=ACCENT, size=15)
+
+    def export_markdown(self, folder=None):
+        folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the Markdown file"))
+        if not folder:
+            return None
+        try:
+            path = logic.export_markdown(logic.routes(self.host.core), folder, f"{t('Exam routes map')} {self.on.isoformat()}",
+                                         self.on, t, t("Exam routes map"))
+        except OSError:
+            self.host.show_status(t("Could not save the Markdown file."), 6)
+            return None
+        self.host.show_status(t("Saved {name}", name=path.name), 6)
+        fun.float_text(self.export_button, t("Saved"), color=ACCENT, size=15)
+        return path
 
     def export_png(self):
         folder = QFileDialog.getExistingDirectory(self, t("Choose a folder for the picture"))

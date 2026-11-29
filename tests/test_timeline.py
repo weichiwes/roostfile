@@ -2,7 +2,7 @@
 import ast
 import base64
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 import shutil
 import sys
@@ -618,6 +618,120 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((route["name"], route["archived"], route["cycle"], route["stations"][0]["draft"]), ("Old", 0, "", 0))
         self.assertEqual(logic.next_stop([route])[1]["kind"], "written")
 
+    # Calendars, notes and other apps -------------------------------------
+
+    def calendar_routes(self):
+        ids = self.scan({"国考公告.txt": "2027年度中央机关公务员考试公告\n公共科目笔试时间：2026年11月29日\n"})
+        logic.add_route(self.core, "kaoyan")
+        guokao = logic.add_route(self.core, "guokao")
+        written = next(s for s in logic.routes(self.core)[1]["stations"] if s["kind"] == "written")
+        logic.update_station(self.core, written["id"], note="带身份证, 准考证; 2B 铅笔\n别迟到", end_time="11:00",
+                             file_id=ids["国考公告.txt"], sentence="公共科目笔试时间：2026年11月29日")
+        mine = logic.add_route(self.core, "blank", "My very long route name that keeps going and going for the folding test")
+        logic.add_station(self.core, mine, "Results", "scores", "2027-03-11", "2027-03-20", fuzzy="mid")
+        drafted = logic.add_station(self.core, mine, "Interview", "interview", "2027-04-02")
+        logic.update_station(self.core, drafted, draft=1)
+        logic.add_station(self.core, mine, "Sign", "sign")
+        return guokao, mine
+
+    def test_calendar_file_follows_rfc_5545(self):
+        self.calendar_routes()
+        route_list = logic.routes(self.core)
+        moment = datetime(2026, 11, 29, 8, 0, tzinfo=timezone.utc)
+        text, count, skipped = logic.to_ics(route_list, now=moment)
+        # Structure: CRLF everywhere, folded lines at most 75 octets, balanced blocks.
+        self.assertTrue(text.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"))
+        self.assertTrue(text.endswith("END:VCALENDAR\r\n"))
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        physical = text.split("\r\n")[:-1]
+        self.assertTrue(all(len(line.encode("utf-8")) <= 75 for line in physical))
+        self.assertTrue(any(line.startswith(" ") for line in physical))  # The long summary was folded.
+        lines = text.replace("\r\n ", "").split("\r\n")[:-1]
+        for block in ("VCALENDAR", "VEVENT", "VALARM", "VTIMEZONE", "STANDARD"):
+            self.assertEqual(lines.count(f"BEGIN:{block}"), lines.count(f"END:{block}"), block)
+        self.assertEqual(lines.count("BEGIN:VEVENT"), count)
+        self.assertEqual(lines.count("TRIGGER:-P1D"), count)  # One reminder a day before each.
+        # Skipped: to-be-announced stations and parts of a month.
+        tba = sum(1 for route in route_list for s in route["stations"] if not s["date_start"])
+        self.assertEqual(skipped, tba + 1)
+        self.assertEqual(count, sum(1 for route in route_list for s in route["stations"] if s["date_start"]) - 1)
+        events = {}
+        for chunk in "\r\n".join(lines).split("BEGIN:VEVENT\r\n")[1:]:
+            fields = dict(line.split(":", 1) for line in chunk.split("\r\nBEGIN:VALARM")[0].split("\r\n") if ":" in line and not line.startswith(("BEGIN", "END", "ACTION", "TRIGGER")))
+            events[fields["SUMMARY"]] = fields
+        # All-day, timed and multi-day.
+        prelim = events["Postgraduate exam · Preliminary exam"]
+        self.assertEqual((prelim["DTSTART;VALUE=DATE"], prelim["DTEND;VALUE=DATE"]), ("20261219", "20261221"))
+        written = events["National civil service exam · Written exam"]
+        self.assertEqual((written["DTSTART;TZID=Asia/Shanghai"], written["DTEND;TZID=Asia/Shanghai"]), ("20261129T090000", "20261129T110000"))
+        self.assertIn("TZID:Asia/Shanghai", lines)
+        registration = events["Postgraduate exam · Formal registration"]  # A window with hours: an all-day span.
+        self.assertEqual((registration["DTSTART;VALUE=DATE"], registration["DTEND;VALUE=DATE"]), ("20261015", "20261025"))
+        self.assertIn("Opens 9:00", registration["DESCRIPTION"])
+        # Escaped text with the note and the source file's name.
+        self.assertEqual(written["DESCRIPTION"], "带身份证\\, 准考证\\; 2B 铅笔\\n别迟到\\nFrom 国考公告.txt")
+        self.assertIn("My very long route name that keeps going and going for the folding test · Interview (to confirm)", events)
+        self.assertEqual(written["DTSTAMP"], "20261129T080000Z")
+        # UIDs: one per station, the same in every export.
+        uids = [line[4:] for line in lines if line.startswith("UID:")]
+        self.assertEqual(len(uids), len(set(uids)))
+        again, _, _ = logic.to_ics(logic.routes(self.core))
+        self.assertEqual(uids, [line[4:] for line in again.replace("\r\n ", "").split("\r\n") if line.startswith("UID:")])
+        # In the person's language, and to a new file each time.
+        words = {"Postgraduate exam": "考研", "Preliminary exam": "初试"}
+        translated, _, _ = logic.to_ics(route_list, lambda text: words.get(text, text))
+        self.assertIn("SUMMARY:考研 · 初试", translated.replace("\r\n ", ""))
+        folder = Path(self.folder.name) / "calendar"
+        folder.mkdir()
+        first, written_count, _ = logic.export_ics(route_list, folder, "上岸线路图 2026-11-29")
+        second, _, _ = logic.export_ics(route_list, folder, "上岸线路图 2026-11-29")
+        self.assertEqual((first.name, second.name), ("上岸线路图 2026-11-29.ics", "上岸线路图 2026-11-29 (2).ics"))
+        self.assertIn(b"\r\nEND:VCALENDAR\r\n", first.read_bytes())
+        self.assertEqual(written_count, count)
+        self.assertEqual(logic.ics_escape("a\\b,c;d\r\ne"), "a\\\\b\\,c\\;d\\ne")
+        self.assertEqual(logic.ics_fold("X" * 75), "X" * 75)
+        self.assertEqual(logic.ics_fold("X" * 76), "X" * 75 + "\r\n X")
+
+    def test_markdown_for_note_apps(self):
+        self.calendar_routes()
+        text = logic.to_markdown(logic.routes(self.core), DAY)
+        self.assertTrue(text.startswith("# Exam routes · 2026-11-29\n\n## Postgraduate exam · Class of 2027\n"))
+        self.assertIn("## National civil service exam · 2027 recruitment", text)
+        self.assertIn("- [x] 2026-10-09 ~ 10-12 · **Pre-registration** · Passed", text)
+        self.assertIn("- [ ] 2026-12-19 ~ 12-20 · **Preliminary exam** · In 20 days", text)
+        self.assertIn("- [ ] To be announced · **Print admission ticket**", text)
+        self.assertIn("- [ ] 2026-11-29 9:00–11:00 · **Written exam** · Today — 带身份证, 准考证; 2B 铅笔 别迟到; From 国考公告.txt", text)
+        self.assertIn("- [ ] 2027-03 Middle of the month · **Results**", text)
+        self.assertIn("**Interview** · In 124 days · to confirm", text)
+        self.assertIn("- [ ] 2026-11-23 ~ 11-29 · **Print admission ticket** · Under way", text)
+        self.assertNotIn("\r", text)
+        words = {"Exam routes": "上岸线路图", "Passed": "已过", "Postgraduate exam": "考研"}
+        self.assertIn("# 上岸线路图 · 2026-11-29", logic.to_markdown(logic.routes(self.core), DAY, lambda w: words.get(w, w)))
+        path = logic.export_markdown(logic.routes(self.core), Path(self.folder.name), "routes", DAY)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        self.assertEqual(logic.export_markdown([], Path(self.folder.name), "routes", DAY).name, "routes (2).md")
+
+    def test_upcoming_lists_the_next_stops(self):
+        guokao, mine = self.calendar_routes()
+        found = logic.upcoming(self.core, days=30)
+        self.assertEqual([(item["route"], item["station"], item["days_left"]) for item in found],
+                         [("National civil service exam", "Print admission ticket", 0),
+                          ("National civil service exam", "Written exam", 0),
+                          ("Postgraduate exam", "Preliminary exam", 20)])
+        written = found[1]
+        self.assertEqual((written["start"], written["end"], written["time"], written["end_time"], written["done"]),
+                         ("2026-11-29", "2026-11-29", "9:00", "11:00", False))
+        self.assertEqual(len(written["file_ids"]), 1)
+        self.assertEqual(set(written), {"route", "station", "start", "end", "time", "end_time", "days_left", "done", "file_ids",
+                                        "route_id", "station_id", "kind", "cycle", "draft"})
+        self.assertEqual([item["station"] for item in logic.upcoming(self.core, days=10)], ["Print admission ticket", "Written exam"])
+        self.assertEqual(len(logic.upcoming(self.core, on=date(2027, 3, 1), days=40)), 2)  # Results (mid-March) and the drafted interview.
+        logic.set_done(self.core, written["station_id"])
+        self.assertTrue(logic.upcoming(self.core, days=0)[1]["done"])
+        logic.set_archived(self.core, guokao)
+        self.assertEqual([item["station"] for item in logic.upcoming(self.core, days=30)], ["Preliminary exam"])
+        self.assertEqual(logic.upcoming(self.core, on=date(2030, 1, 1)), [])
+
 
 class PageTests(unittest.TestCase):
     """The page in the real window, on a copy of the study demo, with today pinned."""
@@ -843,6 +957,35 @@ class PageTests(unittest.TestCase):
         saved = logic.template(self.window.core, template_id)
         self.assertEqual(saved["name"], "考研 (2)")  # The built-in already reads 考研 in Chinese.
         self.assertTrue(all(not s["start"] for s in saved["stations"]))
+
+    def test_calendar_and_markdown_exports_from_the_page(self):
+        from PySide6.QtGui import QGuiApplication
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.window.core, key)
+        self.window.select_place("study:timeline")
+        self.settle()
+        page = self.page
+        menu = page.export_menu()
+        texts = [action.text() for action in menu.actions() if action.text()]
+        self.assertEqual(texts[:2], ["存为图片…", "导出到日历（.ics）…"])
+        self.assertIn("复制为 Markdown", texts)
+        self.assertIn("导出 Markdown…", texts)
+        path, count, skipped = page.export_ics(folder=str(self.scratch))
+        self.assertEqual(path.name, "上岸线路图 2026-11-29.ics")
+        body = path.read_text(encoding="utf-8")
+        self.assertIn("SUMMARY:考研 · 初试", body.replace("\r\n ", ""))
+        self.assertEqual(body.count("BEGIN:VEVENT"), count)
+        self.assertEqual(skipped, sum(1 for r in page.routes for s in r["stations"] if not s["date_start"]))
+        one, single, _ = page.export_ics([page.routes[1]], str(self.scratch))
+        self.assertTrue(one.name.startswith("国考 2026-11-29"))
+        self.assertEqual(single, 4)
+        markdown = page.export_markdown(str(self.scratch))
+        content = markdown.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("# 上岸线路图 · 2026-11-29"))
+        self.assertIn("## 省考", content)
+        self.assertIn("**初试** · 还有 20 天", content)
+        page.copy_markdown()
+        self.assertEqual(QGuiApplication.clipboard().text(), page.markdown())
 
     def test_empty_state_offers_presets(self):
         self.window.select_place("study:timeline")

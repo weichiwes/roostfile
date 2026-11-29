@@ -20,7 +20,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 import fun
@@ -34,7 +34,7 @@ from theme import (
 CARD_FILL = "#121310"  # A shade above the page, so the card's punched notches show.
 CELL_MIN = 250
 ITEM_MIME = "application/x-roostfile-checklist-item"
-CELL_GAP = 12
+CELL_GAP = 8
 SHY = ("Still missing this one", "This slot is still empty", "Waiting to be found")
 REASONS = {
     "name": "Name has \"{word}\"", "text": "Text mentions \"{word}\"", "ocr": "Words in the picture say \"{word}\"",
@@ -133,6 +133,69 @@ class ElidedLabel(QLabel):
 
     def _fit(self):
         super().setText(self.fontMetrics().elidedText(self.full, self.mode, max(20, self.width())))
+
+
+class Feel:
+    """Hover and press for a painted widget: a lift that eases in and out, a small squash while pressed."""
+
+    def __init__(self, widget):
+        self.widget = widget
+        self.lift = 0.0
+        self.pressed = False
+        self.motion = None
+        widget.setAttribute(Qt.WA_Hover)
+
+    def hover(self, on):
+        start, end = self.lift, 1.0 if on else 0.0
+        try:
+            if self.motion is not None:
+                self.motion.stop()
+        except RuntimeError:
+            pass  # It had already finished and gone.
+        self.motion = fun.tween(self.widget, 140, lambda x: self._set(start + (end - start) * x))
+
+    def _set(self, value):
+        self.lift = value
+        self.widget.update()
+
+    def press(self, on):
+        self.pressed = on
+        self.widget.update()
+
+    def box(self, rect):
+        """Where to paint the card: raised a little on hover, pressed in a little while held."""
+        box = QRectF(rect)
+        if self.pressed:
+            box = box.adjusted(2, 2, -2, -2)
+        return box.translated(0, -1.5 * self.lift)
+
+    def shadow(self, p, box, radius):
+        if self.lift <= .01 or self.pressed:
+            return
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, int(110 * self.lift)))
+        p.drawRoundedRect(box.translated(0, 3 * self.lift), radius, radius)
+
+    def fill(self, color):
+        return QColor(color).lighter(100 + int(9 * self.lift))
+
+
+def fade_in(widgets, step=35, duration=220):
+    """Widgets that have just appeared fade in one after another. Nothing waits for it."""
+    if fun.reduced():
+        return
+    for index, widget in enumerate(widgets):
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+
+        def start(widget=widget, effect=effect):
+            try:
+                fun.tween(widget, duration, effect.setOpacity, lambda: widget.setGraphicsEffect(None))
+            except RuntimeError:
+                pass  # Replaced by a refresh before its turn.
+
+        QTimer.singleShot(index * step, start)
 
 
 class InkLayer(QWidget):
@@ -289,6 +352,15 @@ class ExpiryTag(QWidget):
 # ---------------------------------------------------------------------------
 # One slot
 
+def hoverable(widget, name):
+    """A row that lights up under the pointer and darkens while pressed."""
+    widget.setObjectName(name)
+    widget.setAttribute(Qt.WA_StyledBackground, True)
+    widget.setAttribute(Qt.WA_Hover, True)
+    widget.setStyleSheet(f"QWidget#{name} {{ border-radius:8px; }}"
+                         f"QWidget#{name}:hover {{ background:{RAISED}; }}")
+
+
 class SuggestionRow(QWidget):
     def __init__(self, cell, entry):
         super().__init__()
@@ -321,6 +393,7 @@ class SuggestionRow(QWidget):
         layout.addWidget(self.dismiss, 0, Qt.AlignVCenter)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(row.get("relative_path", row["name"]))
+        hoverable(self, "suggestion")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -367,6 +440,7 @@ class FileChip(QWidget):
         layout.addLayout(words, 1)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(row.get("relative_path", row["name"]))
+        hoverable(self, "fileChip")
         self.load_cover()
 
     def load_cover(self):
@@ -443,6 +517,13 @@ class ItemCell(QWidget):
         outer.addLayout(self.body)
         outer.addStretch(1)
         self.ink = InkLayer(self, self.paint_ink)
+        self.feel = Feel(self)
+
+    def enterEvent(self, event):
+        self.feel.hover(True)
+
+    def leaveEvent(self, event):
+        self.feel.hover(False)
 
     @property
     def angle(self):
@@ -548,14 +629,17 @@ class ItemCell(QWidget):
     # Dragging a slot by its heading moves it within the list.
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.position().y() < 44:
-            self.press = event.position().toPoint()
+        if event.button() == Qt.LeftButton:
+            self.feel.press(True)
+            if event.position().y() < 44:
+                self.press = event.position().toPoint()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if self.press is None or (event.position().toPoint() - self.press).manhattanLength() < QApplication.startDragDistance():
             return
         self.press = None
+        self.feel.press(False)
         mime = QMimeData()
         mime.setData(ITEM_MIME, QByteArray(str(self.item["id"]).encode()))
         drag = QDrag(self)
@@ -567,6 +651,7 @@ class ItemCell(QWidget):
 
     def mouseReleaseEvent(self, event):
         self.press = None
+        self.feel.press(False)
         super().mouseReleaseEvent(event)
 
     def dragEnterEvent(self, event):
@@ -601,16 +686,19 @@ class ItemCell(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        box = self.feel.box(QRectF(self.rect()).adjusted(1, 3, -1, -3))
         filled = bool(self.item["files"])
         if filled:
-            p.setBrush(QColor(RAISED))
-            p.setPen(QPen(QColor(ACCENT if self.drop_hover else HAIRLINE), 1))
+            self.feel.shadow(p, box, 10)
+            p.setBrush(self.feel.fill(RAISED_HOVER))
+            p.setPen(QPen(QColor(ACCENT), 1) if self.drop_hover else Qt.NoPen)
         else:
-            pen = QPen(QColor(ACCENT if self.drop_hover else HAIRLINE_STRONG), 1.2)
+            pen = QPen(QColor(ACCENT if self.drop_hover else TEXT_3 if self.feel.lift > .5 else HAIRLINE_STRONG), 1.2)
             pen.setStyle(Qt.CustomDashLine)
             pen.setDashPattern([5, 4])
-            p.setBrush(QColor(SELECTED) if self.drop_hover else Qt.NoBrush)
+            hover = QColor(RAISED_HOVER)
+            hover.setAlphaF(.55 * self.feel.lift)
+            p.setBrush(QColor(SELECTED) if self.drop_hover else hover)
             p.setPen(pen)
         p.drawRoundedRect(box, 10, 10)
         center = QPointF(29, 25)
@@ -646,8 +734,8 @@ class StampCard(QWidget):
         self.gold_shown = False
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 22, 28, 26)
-        outer.setSpacing(10)
+        outer.setContentsMargins(24, 20, 24, 24)
+        outer.setSpacing(8)
 
         top = QHBoxLayout()
         top.setSpacing(16)
@@ -665,7 +753,7 @@ class StampCard(QWidget):
         outer.addLayout(top)
 
         line = QHBoxLayout()
-        line.setSpacing(12)
+        line.setSpacing(8)
         self.deadline = push("", page.edit_deadline, glyph="calendar")
         self.deadline.setStyleSheet("padding:4px 8px 4px 4px;")
         line.addWidget(self.deadline)
@@ -716,7 +804,7 @@ class StampCard(QWidget):
     # Layout
 
     def columns_for(self, width):
-        inner = width - 56
+        inner = width - 48
         return max(1, min(3, (inner + CELL_GAP) // (CELL_MIN + CELL_GAP)))
 
     def resizeEvent(self, event):
@@ -768,11 +856,13 @@ class StampCard(QWidget):
             if item_id not in alive:
                 self.cells.pop(item_id).deleteLater()
         changed = False
+        fresh = []
         for item in state["items"]:
             cell = self.cells.get(item["id"])
             if cell is None:
                 cell = self.cells[item["id"]] = ItemCell(self.page, item)
                 changed = True
+                fresh.append(cell)
             cell.set_item(item, suggestions.get(item["id"], []), notes)
         order = [item["id"] for item in state["items"]]
         if changed or order != getattr(self, "_order", None) or self.columns_for(self.width()) != self.columns:
@@ -780,6 +870,8 @@ class StampCard(QWidget):
             self.place_cells()
         self.grid_holder.setVisible(bool(order))
         self.empty_items.setVisible(not order)
+        if fresh and self.isVisible():
+            fade_in(fresh)
         self.set_gold(bool(total) and done == total)
         self.update()
 
@@ -800,6 +892,9 @@ class StampCard(QWidget):
         menu.addAction(t("Set exam date…") if is_exam(state) else t("Set deadline…"), self.page.edit_deadline)
         menu.addAction(t("Save as template…"), self.page.save_list_as_template)
         menu.addSeparator()
+        menu.addAction(t("Copy as Markdown"), self.page.copy_markdown)
+        menu.addAction(t("Export Markdown…"), self.page.export_markdown)
+        menu.addSeparator()
         menu.addAction(t("Delete list…"), self.page.delete_list)
         menu.exec(self.more.mapToGlobal(QPoint(0, self.more.height())))
         menu.deleteLater()
@@ -812,19 +907,19 @@ class StampCard(QWidget):
         box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         tear_y = self.tear.geometry().center().y()
         shape = QPainterPath()
-        shape.addRoundedRect(box, 16, 16)
+        shape.addRoundedRect(box, 12, 12)
         for x in (box.left(), box.right()):
             notch = QPainterPath()
-            notch.addEllipse(QPointF(x, tear_y), 11, 11)
+            notch.addEllipse(QPointF(x, tear_y), 10, 10)
             shape = shape.subtracted(notch)
-        p.setBrush(QColor(CARD_FILL))
-        p.setPen(QPen(QColor(HAIRLINE), 1))
+        p.setBrush(QColor(RAISED))
+        p.setPen(Qt.NoPen)
         p.drawPath(shape)
         pen = QPen(QColor(HAIRLINE_STRONG), 1.2)
         pen.setStyle(Qt.CustomDashLine)
         pen.setDashPattern([3, 4])
         p.setPen(pen)
-        p.drawLine(QPointF(box.left() + 18, tear_y), QPointF(box.right() - 18, tear_y))
+        p.drawLine(QPointF(box.left() + 16, tear_y), QPointF(box.right() - 16, tear_y))
 
     def paint_ink(self, p):
         if self.gold_shown:
@@ -843,19 +938,25 @@ class RailCard(QWidget):
         self.hover = False
         self.setFixedHeight(64)
         self.setCursor(Qt.PointingHandCursor)
-        self.setAttribute(Qt.WA_Hover)
+        self.feel = Feel(self)
 
     def enterEvent(self, event):
         self.hover = True
-        self.update()
+        self.feel.hover(True)
 
     def leaveEvent(self, event):
         self.hover = False
-        self.update()
+        self.feel.hover(False)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.page.select_list(self.summary["id"])
+            self.feel.press(True)
+
+    def mouseReleaseEvent(self, event):
+        if self.feel.pressed:
+            self.feel.press(False)
+            if self.rect().contains(event.position().toPoint()):
+                self.page.select_list(self.summary["id"])
 
     def contextMenuEvent(self, event):
         self.page.select_list(self.summary["id"])
@@ -864,11 +965,14 @@ class RailCard(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        box = QRectF(self.rect()).adjusted(0, 1, 0, -1)
-        if self.selected or self.hover:
+        box = self.feel.box(QRectF(self.rect()).adjusted(0, 2, 0, -2))
+        if self.selected or self.feel.lift > .01:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(RAISED_HOVER if self.selected else RAISED))
-            p.drawRoundedRect(box, 8, 8)
+            color = QColor(RAISED_HOVER if self.selected else RAISED)
+            if not self.selected:
+                color.setAlphaF(self.feel.lift)
+            p.setBrush(color)
+            p.drawRoundedRect(box, 10, 10)
         done, total = self.summary["done"], self.summary["total"]
         complete = bool(total) and done == total
         title = logic.display_title(self.summary, t)
@@ -904,18 +1008,25 @@ class TemplateTile(QWidget):
         self.setMinimumWidth(220)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(template_blurb(template))
+        self.feel = Feel(self)
 
     def enterEvent(self, event):
         self.hover = True
-        self.update()
+        self.feel.hover(True)
 
     def leaveEvent(self, event):
         self.hover = False
-        self.update()
+        self.feel.hover(False)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.page.new_list(self.template["ref"])
+            self.feel.press(True)
+
+    def mouseReleaseEvent(self, event):
+        if self.feel.pressed:
+            self.feel.press(False)
+            if self.rect().contains(event.position().toPoint()):
+                self.page.new_list(self.template["ref"])
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
@@ -928,13 +1039,18 @@ class TemplateTile(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         template = self.template
-        box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        pen = QPen(QColor(TEXT_3 if self.hover else HAIRLINE_STRONG), 1.2)
-        if not self.hover:
-            pen.setStyle(Qt.CustomDashLine)
-            pen.setDashPattern([5, 4])
-        p.setPen(pen)
-        p.setBrush(QColor(RAISED) if self.hover else Qt.NoBrush)
+        box = self.feel.box(QRectF(self.rect()).adjusted(1, 3, -1, -3))
+        if self.feel.lift > .01:
+            self.feel.shadow(p, box, 12)
+            fill = self.feel.fill(RAISED)
+            fill.setAlphaF(min(1.0, self.feel.lift * 1.2))
+            p.setBrush(fill)
+        else:
+            p.setBrush(Qt.NoBrush)
+        pen = QPen(QColor(HAIRLINE_STRONG), 1.2)
+        pen.setStyle(Qt.CustomDashLine)
+        pen.setDashPattern([5, 4])
+        p.setPen(pen if self.feel.lift < .5 else Qt.NoPen)
         p.drawRoundedRect(box, 12, 12)
         count = len(template["items"])
         x = box.left() + 18
@@ -1080,7 +1196,7 @@ class StartView(QWidget):
         self.holder = QWidget()
         self.holder.setMaximumWidth(860)
         self.grid = QGridLayout(self.holder)
-        self.grid.setSpacing(12)
+        self.grid.setSpacing(8)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.tiles = []
         row.addWidget(self.holder, 6)
@@ -1103,6 +1219,8 @@ class StartView(QWidget):
         self.tiles = [TemplateTile(self.page, template) for template in templates]
         self.columns = 0
         self.place(3 if self.width() >= 760 or not self.width() else 2)
+        if self.isVisible():
+            fade_in(self.tiles)
 
     def place(self, columns):
         if columns == self.columns:
@@ -2147,7 +2265,7 @@ class Page(StudyPage):
             return False
         was_complete = self.state["total"] and self.state["done"] == self.state["total"]
         was_filled = bool((self.item(item_id) or {}).get("files"))
-        if not logic.assign(self.core, item_id, file_id):
+        if not logic.assign_item(self.core, item_id, file_id):
             return False
         self.after_change()
         cell = self.card.cells.get(item_id)
@@ -2225,7 +2343,10 @@ class Page(StudyPage):
         if not rows:
             self.host.show_status(t("Nothing is ready to copy yet."), 4)
             return False
-        return self.host.copy_rows(rows)
+        copied = self.host.copy_rows(rows)
+        if copied:
+            fun.float_text(self.card.copy, t("Copied"), at=QPointF(self.card.copy.width() / 2, 0), color=ACCENT, size=14)
+        return copied
 
     def export(self, folder=None):
         if not self.state:
@@ -2246,7 +2367,40 @@ class Page(StudyPage):
         if skipped:
             message += " " + t("{count} files could not be read and were left out.", count=len(skipped))
         self.host.show_status(message, 6)
+        self.confirm(t("Saved"))
         return written
+
+    # Note apps
+
+    def copy_markdown(self):
+        """The list as a task list, ready to paste into Notion, Obsidian, Feishu or Yuque."""
+        if not self.state:
+            return ""
+        text = logic.markdown(self.state, t, self.today())
+        QApplication.clipboard().setText(text)
+        self.host.show_status(t("Markdown copied. Paste it into Notion, Obsidian, Feishu or Yuque."), 5)
+        self.confirm(t("Copied"))
+        return text
+
+    def export_markdown(self, folder=None):
+        if not self.state:
+            return None
+        folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the Markdown file"))
+        if not folder:
+            return None
+        try:
+            path = logic.export_markdown(self.state, folder, t, self.today())
+        except OSError as error:
+            QMessageBox.warning(self, t("Could not save the Markdown file"), str(error))
+            return None
+        self.host.show_status(t("Saved {name}", name=path.name), 6)
+        self.confirm(t("Saved"))
+        return path
+
+    def confirm(self, text):
+        """A word floating up from the card's actions: the thing just happened."""
+        button = self.card.more
+        fun.float_text(button, text, at=QPointF(button.width() / 2, 0), color=ACCENT, size=14)
 
     # For screenshots and tests: what a person would click.
 

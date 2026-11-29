@@ -19,8 +19,8 @@ import subprocess
 import threading
 import time
 
-from PySide6.QtCore import Qt, QEasingCurve, QEvent, QLibraryInfo, QPropertyAnimation, QSize, QPoint, QRect, QRectF, QObject, QStandardPaths, QTranslator, Signal, QTimer, QAbstractListModel, QMimeData, QModelIndex, QUrl
-from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontDatabase, QGuiApplication, QIcon, QKeyEvent, QPainter, QPen, QPixmap, QKeySequence, QShortcut, QTextCursor, QTextCharFormat
+from PySide6.QtCore import Qt, QEasingCurve, QEvent, QLibraryInfo, QPropertyAnimation, QSize, QPoint, QPointF, QRect, QRectF, QObject, QStandardPaths, QTranslator, Signal, QTimer, QAbstractListModel, QMimeData, QModelIndex, QUrl, QVariantAnimation
+from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontDatabase, QGuiApplication, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap, QKeySequence, QShortcut, QTextCursor, QTextCharFormat
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
@@ -52,8 +52,8 @@ from chat_inbox import chat_folders
 from pages import page_count, render_page
 from search_ux import KIND_EXTS, example_word, explain_matches, file_group, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
 from theme import (
-    ACCENT, BG, FONT_FAMILIES, HAIRLINE, HAIRLINE_STRONG, ON_ACCENT, RAISED, RAISED_HOVER,
-    SELECTED, TEXT, TEXT_2, TEXT_3, WARNING,
+    ACCENT, ACCENT_HOVER, BG, CARD, CARD_HOVER, FOCUS_RING, FONT_FAMILIES, HAIRLINE, HAIRLINE_STRONG, NAV_HOVER, ON_ACCENT, PRESSED,
+    RADIUS, RADIUS_SMALL, RAISED, RAISED_HOVER, SELECTED, SHADOW, SHADOW_ALPHA, TEXT, TEXT_2, TEXT_3, WARNING,
 )
 from visual_widgets import COVER_SIZE, ArchiveDeck, CoverLoader, as_plain, kind_text, preview_pixmap
 
@@ -145,7 +145,12 @@ STROKES = {
     "chart": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     "trophy": '<path d="M8 4h8v5a4 4 0 0 1-8 0ZM8 6H4a3 3 0 0 0 4 4M16 6h4a3 3 0 0 1-4 4M12 13v4M8 21h8M9 17h6"/>',
     "inbox": '<path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6Z"/>',
+    "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16M5.5 8h1.5M5.5 11h1.5"/>',
 }
+SIDEBAR_WIDTH = 216
+RAIL_WIDTH = 56
+SECTIONS = (("modules", "My modules"), ("collections", "Collections"), ("types", "Types"), ("folders", "Folders"))
+RAIL_SECTIONS = {"modules", "types"}  # Collections and folders are all one glyph, so the rail leaves them out.
 
 
 def icon(name, color=TEXT_2, size=20):
@@ -395,6 +400,7 @@ class FileDelegate(QStyledItemDelegate):
         self.mode = mode
         self.covers = covers
         self.cell = QSize(MIN_CELL_WIDTH, 300)
+        self.reveal = fun.Reveal(lambda: parent.viewport().update() if parent is not None and fun._alive(parent) else None, parent=self)
 
     def sizeHint(self, option, index):
         return self.cell if self.mode == "grid" else QSize(400, 66)
@@ -403,7 +409,13 @@ class FileDelegate(QStyledItemDelegate):
         row = index.data(Qt.UserRole)
         if not row:
             return
+        shown = self.reveal.alpha(index.row(), row.get("id"))
+        if shown <= 0:
+            return
         painter.save()
+        if shown < 1:
+            painter.setOpacity(shown)
+            painter.translate(0, round((1 - fun.ease_out_cubic(shown)) * 10))
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         selected = bool(option.state & QStyle.State_Selected)
@@ -416,6 +428,16 @@ class FileDelegate(QStyledItemDelegate):
 
     def paint_tile(self, painter, r, row, selected, hover):
         target = QRectF(r.x(), r.y(), r.width(), r.width() * COVER_SIZE.height() / COVER_SIZE.width())
+        if hover:
+            # A gentle lift: the cover rises a little over a soft shadow.
+            painter.setPen(Qt.NoPen)
+            for ring in range(3):
+                shadow = QColor(SHADOW)
+                shadow.setAlphaF(SHADOW_ALPHA * (.3 - ring * .08))
+                painter.setBrush(shadow)
+                spread = 2 + ring * 2
+                painter.drawRoundedRect(target.adjusted(-spread + 2, spread, spread - 2, spread + 2), 9 + spread, 9 + spread)
+            target.translate(0, -3)
         cover = self.covers.cover(row, COVER_SIZE.width(), COVER_SIZE.height())
         if cover is None:
             painter.setPen(Qt.NoPen)
@@ -923,9 +945,12 @@ class NavButton(QPushButton):
     def __init__(self, title, glyph, callback):
         super().__init__(literal(title))
         self.title = title
+        self.place = None
+        self.rail = False
         self.setObjectName("nav")
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
+        self.setProperty("squash", .97)  # A row gives a little under the finger; a button gives more.
         self.setIcon(icon(glyph, TEXT_2, 16))
         self.setIconSize(QSize(16, 16))
         self.clicked.connect(callback)
@@ -942,6 +967,320 @@ class NavButton(QPushButton):
         if self.property("empty") != empty:
             self.setProperty("empty", empty)
             repolish(self)
+
+    def set_rail(self, rail):
+        """In the icon rail a row is its glyph, and its name moves into a tooltip."""
+        if rail == self.rail:
+            return
+        self.rail = rail
+        self.setText("" if rail else literal(self.title))
+        self.setToolTip(as_plain(self.title) if rail else "")
+        self.count.setVisible(not rail)
+
+
+class SectionHeader(QPushButton):
+    """A quiet sidebar heading that folds its rows away. Folded, it says how many rows it holds."""
+
+    HEIGHT = 28
+
+    def __init__(self, title):
+        super().__init__()
+        self.title = title
+        self.count = 0
+        self.collapsed = False
+        self.turn = 1.0  # 1 points the chevron down (open), 0 to the right (folded).
+        self.setObjectName("sectionHeader")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setProperty("squash", 1.0)
+        self.setFixedHeight(self.HEIGHT)
+        self.setMinimumWidth(0)
+        self.setAccessibleName(title)
+
+    def sizeHint(self):
+        return QSize(120, self.HEIGHT)
+
+    def minimumSizeHint(self):
+        return QSize(0, self.HEIGHT)
+
+    def caption(self):
+        return f"{self.title} \u00b7 {self.count:,}" if self.collapsed and self.count else self.title
+
+    def set_count(self, count):
+        if count != self.count:
+            self.count = count
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        hover = self.underMouse()
+        if self.hasFocus():
+            p.setPen(QPen(QColor(FOCUS_RING), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), RADIUS_SMALL, RADIUS_SMALL)
+        p.setFont(ui_font(12))
+        p.setPen(QColor(TEXT_2 if hover else TEXT_3))
+        text_rect = QRectF(9, 0, self.width() - 36, self.height())
+        p.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, p.fontMetrics().elidedText(self.caption(), Qt.ElideRight, int(text_rect.width())))
+        # The chevron sits at the right and turns as the rows fold.
+        p.translate(self.width() - 17, self.height() / 2)
+        p.rotate(90 * self.turn)
+        chevron = QPainterPath()
+        chevron.moveTo(-2, -4)
+        chevron.lineTo(2, 0)
+        chevron.lineTo(-2, 4)
+        p.setPen(QPen(QColor(TEXT_2 if hover else TEXT_3), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(chevron)
+
+
+class _Fold(QWidget):
+    """Holds a section's rows at their full height and clips them while it shrinks, so rows never squash."""
+
+    def __init__(self):
+        super().__init__()
+        self.inner = QWidget(self)
+        self.inner.installEventFilter(self)
+
+    def sizeHint(self):
+        return self.inner.sizeHint()
+
+    def minimumSizeHint(self):
+        # Full height, so the sidebar scrolls instead of squeezing rows; the fold animation caps it with a maximum height.
+        return QSize(0, self.inner.sizeHint().height())
+
+    def fit(self):
+        self.inner.setGeometry(0, 0, self.width(), max(self.inner.sizeHint().height(), self.inner.minimumSizeHint().height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+    def eventFilter(self, watched, event):
+        if watched is self.inner and event.type() == QEvent.LayoutRequest:
+            self.updateGeometry()
+            self.fit()
+        return False
+
+
+class SidebarSection(QWidget):
+    """A heading and its rows. The rows fold away with a height animation; in the rail the heading becomes a hairline."""
+
+    toggled = Signal(str, bool)
+    moved = Signal()
+
+    def __init__(self, key, title, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.collapsed = False
+        self.rail = False
+        self.present = True
+        self.animation = QVariantAnimation(self)
+        self.animation.setEasingCurve(QEasingCurve.OutCubic)
+        self.animation.valueChanged.connect(self._step)
+        self.animation.finished.connect(self._settle)
+        self._from = (0, 1.0)
+        self._to = (0, 1.0)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.header = SectionHeader(title)
+        self.header.clicked.connect(lambda checked=False: self.set_collapsed(not self.collapsed, animate=True, by_user=True))
+        column.addWidget(self.header)
+        self.divider = QFrame()
+        self.divider.setObjectName("railDivider")
+        self.divider.setFixedHeight(1)
+        self.divider_gap = QWidget()
+        self.divider_gap.setFixedHeight(8)
+        self.divider.hide()
+        self.divider_gap.hide()
+        column.addWidget(self.divider)
+        column.addWidget(self.divider_gap)
+        self.body = _Fold()
+        self.rows = QVBoxLayout(self.body.inner)
+        self.rows.setContentsMargins(0, 2, 0, 0)
+        self.rows.setSpacing(2)
+        column.addWidget(self.body)
+
+    def is_open(self):
+        return self.rail or not self.collapsed
+
+    def set_collapsed(self, collapsed, animate=False, by_user=False):
+        self.collapsed = bool(collapsed)
+        self.header.collapsed = self.collapsed
+        self.apply(animate)
+        if by_user:
+            self.toggled.emit(self.key, self.collapsed)
+
+    def set_rail(self, rail):
+        self.rail = rail
+        self.header.setVisible(not rail)
+        self.divider.setVisible(rail)
+        self.divider_gap.setVisible(rail)
+        self.apply(False)
+
+    def apply(self, animate):
+        opened = self.is_open()
+        height = self.body.sizeHint().height()
+        start = (self.body.height() if not self.body.isHidden() else 0, self.header.turn)
+        end = (height if opened else 0, 1.0 if opened else 0.0)
+        self.animation.stop()
+        if opened:
+            if self.body.isHidden():
+                self.body.setMaximumHeight(0)
+            self.body.show()
+        if not animate or fun.reduced() or not self.isVisible() or start == end:
+            self._from = self._to = end
+            self._settle()
+            return
+        self._from, self._to = start, end
+        self.animation.setDuration(200)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.start()
+
+    def _step(self, x):
+        x = float(x)
+        (h0, t0), (h1, t1) = self._from, self._to
+        self.body.setMaximumHeight(max(0, round(h0 + (h1 - h0) * x)))
+        self.header.turn = t0 + (t1 - t0) * x
+        self.header.update()
+        self.moved.emit()
+
+    def _settle(self):
+        opened = self.is_open()
+        self.header.collapsed = self.collapsed
+        self.header.turn = 1.0 if opened else 0.0
+        self.header.update()
+        self.body.setMaximumHeight(16777215 if opened else 0)
+        self.body.setVisible(opened)
+        self.moved.emit()
+
+
+class NavIndicator(QWidget):
+    """The soft pill behind the selected row. It slides from the old row to the new one rather than jumping."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.target = None
+        self.watched = []
+        self.start_rect = QRectF()
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(220)
+        self.animation.setEasingCurve(QEasingCurve.OutCubic)
+        self.animation.valueChanged.connect(self._slide)
+        self.animation.finished.connect(self.follow)
+        self.hide()
+
+    def rect_for(self, button):
+        """Where the button is inside the sidebar, cut to whatever clips it (a folding section)."""
+        host = self.parentWidget()
+        if button is None or not fun._alive(button) or not button.isVisibleTo(host):
+            return None
+        rect = QRect(button.mapTo(host, QPoint(0, 0)), button.size())
+        ancestor = button.parentWidget()
+        while ancestor is not None and ancestor is not host:
+            rect = rect.intersected(QRect(ancestor.mapTo(host, QPoint(0, 0)), ancestor.size()))
+            ancestor = ancestor.parentWidget()
+        return rect if rect.height() > 4 and rect.width() > 4 else None
+
+    def point_at(self, button, animate=True):
+        previous = self.target
+        self._watch(button)
+        end = self.rect_for(button)
+        if end is None:
+            self.animation.stop()
+            self.hide()
+            return
+        if animate and previous is not None and previous is not button and self.isVisible() and not fun.reduced():
+            self.start_rect = QRectF(self.geometry())
+            self.animation.stop()
+            self.animation.setStartValue(0.0)
+            self.animation.setEndValue(1.0)
+            self.animation.start()
+            return
+        self.animation.stop()
+        self.setGeometry(end)
+        self.show()
+        self.lower()
+
+    def _slide(self, x):
+        end = self.rect_for(self.target)
+        if end is None:
+            self.animation.stop()
+            self.hide()
+            return
+        x = float(x)
+        s, e = self.start_rect, QRectF(end)
+        self.setGeometry(QRectF(s.x() + (e.x() - s.x()) * x, s.y() + (e.y() - s.y()) * x,
+                                s.width() + (e.width() - s.width()) * x, s.height() + (e.height() - s.height()) * x).toRect())
+
+    def follow(self):
+        """Keeps the pill on its row while rows move: a section folding, the rail opening, a list refilling."""
+        if self.animation.state() == QVariantAnimation.Running:
+            return
+        end = self.rect_for(self.target)
+        if end is None:
+            self.hide()
+            return
+        if self.geometry() != end:
+            self.setGeometry(end)
+        if self.isHidden():
+            self.show()
+            self.lower()
+
+    def final_rect(self):
+        return self.rect_for(self.target)
+
+    def _watch(self, button):
+        for widget in self.watched:
+            if fun._alive(widget):
+                widget.removeEventFilter(self)
+        self.watched = []
+        self.target = button
+        host = self.parentWidget()
+        widget = button
+        while widget is not None and fun._alive(widget) and widget is not host:
+            widget.installEventFilter(self)
+            self.watched.append(widget)
+            widget = widget.parentWidget()
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide):
+            self.follow()
+        return False
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(RAISED_HOVER))
+        p.drawRoundedRect(QRectF(self.rect()), RADIUS_SMALL, RADIUS_SMALL)
+        bar = min(14.0, self.height() - 12.0)
+        if bar > 4:
+            p.setBrush(QColor(ACCENT))
+            p.drawRoundedRect(QRectF(0, (self.height() - bar) / 2, 3, bar), 1.5, 1.5)
+
+
+class FadeStack(QStackedWidget):
+    """The main pages. A change of page dissolves the old one away over the new, which is usable at once."""
+
+    def setCurrentWidget(self, widget):
+        self._change(widget, lambda: QStackedWidget.setCurrentWidget(self, widget))
+
+    def setCurrentIndex(self, index):
+        self._change(self.widget(index), lambda: QStackedWidget.setCurrentIndex(self, index))
+
+    def _change(self, widget, switch):
+        old = self.currentWidget()
+        if fun.reduced() or old is None or widget is None or old is widget or not self.isVisible() or self.width() < 2:
+            switch()
+            return
+        shot = old.grab()
+        switch()
+        fun.crossfade(self, shot, 160)
 
 
 class GhostDeck(QWidget):
@@ -985,44 +1324,61 @@ QMainWindow,QDialog { background:@bg; }
 QWidget#root,QWidget#main,QWidget#content,QScrollArea,QWidget#holder { background:@bg; }
 QFrame#sidebar { background:@bg; border-right:1px solid @hairline; }
 QFrame#details { background:@bg; border-left:1px solid @hairline; }
+QFrame#railDivider { background:@hairline; border:none; }
 QLabel { background:transparent; }
-QLabel#brand { font-size:19px; font-weight:400; }
+QLabel#brand { font-size:16px; font-weight:400; }
 QLabel#brandSub,QLabel#caption { font-size:12px; color:@text3; }
 QLabel#section { font-size:12px; color:@text3; }
 QLabel#navCount { font-size:12px; color:@text3; }
 QLabel#title { font-size:19px; font-weight:400; }
 QLabel#hint { font-size:13px; color:@text2; }
-QLabel#keycap { font-size:11px; color:@text3; border:1px solid @hairline; border-radius:4px; padding:2px 6px; }
+QLabel#keycap { font-size:11px; color:@text3; background:@raisedHover; border:none; border-radius:4px; padding:2px 6px; }
 QLabel#detailTitle { font-size:16px; font-weight:400; }
-QLabel#chip { color:@accent; border:1px solid @hairlineStrong; border-radius:6px; padding:3px 8px; font-size:12px; }
+QLabel#chip { color:@accent; background:@selected; border:none; border-radius:8px; padding:4px 8px; font-size:12px; }
 QLabel#match { color:@accent; font-size:12px; }
 QLabel#warning { color:@warning; font-size:12px; }
-QPushButton { background:transparent; border:1px solid @hairline; border-radius:6px; padding:6px 11px; color:@text; }
-QPushButton:hover { background:@raised; border-color:@hairlineStrong; }
-QPushButton:pressed { background:@raisedHover; }
-QPushButton:focus { border-color:@text3; }
-QPushButton:disabled { color:@text3; }
-QPushButton#primary { background:@accent; color:@onAccent; border:none; padding:7px 13px; }
-QPushButton#primary:hover { background:#D5EBDC; }
-QPushButton#nav { text-align:left; background:transparent; border:none; border-radius:6px; color:@text2; padding:7px 9px; }
-QPushButton#nav:hover { background:@raised; color:@text; }
-QPushButton#nav:checked { background:@raisedHover; color:@text; }
+QPushButton { background:@raised; border:1px solid transparent; border-radius:8px; padding:6px 12px; color:@text; }
+QPushButton:hover { background:@raisedHover; }
+QPushButton:pressed { background:@pressed; }
+QPushButton:focus { border-color:@focus; }
+QPushButton:disabled { color:@text3; background:@card; }
+QPushButton#primary { background:@accent; color:@onAccent; padding:6px 14px; }
+QPushButton#primary:hover { background:@accentHover; }
+QPushButton#primary:pressed { background:#AFCDB6; }
+QPushButton#primary:focus { border-color:@text; }
+QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:7px 7px; }
+QPushButton#nav:hover { background:@navHover; color:@text; }
+QPushButton#nav:pressed { background:@pressed; }
+QPushButton#nav:checked { background:transparent; color:@text; }
+QPushButton#nav:focus { border-color:@focus; }
 QPushButton#nav[empty="true"] { color:@text3; }
-QPushButton#quiet { background:transparent; border:none; color:@text2; padding:6px 8px; }
+QPushButton#nav[empty="true"]:hover { color:@text2; }
+QPushButton#sectionHeader { background:transparent; border:none; padding:0; }
+QPushButton#railToggle { background:transparent; border:1px solid transparent; border-radius:8px; padding:0; }
+QPushButton#railToggle:hover { background:@raised; }
+QPushButton#railToggle:pressed { background:@pressed; }
+QPushButton#railToggle:focus { border-color:@focus; }
+QPushButton#quiet { background:transparent; color:@text2; padding:6px 8px; }
 QPushButton#quiet:hover { color:@text; background:@raised; }
-QPushButton#view { padding:5px 9px; background:transparent; border:none; border-radius:5px; color:@text3; }
-QPushButton#view:hover { color:@text; }
+QPushButton#quiet:pressed { background:@pressed; }
+QPushButton#view { padding:5px 10px; background:transparent; border-radius:6px; color:@text3; }
+QPushButton#view:hover { color:@text; background:transparent; }
 QPushButton#view:checked { background:@raisedHover; color:@text; }
-QPushButton#recentQuery { background:transparent; border:1px solid @hairline; border-radius:6px; padding:3px 8px; font-size:12px; color:@text2; }
-QFrame#viewSwitch { border:1px solid @hairline; border-radius:7px; }
-QLineEdit { background:@raised; border:1px solid @hairline; border-radius:6px; padding:7px 10px; selection-background-color:#3E5543; }
-QLineEdit:focus { border-color:@hairlineStrong; }
-QFrame#tip { background:@selected; border:1px solid @hairline; border-radius:8px; }
-QFrame#searchBox { background:@raised; border:1px solid @hairline; border-radius:10px; }
+QPushButton#recentQuery { background:@raised; border-radius:8px; padding:4px 8px; font-size:12px; color:@text2; }
+QPushButton#recentQuery:hover { background:@raisedHover; color:@text; }
+QFrame#viewSwitch { background:@card; border:none; border-radius:8px; }
+QLineEdit { background:@raised; border:1px solid transparent; border-radius:8px; padding:7px 10px; selection-background-color:#3E5543; }
+QLineEdit:hover { background:@raisedHover; }
+QLineEdit:focus { border-color:@focus; background:@raised; }
+QFrame#tip { background:@selected; border:none; border-radius:12px; }
+QFrame#searchBox { background:@card; border:1px solid @hairline; border-radius:12px; }
+QFrame#searchBox:hover { background:@raised; }
+QFrame#searchBox[focused="true"] { background:@raised; border-color:@focus; }
 QLineEdit#search { border:none; background:transparent; padding:8px 2px; font-size:15px; }
-QComboBox { background:transparent; border:1px solid @hairline; border-radius:6px; padding:4px 10px; min-height:20px; color:@text2; }
-QComboBox:hover { border-color:@hairlineStrong; color:@text; }
-QComboBox[active="true"] { border-color:@hairlineStrong; color:@text; }
+QComboBox { background:@card; border:1px solid transparent; border-radius:8px; padding:5px 10px; min-height:20px; color:@text2; }
+QComboBox:hover { background:@raised; color:@text; }
+QComboBox:focus { border-color:@focus; }
+QComboBox[active="true"] { background:@selected; color:@accent; }
 QComboBox::drop-down { border:none; width:18px; }
 QComboBox QAbstractItemView { background:@raised; selection-background-color:@raisedHover; border:1px solid @hairlineStrong; padding:4px; outline:none; }
 QListView { background:transparent; border:none; outline:none; }
@@ -1030,27 +1386,37 @@ QListView::item { background:transparent; }
 QTableWidget { background:transparent; border:none; gridline-color:@hairline; color:@text2; selection-background-color:@raisedHover; outline:none; }
 QHeaderView { background:@bg; border:none; }
 QTableCornerButton::section { background:@bg; border:none; }
-QHeaderView::section { background:@raised; color:@text; border:none; border-right:1px solid @hairline; border-bottom:1px solid @hairline; padding:4px 8px; }
+QHeaderView::section { background:@card; color:@text2; border:none; border-bottom:1px solid @hairline; padding:4px 8px; }
 QTextEdit { background:transparent; border:none; padding:0; selection-background-color:#3E5543; color:@text2; }
 QScrollArea { border:none; }
-QScrollBar:vertical { background:transparent; width:6px; margin:0; }
-QScrollBar::handle:vertical { background:@hairlineStrong; border-radius:3px; min-height:28px; }
+QScrollBar:vertical { background:transparent; width:8px; margin:0; }
+QScrollBar::handle:vertical { background:@hairline; border-radius:3px; min-height:28px; margin:0 1px; }
+QScrollBar::handle:vertical:hover { background:@hairlineStrong; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }
+QScrollBar:horizontal { background:transparent; height:8px; margin:0; }
+QScrollBar::handle:horizontal { background:@hairline; border-radius:3px; min-width:28px; margin:1px 0; }
+QScrollBar::handle:horizontal:hover { background:@hairlineStrong; }
+QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }
+QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }
 QSplitter::handle { background:transparent; }
 QCheckBox { spacing:8px; color:@text2; }
-QCheckBox::indicator { width:14px; height:14px; border:1px solid @hairlineStrong; border-radius:3px; background:transparent; }
+QCheckBox::indicator { width:14px; height:14px; border:1px solid @hairlineStrong; border-radius:4px; background:transparent; }
+QCheckBox::indicator:hover { border-color:@text3; }
 QCheckBox::indicator:checked { background:@accent; border-color:@accent; }
 QRadioButton { padding:4px; spacing:8px; }
 QRadioButton::indicator { width:14px; height:14px; border:1px solid @hairlineStrong; border-radius:7px; background:transparent; }
+QRadioButton::indicator:hover { border-color:@text3; }
 QRadioButton::indicator:checked { background:@accent; border:3px solid @bg; }
 QMenu { background:@raised; border:1px solid @hairlineStrong; padding:4px; }
-QMenu::item { padding:7px 18px; border-radius:4px; }
+QMenu::item { padding:7px 16px; border-radius:6px; }
 QMenu::item:selected { background:@raisedHover; }
-QToolTip { background:@raised; border:1px solid @hairlineStrong; padding:6px; color:@text; }
+QMenu::separator { height:1px; background:@hairline; margin:4px 8px; }
+QToolTip { background:@raised; border:1px solid @hairlineStrong; padding:6px 8px; color:@text; }
 """
 STYLE = _QSS
 for _token, _value in (("@fonts", ",".join(f"'{family}'" for family in FONT_FAMILIES)), ("@bg", BG), ("@raisedHover", RAISED_HOVER), ("@raised", RAISED), ("@selected", SELECTED),
+                       ("@cardHover", CARD_HOVER), ("@card", CARD), ("@pressed", PRESSED), ("@navHover", NAV_HOVER), ("@focus", FOCUS_RING), ("@accentHover", ACCENT_HOVER),
                        ("@hairlineStrong", HAIRLINE_STRONG), ("@hairline", HAIRLINE), ("@text2", TEXT_2), ("@text3", TEXT_3),
                        ("@text", TEXT), ("@accent", ACCENT), ("@onAccent", ON_ACCENT), ("@warning", WARNING)):
     STYLE = STYLE.replace(_token, _value)
@@ -1138,6 +1504,9 @@ class ArchiveWindow(QMainWindow):
         self.change_timer.timeout.connect(self.scan_changes)
         self.reduced_motion = bool(self.config.get("reduced_motion", False))
         fun.set_reduced(self.reduced_motion)
+        fun.install_feedback(QApplication.instance())
+        self.rail = bool(self.config.get("sidebar_rail", False))
+        self.rail_animation = None
         self.study_pages = _ModulePages(self)
         self.library = None
         self.pending_arrivals = []
@@ -1180,12 +1549,13 @@ class ArchiveWindow(QMainWindow):
 
         main = QWidget()
         main.setObjectName("main")
+        self.main_area = main
         shell.addWidget(main, 1)
         body = QVBoxLayout(main)
-        body.setContentsMargins(26, 18, 26, 12)
+        body.setContentsMargins(24, 16, 24, 16)
         body.setSpacing(0)
         body.addLayout(self.build_toolbar())
-        body.addSpacing(12)
+        body.addSpacing(16)
         self.filter_row = QWidget()
         self.filter_row.setLayout(self.build_filters())
         self.filter_row.layout().setContentsMargins(0, 0, 0, 0)
@@ -1194,13 +1564,14 @@ class ArchiveWindow(QMainWindow):
         self.chip_row = QWidget()
         self.query_chips = QHBoxLayout(self.chip_row)
         self.query_chips.setContentsMargins(0, 4, 0, 4)
-        self.query_chips.setSpacing(6)
+        self.query_chips.setSpacing(8)
         body.addWidget(self.chip_row)
         body.addSpacing(8)
         self.tip = QFrame()
         self.tip.setObjectName("tip")
         tip_row = QHBoxLayout(self.tip)
-        tip_row.setContentsMargins(14, 8, 10, 8)
+        tip_row.setContentsMargins(16, 8, 8, 8)
+        tip_row.setSpacing(8)
         self.tip_text = label("", "hint")
         tip_row.addWidget(self.tip_text, 1)
         self.tip_action = button("", self.accept_tip, None, "primary")
@@ -1210,7 +1581,7 @@ class ArchiveWindow(QMainWindow):
         self.tip_id = None
         self.tip_word = ""
         body.addWidget(self.tip)
-        body.addSpacing(6)
+        body.addSpacing(8)
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setHandleWidth(1)
@@ -1222,9 +1593,9 @@ class ArchiveWindow(QMainWindow):
         content_header = QHBoxLayout()
         self.section_title = label("", "title")
         self.result_count = label("", "caption")
-        content_header.addWidget(self.section_title)
-        content_header.addSpacing(10)
-        content_header.addWidget(self.result_count, 0, Qt.AlignBottom)
+        content_header.addWidget(self.section_title, 0, Qt.AlignBaseline)
+        content_header.addSpacing(8)
+        content_header.addWidget(self.result_count, 0, Qt.AlignBaseline)
         content_header.addStretch()
         self.collect_all = button(t("Add all to collection"), self.collect_results, None, "quiet")
         content_header.addWidget(self.collect_all)
@@ -1232,7 +1603,7 @@ class ArchiveWindow(QMainWindow):
         content_header.addWidget(self.clear_filters)
         self.content_layout.addLayout(content_header)
         self.content_layout.addSpacing(8)
-        self.pages = QStackedWidget()
+        self.pages = FadeStack()
         self.content_layout.addWidget(self.pages, 1)
         self.model = FileModel(self.load_more, self.mark_used, self)
         self.build_fan_page()
@@ -1250,74 +1621,86 @@ class ArchiveWindow(QMainWindow):
         self.splitter.setStretchFactor(1, 0)
         body.addWidget(self.splitter, 1)
         self.status = label("", "caption")
-        self.status.setContentsMargins(0, 8, 0, 0)
+        self.status.setContentsMargins(8, 8, 0, 0)
         self.status.hide()
         body.addWidget(self.status)
         self.search.installEventFilter(self)
+        self.apply_rail_look(self.rail)
+        self.sidebar.setFixedWidth(RAIL_WIDTH if self.rail else SIDEBAR_WIDTH)
 
     def build_sidebar(self):
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(208)
+        side.setFixedWidth(SIDEBAR_WIDTH)
+        self.sidebar = side
         nav = QVBoxLayout(side)
-        nav.setContentsMargins(14, 22, 14, 14)
-        nav.setSpacing(1)
+        nav.setContentsMargins(12, 16, 12, 12)
+        nav.setSpacing(2)
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(9, 0, 0, 0)
-        mark = label("")
-        mark.setPixmap(icon("book", ACCENT, 20).pixmap(20, 20))
-        brand_row.addWidget(mark)
-        brand_row.addSpacing(4)
-        brand_row.addWidget(label(app_name(), "brand"))
+        brand_row.setContentsMargins(8, 0, 0, 0)
+        brand_row.setSpacing(8)
+        self.brand_mark = label("")
+        self.brand_mark.setPixmap(icon("book", ACCENT, 20).pixmap(20, 20))
+        brand_row.addWidget(self.brand_mark)
+        self.brand = label(app_name(), "brand")
+        brand_row.addWidget(self.brand)
         brand_row.addStretch()
+        self.rail_button = QPushButton()
+        self.rail_button.setObjectName("railToggle")
+        self.rail_button.setCursor(Qt.PointingHandCursor)
+        self.rail_button.setFixedSize(32, 32)
+        self.rail_button.setIcon(icon("sidebar", TEXT_3, 18))
+        self.rail_button.setIconSize(QSize(18, 18))
+        self.rail_button.clicked.connect(self.toggle_rail)
+        brand_row.addWidget(self.rail_button)
         nav.addLayout(brand_row)
-        subtitle = label(t("Personal archive"), "brandSub")
-        subtitle.setContentsMargins(9, 2, 0, 0)
-        nav.addWidget(subtitle)
-        nav.addSpacing(22)
-        self.nav_buttons = {}
-        for place, title, glyph in (("all", "All files", "grid"), ("used", "Recently used", "external"), ("recent", "Last 7 days", "clock"), ("favorites", "Favorites", "star"), ("links", "Links", "link")):
-            self.add_nav(nav, place, t(title), glyph)
-        # Modules: only the ones this person turned on, then a way to the library.
-        self.study_classes = dict(available_pages())
+        self.brand_sub = label(t("Personal archive"), "brandSub")
+        self.brand_sub.setContentsMargins(8, 0, 0, 0)
+        nav.addWidget(self.brand_sub)
         nav.addSpacing(16)
-        self.module_heading = label(t("My modules"), "section")
-        self.module_heading.setContentsMargins(9, 0, 0, 6)
-        nav.addWidget(self.module_heading)
-        self.module_nav = QVBoxLayout()
-        self.module_nav.setSpacing(1)
-        nav.addLayout(self.module_nav)
-        self.add_nav(nav, "library", t("Add modules"), "plus")
-        nav.addSpacing(16)
-        # Folders vary in number, so this part scrolls on a short window.
+        # Everything that can be chosen scrolls together, so the pill behind the
+        # selected row lives in one place and moves with it.
         places = QWidget()
         places.setObjectName("content")
+        self.sidebar_rows = places
         column = QVBoxLayout(places)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(1)
-        collections_heading = label(t("Collections"), "section")
-        collections_heading.setContentsMargins(9, 0, 0, 6)
-        column.addWidget(collections_heading)
+        column.setSpacing(2)
+        self.nav_indicator = NavIndicator(places)
+        self.nav_buttons = {}
+        for place, title, glyph in (("all", "All files", "grid"), ("used", "Recently used", "external"), ("recent", "Last 7 days", "clock"), ("favorites", "Favorites", "star"), ("links", "Links", "link")):
+            self.add_nav(column, place, t(title), glyph)
+        self.study_classes = dict(available_pages())
+        collapsed = set(self.config.get("collapsed_sections") or [])
+        self.sections = {}
+        for key, title in SECTIONS:
+            column.addSpacing(16)
+            section = SidebarSection(key, t(title))
+            section.set_collapsed(key in collapsed)
+            section.toggled.connect(self.section_toggled)
+            section.moved.connect(self.nav_indicator.follow)
+            self.sections[key] = section
+            column.addWidget(section)
+        # Modules: only the ones this person turned on, then a way to the library.
+        self.module_heading = self.sections["modules"].header
+        self.module_nav = QVBoxLayout()
+        self.module_nav.setSpacing(2)
+        self.sections["modules"].rows.addLayout(self.module_nav)
+        self.add_nav(self.sections["modules"].rows, "library", t("Add modules"), "plus")
         self.collection_nav = QVBoxLayout()
-        self.collection_nav.setSpacing(1)
-        column.addLayout(self.collection_nav)
+        self.collection_nav.setSpacing(2)
+        self.sections["collections"].rows.addLayout(self.collection_nav)
         self.new_collection_button = NavButton(t("New collection"), "plus", lambda checked=False: self.new_collection())
         self.new_collection_button.setCheckable(False)
-        column.addWidget(self.new_collection_button)
-        column.addSpacing(16)
-        self.type_heading = label(t("Types"), "section")
-        self.type_heading.setContentsMargins(9, 0, 0, 6)
-        column.addWidget(self.type_heading)
+        self.sections["collections"].rows.addWidget(self.new_collection_button)
+        self.type_heading = self.sections["types"].header
         self.type_nav = QVBoxLayout()
-        self.type_nav.setSpacing(1)
-        column.addLayout(self.type_nav)
-        column.addSpacing(16)
-        self.folder_heading = label(t("Folders"), "section")
-        self.folder_heading.setContentsMargins(9, 0, 0, 6)
-        column.addWidget(self.folder_heading)
+        self.type_nav.setSpacing(2)
+        self.sections["types"].rows.addLayout(self.type_nav)
+        self.folder_heading = self.sections["folders"].header
         self.folder_nav = QVBoxLayout()
-        self.folder_nav.setSpacing(1)
-        column.addLayout(self.folder_nav)
+        self.folder_nav.setSpacing(2)
+        self.sections["folders"].rows.addLayout(self.folder_nav)
         column.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1326,32 +1709,106 @@ class ArchiveWindow(QMainWindow):
         scroll.setWidget(places)
         scroll.setStyleSheet("QScrollArea { background:transparent; border:none; }")
         scroll.viewport().setAutoFillBackground(False)
+        self.sidebar_scroll = scroll
         nav.addWidget(scroll, 1)
+        nav.addSpacing(8)
         self.sources_button = NavButton(t("Sources"), "folder", self.show_sources)
         self.sources_button.setCheckable(False)
         nav.addWidget(self.sources_button)
-        settings = NavButton(t("Settings"), "settings", self.show_settings)
-        settings.setCheckable(False)
-        nav.addWidget(settings)
+        self.settings_button = NavButton(t("Settings"), "settings", self.show_settings)
+        self.settings_button.setCheckable(False)
+        nav.addWidget(self.settings_button)
         return side
+
+    # Sidebar: sections that fold, and the icon rail --------------------------
+
+    def section_toggled(self, key, collapsed):
+        keys = [name for name in self.config.get("collapsed_sections") or [] if name != key]
+        self.save_setting("collapsed_sections", keys + ([key] if collapsed else []))
+
+    def set_section_collapsed(self, key, collapsed, animate=True):
+        section = self.sections[key]
+        if section.collapsed != bool(collapsed):
+            section.set_collapsed(collapsed, animate=animate, by_user=True)
+
+    def all_nav_rows(self):
+        return [*self.nav_buttons.values(), self.new_collection_button, self.sources_button, self.settings_button]
+
+    def layout_sections(self):
+        for key, section in self.sections.items():
+            section.setVisible(section.present and (not self.rail or key in RAIL_SECTIONS))
+            section.set_rail(self.rail)
+
+    def apply_rail_look(self, rail):
+        """Names and headings in the full sidebar; glyphs with tooltips in the rail."""
+        for widget in (self.brand_mark, self.brand, self.brand_sub):
+            widget.setVisible(not rail)
+        for row in self.all_nav_rows():
+            row.set_rail(rail)
+        self.layout_sections()
+        self.sidebar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff if rail else Qt.ScrollBarAsNeeded)
+        words = t("Expand sidebar") if rail else t("Collapse sidebar")
+        self.rail_button.setToolTip(f"{words}  {native_keys('Ctrl B')}")
+        self.rail_button.setAccessibleName(words)
+        self.nav_indicator.follow()
+
+    def toggle_rail(self, checked=False):
+        self.set_rail(not self.rail)
+
+    def set_rail(self, rail, animate=True):
+        """The sidebar folds to a rail of glyphs, or opens again. Remembered."""
+        rail = bool(rail)
+        if self.rail_animation is not None:
+            self.rail_animation.stop()
+            self.rail_animation = None
+        self.rail = rail
+        self.save_setting("sidebar_rail", rail)
+        start, end = self.sidebar.width(), RAIL_WIDTH if rail else SIDEBAR_WIDTH
+        if rail:
+            self.apply_rail_look(True)  # Names go first, so nothing is squeezed on the way.
+
+        def width(x):
+            self.sidebar.setFixedWidth(round(start + (end - start) * x))
+
+        def done():
+            self.rail_animation = None
+            self.sidebar.setFixedWidth(end)
+            if not rail:
+                self.apply_rail_look(False)
+            self.nav_indicator.follow()
+
+        if not animate or fun.reduced() or not self.isVisible() or start == end:
+            done()
+            return
+        self.rail_animation = QVariantAnimation(self)
+        self.rail_animation.setDuration(220)
+        self.rail_animation.setEasingCurve(QEasingCurve.OutCubic)
+        self.rail_animation.setStartValue(0.0)
+        self.rail_animation.setEndValue(1.0)
+        self.rail_animation.valueChanged.connect(lambda x: width(float(x)))
+        self.rail_animation.finished.connect(done)
+        self.rail_animation.start()
 
     def add_nav(self, layout, place, title, glyph):
         b = NavButton(title, glyph, lambda checked=False, p=place: self.select_place(p))
+        b.place = place
+        b.set_rail(self.rail)
         self.nav_buttons[place] = b
         layout.addWidget(b)
 
     def build_toolbar(self):
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(8)
         search_box = QFrame()
         search_box.setObjectName("searchBox")
         search_box.setFixedHeight(44)
+        self.search_box = search_box
         search_layout = QHBoxLayout(search_box)
-        search_layout.setContentsMargins(13, 0, 10, 0)
+        search_layout.setContentsMargins(14, 0, 10, 0)
         magnify = label("")
         magnify.setPixmap(icon("search", TEXT_3, 18).pixmap(18, 18))
         search_layout.addWidget(magnify)
-        search_layout.addSpacing(6)
+        search_layout.addSpacing(8)
         self.search = QLineEdit()
         self.search.setObjectName("search")
         self.search.setAccessibleName(t("Search names, text and tags"))
@@ -1370,7 +1827,7 @@ class ArchiveWindow(QMainWindow):
 
     def build_filters(self):
         filters = QHBoxLayout()
-        filters.setSpacing(6)
+        filters.setSpacing(8)
         self.period = QComboBox()
         for value in ("Any time", "Last 7 days", "Last 30 days", "This year"):
             self.period.addItem(t(value), value)
@@ -1602,6 +2059,7 @@ class ArchiveWindow(QMainWindow):
             return False
         self.refresh_stats()
         self.start_scan()
+        self.confirm(t("Added {name} \u00b7 reading its files", name=Path(str(path)).name or str(path)), 4)
         return True
 
     def setting(self, key, default=None):
@@ -1668,7 +2126,7 @@ class ArchiveWindow(QMainWindow):
             return
         self.core.link(ids)
         self.links_changed()
-        self.show_status(t("Linked {files}", files=file_count(len(ids))), 4)
+        self.confirm(t("Linked {files}", files=file_count(len(ids))), 4)
 
     def links_changed(self):
         if self.place == "links":
@@ -1759,7 +2217,7 @@ class ArchiveWindow(QMainWindow):
             self.show_status(t("File unavailable"))
             return False
         QApplication.clipboard().setMimeData(mime)
-        self.show_status(t("{files} copied. Paste them into a chat, an email or a folder.", files=file_count(len(mime.urls()))), 5)
+        self.confirm(t("{files} copied \u00b7 paste them into a chat", files=file_count(len(mime.urls()))), 4)
         return True
 
     def make_view(self, mode):
@@ -1876,7 +2334,7 @@ class ArchiveWindow(QMainWindow):
             shortcut.setEnabled(False)
             shortcut.deleteLater()
         self.shortcuts = []
-        for key, callback in (("Ctrl+K", self.focus_search), ("Ctrl+F", self.focus_search), ("Ctrl+R", self.start_scan), ("Escape", self.escape)):
+        for key, callback in (("Ctrl+K", self.focus_search), ("Ctrl+F", self.focus_search), ("Ctrl+R", self.start_scan), ("Ctrl+B", self.toggle_rail), ("Escape", self.escape)):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
             self.shortcuts.append(shortcut)
@@ -1889,6 +2347,11 @@ class ArchiveWindow(QMainWindow):
 
     def eventFilter(self, watched, event):
         """Arrow keys move between the search box and the results."""
+        if watched is self.search and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
+            focused = event.type() == QEvent.FocusIn
+            if self.search_box.property("focused") != focused:
+                self.search_box.setProperty("focused", focused)
+                repolish(self.search_box)
         if event.type() == QEvent.KeyPress:
             if event.matches(QKeySequence.Copy) and watched in (self.grid, self.list, self.deck):
                 rows = self.selected_rows()
@@ -1964,8 +2427,12 @@ class ArchiveWindow(QMainWindow):
         self.fill_nav(self.collection_nav, collections)
         self.fill_nav(self.type_nav, types)
         self.fill_nav(self.folder_nav, folders)
-        self.type_heading.setVisible(bool(types))
-        self.folder_heading.setVisible(bool(folders))
+        self.sections["types"].present = bool(types)
+        self.sections["folders"].present = bool(folders)
+        for key, count in (("modules", len(self.enabled_modules())), ("collections", len(collections)), ("types", len(types)),
+                           ("folders", len([row for row in folders if not row[0].startswith("up:")]))):
+            self.sections[key].header.set_count(count)
+        self.layout_sections()
         if self.place not in self.nav_buttons and not self.scanning:
             self.place = "all"
         self.used_total = stats["used"]
@@ -1974,9 +2441,11 @@ class ArchiveWindow(QMainWindow):
         for place, b in self.nav_buttons.items():
             b.set_count(None if place.startswith("study:") or place == "library" else counts.get(place, 0))
             b.setChecked(place == self.place)
+        self.nav_indicator.point_at(self.nav_buttons.get(self.place))
         self.sources_button.set_count(stats["sources"] or None)
         has_sources = bool(stats["sources"])
-        self.filter_row.setVisible(has_sources)
+        # Filters belong to the file views; the map, the library and module pages keep their layout still.
+        self.filter_row.setVisible(has_sources and not self.on_own_page())
         self.scan_button.setVisible(has_sources)
 
     def folder_rows(self):
@@ -2032,7 +2501,7 @@ class ArchiveWindow(QMainWindow):
         self.core.collect(collection, file_ids)
         if file_ids:
             self.refresh_stats()
-            self.show_status(t("Added {files} to {name}", files=file_count(len(file_ids)), name=name.strip()), 5)
+            self.confirm(t("Added {files} to {name}", files=file_count(len(file_ids)), name=name.strip()), 4)
         else:
             self.select_place(f"collection:{collection}")
         return collection
@@ -2040,7 +2509,7 @@ class ArchiveWindow(QMainWindow):
     def collect_files(self, collection, file_ids, name):
         self.core.collect(collection, file_ids)
         self.refresh_stats()
-        self.show_status(t("Added {files} to {name}", files=file_count(len(file_ids)), name=name), 5)
+        self.confirm(t("Added {files} to {name}", files=file_count(len(file_ids)), name=name), 4)
 
     def collection_choices(self, menu, file_ids, members=()):
         """One entry per collection, then a way to start a new one."""
@@ -2131,7 +2600,7 @@ class ArchiveWindow(QMainWindow):
 
     def refresh_tip(self):
         tip = self.next_tip()
-        self.tip.setVisible(tip is not None)
+        self.tip.setVisible(tip is not None and not self.on_own_page())
         if tip:
             self.tip_id, text, action, self.tip_word = tip
             self.tip_text.setText(text)
@@ -2221,7 +2690,7 @@ class ArchiveWindow(QMainWindow):
         titles = {"all": "Recent files", "used": "Recently used", "recent": "Last 7 days", "favorites": "Favorites"}
         if place in titles:
             return t(titles[place])
-        return t(place[5:]) if place.startswith("type:") else self.nav_buttons[place].text() if place in self.nav_buttons else ""
+        return t(place[5:]) if place.startswith("type:") else self.nav_buttons[place].title if place in self.nav_buttons else ""
 
     def home_rows(self):
         """What the deck opens on: recent use in the middle, new arrivals around it."""
@@ -2237,11 +2706,16 @@ class ArchiveWindow(QMainWindow):
     def load_more(self, offset):
         return self.load_page(offset)["rows"]
 
+    def on_own_page(self):
+        """The links map, the module library or a module: pages with their own layout rather than a file view."""
+        return self.place in ("links", "library") or self.place.startswith("study:")
+
     def refresh_results(self, *args):
         query = self.search.text().strip()
         if self.place in ("links", "library") or self.place.startswith("study:"):
             if not query:
                 self.filter_row.hide()
+                self.chip_row.hide()
                 if self.place == "links":
                     self.show_map()
                 elif self.place == "library":
@@ -2260,6 +2734,7 @@ class ArchiveWindow(QMainWindow):
             "relevance": sort == "recent", **self.place_filters(parsed),
         }
         page = self.load_page(0)
+        shown_before = {row["id"] for row in self.rows[:40]}
         self.replaced_query = related_search(self.core, self.search_args, parsed["text"]) if parsed["text"] and not page["total"] else None
         if self.replaced_query:
             self.search_args["query"] = self.replaced_query
@@ -2295,6 +2770,9 @@ class ArchiveWindow(QMainWindow):
             self.pages.setCurrentWidget(self.empty)
         else:
             self.pages.setCurrentIndex({"fan": 0, "grid": 1, "list": 2}[self.view_mode])
+            if self.search_args != previous and self.view_mode in ("grid", "list"):
+                view = self.grid if self.view_mode == "grid" else self.list
+                view.itemDelegate().reveal.start(shown_before)
         if self.selected_id and self.selected_id not in {r["id"] for r in self.rows} and (len(self.rows) >= total or self.search_args != previous):
             self.close_details()
 
@@ -2438,7 +2916,10 @@ class ArchiveWindow(QMainWindow):
         path_text = row.get("path", "")
         self.path_label.setText(self.path_label.fontMetrics().elidedText(path_text, Qt.ElideMiddle, 320))
         self.path_label.setToolTip(as_plain(path_text))
+        arriving = self.details.isHidden()
         self.details.show()
+        if arriving:
+            fun.slide_in(self.details, 32, 200)
         if self.splitter.sizes()[1] < 280:
             self.splitter.setSizes([max(400, self.splitter.width() - 345), 345])
         self.show_status("")
@@ -2510,12 +2991,21 @@ class ArchiveWindow(QMainWindow):
         self.selected_id = None
         self.tags_file_id = None
 
-    def show_status(self, text, seconds=0):
-        self.status.setText(text)
-        self.status.setVisible(bool(text))
+    def show_status(self, text, seconds=0, check=False):
+        """A message that passes (seconds given) is a toast; one that lasts, such as progress, stays as a line below."""
         self.status_timer.stop()
+        if text and seconds:
+            self.status.hide()
+            fun.toast(self.main_area, text, seconds, check)
+        else:
+            self.status.setText(text)
+            self.status.setVisible(bool(text))
         if seconds:
             self.status_timer.start(seconds * 1000)
+
+    def confirm(self, text, seconds=3):
+        """Something just worked: a toast with a check mark."""
+        self.show_status(text, seconds, check=True)
 
     def save_tags(self):
         if getattr(self, "tags_file_id", None):
@@ -2737,7 +3227,7 @@ class ArchiveWindow(QMainWindow):
             return False
         QApplication.clipboard().setMimeData(mime)
         self.mark_used(row["id"])
-        self.show_status(t("File copied. Paste it into a chat, an email or a folder."), 5)
+        self.confirm(t("Copied \u00b7 paste it into a chat"), 4)
         return True
 
     def copy_text(self, file_id=None):
@@ -2747,7 +3237,7 @@ class ArchiveWindow(QMainWindow):
             return False
         QApplication.clipboard().setText(row["text"])
         self.mark_used(row["id"])
-        self.show_status(t("Text copied"), 5)
+        self.confirm(t("Text copied"), 4)
         return True
 
     def confirm_copied(self, file_id):
@@ -2795,7 +3285,7 @@ class ArchiveWindow(QMainWindow):
         row = self.core.get_file(self.selected_id) if self.selected_id else None
         if row:
             QApplication.clipboard().setText(row.get("path", ""))
-            self.show_status(t("Path copied"))
+            self.confirm(t("Path copied"))
 
     def add_source(self):
         if self.scanning and not self.scan_automatic:
@@ -2841,6 +3331,7 @@ class ArchiveWindow(QMainWindow):
                 return
             self.refresh_stats()
             self.start_scan()
+            self.confirm(t("Added {name} \u00b7 reading its files", name=Path(path).name or path), 4)
 
     def source_status(self, source):
         if source["status"] == "unavailable":
@@ -3333,6 +3824,8 @@ class ArchiveWindow(QMainWindow):
         layout.addSpacing(6)
         if self.hotkey:
             self.add_background_settings(layout)
+        # Connected tools do not need a global shortcut, so they show on every platform.
+        self.add_connected_tools(layout)
         location = label(t("Archive location: {path}", path=str(self.core.data_dir)), "caption")
         location.setWordWrap(True)
         location.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -3502,7 +3995,6 @@ class ArchiveWindow(QMainWindow):
             start.toggled.connect(lambda checked: set_autostart(checked, autostart_command(BASE / "desktop_app.py")))
             layout.addWidget(start)
         layout.addSpacing(6)
-        self.add_connected_tools(layout)
 
     def add_connected_tools(self, layout):
         layout.addWidget(label(t("Connected tools (MCP)"), "caption"))

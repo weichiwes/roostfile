@@ -542,7 +542,7 @@ def remove_item(core, item_id):
         db.execute("DELETE FROM study_checklist_items WHERE id=?", (int(item_id),))
 
 
-def assign(core, item_id, file_id):
+def assign_item(core, item_id, file_id):
     """Puts a file on an item. Only ever called for a person's own click or drop. True if it was new."""
     with core._write_lock, core._connect() as db:
         if db.execute("SELECT 1 FROM files WHERE id=?", (int(file_id),)).fetchone() is None:
@@ -1109,3 +1109,162 @@ def import_template(core, path, translate=lambda text: text):
     template = load_template_file(path)
     template["name"] = unique_name(core, template["name"], translate)
     return save_template(core, template)
+
+
+# ---------------------------------------------------------------------------
+# For other apps: Markdown for note apps, and a plain summary for AI tools.
+
+MARKDOWN_WORDS = (
+    "Deadline: {date} ({days} days left)", "Deadline: {date} (today)", "Deadline: {date} (passed)",
+    "Exam: {date} ({days} days left)", "Exam: {date} (today)", "Exam: {date} (passed)",
+    "Ready: {done} of {total}", "still missing", "Requirement: {note}", "valid until {date}", "expired on {date}",
+    "runs out before the deadline", " ({details})", "; ", ", ",
+)
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<>#|~!])")
+
+
+def _i18n():
+    try:
+        from i18n import t
+    except ImportError:  # pragma: no cover - the archive always ships i18n
+        return lambda text, **values: text.format(**values) if values else text
+    return t
+
+
+def markdown_text(text):
+    """Text from a label or a file name, safe inside Markdown: one line, its marks escaped."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    text = _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+    return re.sub(r"^(\d+)\.", r"\1\\.", text)  # "1. 简历" would start a numbered list.
+
+
+def markdown(state, translate=None, today=None):
+    """A list as Markdown for Notion, Obsidian, Feishu or Yuque: a heading, the deadline, progress, a task per item."""
+    translate = translate or _i18n()
+    today = today or _dt.date.today()
+
+    def say(text, **values):
+        wording = translate(text)
+        return wording.format(**values) if values else wording
+
+    exam = bool(state.get("exam")) or state.get("template") == "course_pack"
+    lines = [f"# {markdown_text(display_title(state, translate))}", ""]
+    deadline = _date(state.get("deadline"))
+    if deadline:
+        days = (deadline - today).days
+        kind = "Exam" if exam else "Deadline"
+        pattern = f"{kind}: {{date}} ({{days}} days left)" if days > 0 else f"{kind}: {{date}} (today)" if days == 0 else f"{kind}: {{date}} (passed)"
+        lines.append("- " + say(pattern, date=deadline.isoformat(), days=days))
+    lines.append("- " + say("Ready: {done} of {total}", done=state.get("done", 0), total=state.get("total", len(state["items"]))))
+    lines.append("")
+    for item in state["items"]:
+        label = markdown_text(display_label(item, translate))
+        files = [row for row in item["files"] if row]
+        details = []
+        note = display_note(item, translate)
+        if note:
+            details.append(say("Requirement: {note}", note=markdown_text(note)))
+        for row in files:
+            if not item.get("check_validity", 1):
+                break
+            status = expiry_status(parse_expiry(row.get("text") or ""), today, state.get("deadline"))
+            if status:
+                details.append(say("expired on {date}", date=status["date"].isoformat()) if status["state"] == "expired"
+                               else say("valid until {date}", date=status["date"].isoformat()))
+                if status["state"] == "before_deadline":
+                    details.append(say("runs out before the deadline"))
+        what = say(", ").join(markdown_text(row["name"]) for row in files) if files else say("still missing")
+        extra = say(" ({details})", details=say("; ").join(details)) if details else ""
+        lines.append(f"- [{'x' if files else ' '}] {label} — {what}{extra}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def export_markdown(state, folder, translate=None, today=None):
+    """Writes the list as a new .md file in a folder, named after it. Never overwrites."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = _free(folder / (safe_filename(display_title(state, translate or _i18n())) + ".md"))
+    target.write_text(markdown(state, translate, today), encoding="utf-8")
+    return target
+
+
+def status(core, today=None, translate=None):
+    """Every list in plain data, for AI tools: what is ready, what is missing, what runs out before the deadline."""
+    translate = translate or _i18n()
+    today = today or _dt.date.today()
+    found = []
+    for summary in lists(core):
+        state = get_list(core, summary["id"])
+        if state is None:
+            continue
+        ids = [row["id"] for item in state["items"] for row in item["files"]]
+        bodies = core.bodies(ids) if ids else {}
+        expiring = []
+        for item in state["items"]:
+            if not item.get("check_validity", 1):
+                continue
+            for row in item["files"]:
+                found_status = expiry_status(parse_expiry(bodies.get(row["id"], "")), today, state.get("deadline"))
+                if found_status and found_status["state"] in ("expired", "before_deadline"):
+                    expiring.append({"label": display_label(item, translate), "date": found_status["date"].isoformat(),
+                                     "file": row["name"], "file_id": row["id"], "expired": found_status["state"] == "expired"})
+        found.append({
+            "id": state["id"], "name": display_title(state, translate), "deadline": state.get("deadline") or "",
+            "days_left": days_until(state.get("deadline"), today), "ready": state["done"], "total": state["total"],
+            "missing": [display_label(item, translate) for item in state["items"] if not item["files"]],
+            "items": [{"id": item["id"], "label": display_label(item, translate), "note": display_note(item, translate),
+                       "files": [{"id": row["id"], "name": row["name"]} for row in item["files"]]} for item in state["items"]],
+            "expiring": expiring,
+        })
+    return found
+
+
+def _find_item(state, item_ref, translate):
+    """An item of a list by its id, its number in the list, or its name in either language."""
+    items = state["items"]
+    if isinstance(item_ref, bool):
+        raise ValueError("item must be an item id or a label")
+    if isinstance(item_ref, int) or (isinstance(item_ref, str) and item_ref.strip().isdigit()):
+        number = int(item_ref)
+        match = next((item for item in items if item["id"] == number), None)
+        if match is None and 1 <= number <= len(items):
+            match = items[number - 1]
+        if match is None:
+            raise LookupError(f"No item {number} in this list")
+        return match
+    if not isinstance(item_ref, str) or not item_ref.strip():
+        raise ValueError("item must be an item id or a label")
+    wanted = normal(item_ref)
+    names = lambda item: {normal(item["label"]), normal(display_label(item, translate))}
+    exact = [item for item in items if wanted in names(item)]
+    if len(exact) == 1:
+        return exact[0]
+    partial = [item for item in items if any(wanted in name for name in names(item))] if not exact else exact
+    if len(partial) == 1:
+        return partial[0]
+    if not partial:
+        raise LookupError(f"No item called {item_ref!r} in this list")
+    raise ValueError(f"{item_ref!r} matches several items: " + ", ".join(display_label(item, translate) for item in partial))
+
+
+def assign(core, list_id, item_ref, file_id, translate=None):
+    """Puts an archived file on one item of a list, as a person's click would. For AI tools acting for the person.
+
+    ``item_ref`` is the item's id, its number in the list, or its label. Raises LookupError for an unknown
+    list, item or file, ValueError for bad arguments. Returns what was done."""
+    translate = translate or _i18n()
+    try:
+        list_id, file_id = int(list_id), int(file_id)
+    except (TypeError, ValueError):
+        raise ValueError("list_id and file_id must be numbers") from None
+    state = get_list(core, list_id)
+    if state is None:
+        raise LookupError(f"No checklist {list_id}")
+    item = _find_item(state, item_ref, translate)
+    row = core.get_file(file_id)
+    if row is None:
+        raise LookupError(f"No file {file_id} in the archive")
+    added = assign_item(core, item["id"], file_id)
+    after = get_list(core, list_id)
+    return {"list_id": list_id, "item_id": item["id"], "label": display_label(item, translate), "file": row["name"],
+            "added": added, "ready": after["done"], "total": after["total"]}

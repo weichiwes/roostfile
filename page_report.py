@@ -25,7 +25,8 @@ from i18n import app_name, t
 import study_report as sr
 from study_kit import StudyPage
 from theme import (
-    ACCENT, BG, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE, HAIRLINE_STRONG, RAISED, RAISED_HOVER,
+    ACCENT, BG, CARD, CARD_HOVER, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE, HAIRLINE_STRONG, PRESSED, RADIUS,
+    RADIUS_SMALL, RAISED, RAISED_HOVER, SHADOW, SHADOW_ALPHA, SPACE,
     TEXT, TEXT_2, TEXT_3, WARNING,
 )
 
@@ -94,21 +95,26 @@ def _local(progress, index, count, stagger=STAGGER):
 # ---- Painting shared by the window and the picture -------------------------------------------------------
 
 
-def paint_card_back(p, rect, accent, radius=16):
+def paint_card_back(p, rect, accent, radius=16, quiet=False):
+    """A story card. The shared picture keeps its louder glow and hairline; in the window
+    (quiet) it is the house card, a faint wash of colour in one corner and no border,
+    so the numbers carry the colour."""
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     p.save()
     p.setClipPath(path)
-    p.fillPath(path, QColor(RAISED))
-    glow = QRadialGradient(QPointF(rect.right() - rect.width() * .12, rect.top() - 10), max(rect.width(), rect.height()) * .75)
-    glow.setColorAt(0, _alpha(accent, .20))
-    glow.setColorAt(.55, _alpha(accent, .05))
+    p.fillPath(path, QColor(CARD if quiet else RAISED))
+    reach = min(rect.width(), 520) * .8 if quiet else max(rect.width(), rect.height()) * .75
+    glow = QRadialGradient(QPointF(rect.right() - rect.width() * .08, rect.top() - 10), reach)
+    glow.setColorAt(0, _alpha(accent, .085 if quiet else .20))
+    glow.setColorAt(.55, _alpha(accent, .02 if quiet else .05))
     glow.setColorAt(1, _alpha(accent, 0))
     p.fillPath(path, glow)
     p.restore()
-    p.setPen(QPen(QColor(HAIRLINE), 1))
-    p.setBrush(Qt.NoBrush)
-    p.drawPath(path)
+    if not quiet:
+        p.setPen(QPen(QColor(HAIRLINE), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
 
 
 def paint_bars(p, rect, items, progress, row_h=30.0, label_w=104.0, note_w=128.0, size=13):
@@ -162,7 +168,7 @@ def paint_hours(p, rect, hours, progress, size=12):
     p.drawText(QRectF(moon.x() + 10, rect.top(), night.width(), 22), Qt.AlignLeft | Qt.AlignVCenter, t("Small hours"))
     for hour, count in enumerate(hours):
         local = fun.ease_out_cubic(_local(progress, hour, 24, .03))
-        height = max(2.0, chart.height() * count / peak) * local if count else 2.0
+        height = max(6.0, chart.height() * count / peak) * local if count else 2.0  # A single save still shows.
         bar = QRectF(chart.left() + hour * slot + 2, chart.bottom() - height, slot - 4, height)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(FUN_VIOLET) if hour in sr.LATE_HOURS and count else QColor(HAIRLINE_STRONG) if count else _alpha(TEXT, .08))
@@ -190,7 +196,7 @@ def paint_trail(p, rect, files, progress, accent, row_h=30.0):
         last = index == count - 1
         pop = fun.ease_out_back(local, 2.4)
         p.setPen(QPen(QColor(accent), 2))
-        p.setBrush(QColor(accent) if last else QColor(RAISED))
+        p.setBrush(QColor(accent) if last else QColor(CARD))
         p.drawEllipse(dot, 5 * pop, 5 * pop)
         p.setOpacity(local)
         p.setFont(fun.font(14))
@@ -313,20 +319,27 @@ def paint_shelf(p, rect, books, progress, seconds, specks):
 BADGE_H = 92.0
 
 
-def paint_badge(p, rect, title, reason, color, local, size=16):
-    """One badge: a tilted seal with the title's first character, the title and why. local 0..1 flips it in."""
+def paint_badge(p, rect, title, reason, color, local, size=16, hover=0.0, base=RAISED):
+    """One badge: a tilted seal with the title's first character, the title and why. local 0..1 flips it in; hover lifts it."""
     if local <= 0:
         return
     p.save()
+    if hover > 0:
+        rect = rect.translated(0, -2 * hover)
+        p.setPen(Qt.NoPen)
+        for ring in range(3):
+            spread = (ring + 1) * 2.0
+            p.setBrush(_alpha(SHADOW, SHADOW_ALPHA * hover * (.3 - ring * .08)))
+            p.drawRoundedRect(rect.adjusted(-spread, -spread + 3, spread, spread + 3), RADIUS + spread, RADIUS + spread)
     flip = fun.ease_out_back(min(1.0, local), 2.0)
     p.translate(rect.center())
     p.scale(max(.001, flip), 1.0 if local >= 1 else .92 + .08 * flip)
     p.translate(-rect.center())
     p.setOpacity(min(1.0, local * 1.8))
     box = rect.adjusted(.5, .5, -.5, -.5)
-    p.setPen(QPen(_alpha(color, .45), 1))
-    p.setBrush(_mix(RAISED, color, .07))
-    p.drawRoundedRect(box, 12, 12)
+    p.setPen(QPen(_alpha(color, .45 + .4 * hover), 1))
+    p.setBrush(_mix(base, color, .07 + .05 * hover))
+    p.drawRoundedRect(box, RADIUS, RADIUS)
     seal = QPointF(box.left() + 40, box.center().y())
     p.save()
     p.translate(seal)
@@ -357,13 +370,93 @@ def badge_rows(count, columns=2):
     return (count + columns - 1) // columns
 
 
-def paint_badges(p, rect, items, progress, columns=2, gap=12.0, size=16):
-    """items: (title, reason, color). They flip in one after another."""
+def badge_tiles(rect, count, columns=2, gap=12.0):
     width = (rect.width() - gap * (columns - 1)) / columns
-    for index, (title, reason, color) in enumerate(items):
-        row, column = divmod(index, columns)
-        tile = QRectF(rect.left() + column * (width + gap), rect.top() + row * (BADGE_H + gap), width, BADGE_H)
-        paint_badge(p, tile, title, reason, QColor(color), _local(progress, index, len(items), .35), size)
+    return [QRectF(rect.left() + (index % columns) * (width + gap), rect.top() + (index // columns) * (BADGE_H + gap), width, BADGE_H)
+            for index in range(count)]
+
+
+def paint_badges(p, rect, items, progress, columns=2, gap=12.0, size=16, hovers=None, base=RAISED):
+    """items: (title, reason, color). They flip in one after another."""
+    for index, ((title, reason, color), tile) in enumerate(zip(items, badge_tiles(rect, len(items), columns, gap))):
+        hover = hovers.get(index, 0.0) if hovers else 0.0
+        paint_badge(p, tile, title, reason, QColor(color), _local(progress, index, len(items), .35), size, hover, base)
+
+
+class Badges(QWidget):
+    """The badge grid in the window: tiles flip in, then lift under the pointer; a click bounces one."""
+
+    GAP = float(SPACE)
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self.items = items
+        self.progress = 0.0
+        self.hovers = {}
+        self.hovered = None
+        self.bounce = {}
+        self.setMouseTracking(True)
+        self.setFixedHeight(int(badge_rows(len(items)) * (BADGE_H + self.GAP) - self.GAP + 4))
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def play(self):
+        fun.tween(self, 1500, self.set_progress)
+
+    def set_progress(self, value):
+        self.progress = value
+        self.update()
+
+    def tiles(self):
+        return badge_tiles(QRectF(self.rect()).adjusted(0, 3, 0, 0), len(self.items), 2, self.GAP)
+
+    def tile_at(self, point):
+        return next((index for index, tile in enumerate(self.tiles()) if tile.contains(QPointF(point))), None)
+
+    def hover_to(self, index, target):
+        start = self.hovers.get(index, 0.0)
+
+        def step(x):
+            self.hovers[index] = start + (target - start) * x
+            self.update()
+
+        fun.tween(self, 140, step, curve=QEasingCurve.OutCubic)
+
+    def mouseMoveEvent(self, event):
+        index = self.tile_at(event.position())
+        if index != self.hovered:
+            if self.hovered is not None:
+                self.hover_to(self.hovered, 0.0)
+            if index is not None:
+                self.hover_to(index, 1.0)
+            self.hovered = index
+            self.setCursor(Qt.PointingHandCursor if index is not None else Qt.ArrowCursor)
+
+    def leaveEvent(self, event):
+        if self.hovered is not None:
+            self.hover_to(self.hovered, 0.0)
+        self.hovered = None
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        index = self.tile_at(event.position())
+        if index is None or event.button() != Qt.LeftButton:
+            return
+
+        def step(x):
+            self.bounce[index] = x
+            self.update()
+
+        fun.tween(self, 520, step)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        for index, ((title, reason, color), tile) in enumerate(zip(self.items, self.tiles())):
+            local = _local(self.progress, index, len(self.items), .35)
+            if index in self.bounce and self.bounce[index] < 1:
+                local = .55 + .45 * self.bounce[index]  # Flips again from part way, so it bounces in place.
+            paint_badge(p, tile, title, reason, QColor(color), local, 16, self.hovers.get(index, 0.0), CARD)
 
 
 # ---- Window widgets ---------------------------------------------------------------------------------------
@@ -432,9 +525,10 @@ class Card(QFrame):
         self.revealed = False
         self.counters = []
         self.drawings = []
+        self.on_reveal = []
         self.layout_ = QVBoxLayout(self)
-        self.layout_.setContentsMargins(28, 24, 28, 24)
-        self.layout_.setSpacing(6)
+        self.layout_.setContentsMargins(3 * SPACE, 3 * SPACE, 3 * SPACE, 3 * SPACE)
+        self.layout_.setSpacing(SPACE)
 
     def text(self, text, size=14, color=TEXT_2, wrap=True, selectable=False):
         label = QLabel(text)
@@ -451,7 +545,7 @@ class Card(QFrame):
 
     def big(self, target, format_value, unit="", color=None):
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(SPACE)
         number = QLabel(format_value(0 if not fun.reduced() else target))
         number.setStyleSheet(f"color:{QColor(color or self.accent).name()}; font-size:60px; background:transparent;")
         row.addWidget(number, 0, Qt.AlignBottom)
@@ -466,14 +560,13 @@ class Card(QFrame):
         return number
 
     def caption(self, text):
-        self.layout_.addSpacing(6)
+        self.layout_.addSpacing(SPACE)
         label = self.text(t("“{words}”", words=text), 15, self.accent.lighter(115))
         return label
 
     def drawing(self, widget):
-        self.layout_.addSpacing(8)
+        self.layout_.addSpacing(SPACE)
         self.layout_.addWidget(widget)
-        self.layout_.addSpacing(4)
         self.drawings.append(widget)
         return widget
 
@@ -485,23 +578,23 @@ class Card(QFrame):
             fun.count_up(label, target, format_value, 1000)
         for widget in self.drawings:
             widget.play()
+        for callback in self.on_reveal:
+            callback()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        paint_card_back(p, QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), self.accent)
+        paint_card_back(p, QRectF(self.rect()), self.accent, RADIUS, quiet=True)
 
 
 class Link(QLabel):
-    """Clickable text that shortens itself in the middle when the row is narrow."""
-
-    clicked = Signal()
+    """Text that shortens itself in the middle when the row is narrow."""
 
     def __init__(self, text, color=TEXT, size=14):
         super().__init__(text)
         self.full = text
         self.setTextFormat(Qt.PlainText)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setStyleSheet(f"color:{color}; font-size:{size}px; background:transparent;")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setMinimumWidth(60)
@@ -510,9 +603,45 @@ class Link(QLabel):
         super().resizeEvent(event)
         self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(20, self.width())))
 
+
+class DupRow(QFrame):
+    """One copy in the duplicates panel: lights up under the pointer, darkens while pressed, and a click shows the file."""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("dupRow")
+        self.setAttribute(Qt.WA_Hover)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setProperty("pressed", False)
+        self.setStyleSheet(f"QFrame#dupRow {{ background:transparent; border-radius:{RADIUS_SMALL}px; }}"
+                           f" QFrame#dupRow:hover {{ background:{CARD_HOVER}; }}"
+                           f' QFrame#dupRow[pressed="true"] {{ background:{PRESSED}; }}')
+
+    def _press(self, down):
+        self.setProperty("pressed", down)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.clicked.emit()
+            self._press(True)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.property("pressed"):
+            self._press(False)
+            if self.rect().contains(event.position().toPoint()):
+                self.clicked.emit()
+
+
+def stagger_in(widgets, step_ms=45):
+    """Fades a list in, one item after another. Reduced motion leaves them as they are."""
+    if fun.reduced():
+        return
+    for index, widget in enumerate(widgets):
+        fun.animate(widget, 0, {"opacity": 0.0, "dy": float(SPACE)})
+        QTimer.singleShot(index * step_ms, widget, lambda widget=widget: fun.animate(widget, 240, {"opacity": 1.0, "dy": 0.0}))
 
 
 def _quiet(text, callback):
@@ -830,26 +959,26 @@ class Page(StudyPage):
         holder = QWidget()
         holder.setObjectName("content")
         center = QHBoxLayout(holder)
-        center.setContentsMargins(24, 8, 24, 40)
+        center.setContentsMargins(3 * SPACE, SPACE, 3 * SPACE, 5 * SPACE)
         center.addStretch(1)
         self.column = QWidget()
         self.column.setMaximumWidth(COLUMN)
         self.column.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.story = QVBoxLayout(self.column)
         self.story.setContentsMargins(0, 0, 0, 0)
-        self.story.setSpacing(16)
+        self.story.setSpacing(2 * SPACE)
         center.addWidget(self.column, 100)
         center.addStretch(1)
         self.scroll.setWidget(holder)
         self.story.addLayout(self.build_header())
         self.body = QVBoxLayout()
-        self.body.setSpacing(16)
+        self.body.setSpacing(2 * SPACE)
         self.story.addLayout(self.body)
         self.story.addStretch(1)
 
     def build_header(self):
         row = QHBoxLayout()
-        row.setSpacing(4)
+        row.setSpacing(SPACE)
         self.period_buttons = QButtonGroup(self)
         for period in sr.PERIODS:
             b = QPushButton(period_label(period))
@@ -864,7 +993,7 @@ class Page(StudyPage):
         self.names_box = QCheckBox(t("Show file names in the picture"))
         self.names_box.setToolTip(t("Off by default: the picture shows numbers and badges only."))
         row.addWidget(self.names_box)
-        row.addSpacing(10)
+        row.addSpacing(SPACE)
         self.save_button = QPushButton(t("Save as a long picture"))
         self.save_button.setObjectName("primary")
         self.save_button.setCursor(Qt.PointingHandCursor)
@@ -909,6 +1038,7 @@ class Page(StudyPage):
     def add(self, name, card):
         self.cards[name] = card
         self.body.addWidget(card)
+        card.show()  # Now rather than on the next turn of the event loop, so it can be laid out and measured at once.
         return card
 
     def rebuild(self):
@@ -1002,7 +1132,7 @@ class Page(StudyPage):
                     name=biggest["name"], size=sr.size_text(biggest["size"])), 13, TEXT_2)
         self.shelf = card.drawing(Shelf(r["shelf"]))
         legend = QHBoxLayout()
-        legend.setSpacing(14)
+        legend.setSpacing(2 * SPACE)
         for item in r["types"][:6]:
             chip = QLabel(f"■ {type_label(item['type'])}")
             chip.setStyleSheet(f"color:{TYPE_COLORS.get(item['type'], TEXT_3)}; font-size:12px; background:transparent;")
@@ -1015,9 +1145,7 @@ class Page(StudyPage):
         card = self.add("badges", Card(FUN_PINK))
         card.kicker(t("Your titles this time"))
         items = [(*badge_text(badge, True), BADGE_COLORS[badge["color"]]) for badge in r["badges"]]
-        height = badge_rows(len(items)) * (BADGE_H + 12) - 12
-        card.drawing(Painted(height, lambda p, rect, progress: paint_badges(p, rect, items, progress), 1500))
-        self.badge_items = items
+        self.badges = card.drawing(Badges(items))
 
     def add_duplicates(self, r):
         card = self.add("duplicates", Card(FUN_SKY))
@@ -1028,20 +1156,23 @@ class Page(StudyPage):
             card.text(t("Nothing is deleted here. Once you have checked, you can delete the extra copies yourself."), 13, TEXT_3)
         card.caption(duplicates_caption(r))
         shown = r["duplicates"][:20]
-        for group in shown:
-            card.layout_.addSpacing(10)
-            card.layout_.addWidget(self.duplicate_group(group))
+        boxes = [self.duplicate_group(group) for group in shown]
+        for box in boxes:
+            card.layout_.addSpacing(SPACE)
+            card.layout_.addWidget(box)
+        card.on_reveal.append(lambda: stagger_in(boxes))
         if len(r["duplicates"]) > len(shown):
             card.text(t("{count} more sets not listed", count=len(r["duplicates"]) - len(shown)), 13, TEXT_3)
 
     def duplicate_group(self, group):
         box = QFrame()
         box.setObjectName("dupGroup")
-        box.setStyleSheet(f"QFrame#dupGroup {{ background:transparent; border-top:1px solid {HAIRLINE}; }}")
+        box.setStyleSheet("QFrame#dupGroup { background:transparent; }")
         layout = QVBoxLayout(box)
-        layout.setContentsMargins(0, 10, 0, 0)
-        layout.setSpacing(2)
+        layout.setContentsMargins(0, SPACE, 0, 0)
+        layout.setSpacing(0)
         head = QHBoxLayout()
+        head.setContentsMargins(SPACE, 0, SPACE, SPACE // 2)
         name = QLabel(group["name"])
         name.setTextFormat(Qt.PlainText)
         name.setStyleSheet(f"color:{TEXT}; font-size:14px; background:transparent;")
@@ -1052,16 +1183,19 @@ class Page(StudyPage):
         head.addWidget(note)
         layout.addLayout(head)
         for index, row in enumerate(group["copies"]):
-            line = QHBoxLayout()
-            line.setSpacing(8)
+            frame = DupRow()
+            frame.setToolTip(row["path"])
+            frame.clicked.connect(lambda file_id=row["id"]: self.host.select_file(file_id))
+            line = QHBoxLayout(frame)
+            line.setContentsMargins(SPACE, SPACE // 2, SPACE // 2, SPACE // 2)
+            line.setSpacing(SPACE)
             folder = sr.folder_of(row) or t("Top of the folder")
             where = Link(folder if row["name"] == group["name"] else f"{folder}  \u00b7  {row['name']}", TEXT_2, 13)
-            where.setToolTip(row["path"])
-            where.clicked.connect(lambda file_id=row["id"]: self.host.select_file(file_id))
             line.addWidget(where, 1)
             if sr.is_chat_path(row["relative_path"]):
                 chat = QLabel(t("From WeChat/QQ"))
-                chat.setStyleSheet(f"color:{ACCENT}; font-size:11px; border:1px solid {HAIRLINE_STRONG}; border-radius:5px; padding:0px 6px; background:transparent;")
+                chat.setStyleSheet(f"color:{ACCENT}; font-size:11px; border:1px solid {HAIRLINE_STRONG}; border-radius:{RADIUS_SMALL // 2 + 2}px; padding:0px 6px; background:transparent;")
+                chat.setFixedHeight(2 * SPACE + 4)
                 line.addWidget(chat)
             when = datetime.fromtimestamp(sr.saved_at(row)).strftime("%Y-%m-%d")
             stamp = QLabel(f"{t('Earliest copy')} · {when}" if index == 0 else when)
@@ -1069,16 +1203,22 @@ class Page(StudyPage):
             line.addWidget(stamp)
             line.addWidget(_quiet(t("Show in folder"), lambda _=False, file_id=row["id"]: self.host.reveal_file(file_id)))
             line.addWidget(_quiet(t("Copy path"), lambda _=False, path=row["path"]: self.copy_path(path)))
-            layout.addLayout(line)
+            layout.addWidget(frame)
         return box
 
     def copy_path(self, path):
         QApplication.clipboard().setText(path)
-        self.host.show_status(t("Path copied"), 3)
+        fun.toast(self, t("Path copied"), 2.0)
 
     # Motion
 
     def check_reveal(self, *args):
+        if not self.isVisible():
+            return
+        if not self.settle_layout():
+            # Cards that were just added start squeezed into one screen and would all read as visible; look again once laid out.
+            QTimer.singleShot(30, self, self.check_reveal)
+            return
         viewport = self.scroll.viewport()
         for card in self.cards.values():
             if card.revealed:
@@ -1086,6 +1226,15 @@ class Page(StudyPage):
             top = card.mapTo(viewport, QPoint(0, 0)).y()
             if top < viewport.height() - 60 and top + card.height() > 0:
                 card.reveal()
+
+    def settle_layout(self):
+        """Lays new cards out now. Until the scroll area grows, they sit squeezed into one screen. True once in place."""
+        QApplication.sendPostedEvents()  # The pending layout requests: the cards take their places and the scroll area grows.
+        for card in self.cards.values():
+            need = card.heightForWidth(card.width())
+            if need < 0 or card.height() < max(need, card.minimumSizeHint().height()) - 2:
+                return False
+        return True
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1099,6 +1248,7 @@ class Page(StudyPage):
         """Brings a card to the top of the view, for screenshots and links."""
         card = self.cards.get(name)
         if card:
+            self.settle_layout()
             self.scroll.verticalScrollBar().setValue(card.mapTo(self.scroll.widget(), QPoint(0, 0)).y() - 8)
             self.check_reveal()
 
@@ -1124,9 +1274,9 @@ class Page(StudyPage):
         saved = fun.save_png(sheet, path)
         sheet.deleteLater()
         if not saved:
-            self.host.show_status(t("Could not save the picture there."), 5)
+            fun.toast(self, t("Could not save the picture there."), 4, check=False)
             return None
-        self.host.show_status(t("Saved {name} in {folder}", name=path.name, folder=str(folder)), 6)
+        fun.toast(self, t("Saved {name} in {folder}", name=path.name, folder=str(folder)), 4)
         fun.stamp(self.save_button, t("Picture saved"), color=FUN_GOLD, size=16)
         self.host.roo_say(t("Ready to share!"), "happy", 3)
         return path

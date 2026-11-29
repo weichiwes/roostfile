@@ -124,10 +124,10 @@ class TemplateTests(ArchiveFixture):
         list_id = logic.create_list(self.core, "job_kit")
         state = logic.get_list(self.core, list_id)
         resume = state["items"][0]["id"]
-        self.assertTrue(logic.assign(self.core, resume, self.files["简历-字节.pdf"]["id"]))
-        self.assertTrue(logic.assign(self.core, resume, self.files["简历_英文.pdf"]["id"]))
-        self.assertFalse(logic.assign(self.core, resume, self.files["简历_英文.pdf"]["id"]), "already there")
-        self.assertFalse(logic.assign(self.core, resume, 999999), "not in the archive")
+        self.assertTrue(logic.assign_item(self.core, resume, self.files["简历-字节.pdf"]["id"]))
+        self.assertTrue(logic.assign_item(self.core, resume, self.files["简历_英文.pdf"]["id"]))
+        self.assertFalse(logic.assign_item(self.core, resume, self.files["简历_英文.pdf"]["id"]), "already there")
+        self.assertFalse(logic.assign_item(self.core, resume, 999999), "not in the archive")
         summary = next(entry for entry in logic.lists(self.core) if entry["id"] == list_id)
         self.assertEqual((summary["done"], summary["total"]), (1, 8))
         logic.delete_list(self.core, list_id)
@@ -478,6 +478,102 @@ class TemplateFileTests(ArchiveFixture):
     def test_every_reason_has_chinese(self):
         for message in logic.ERRORS:
             self.assertIn(message, WORDS)
+
+
+class OtherAppsTests(ArchiveFixture):
+    """Markdown for note apps, and the plain functions AI tools call."""
+
+    def civil(self):
+        list_id = logic.create_list(self.core, "civil_review", deadline="2026-12-26")
+        state = logic.get_list(self.core, list_id)
+        by_label = {item["label"]: item for item in state["items"]}
+        logic.assign_item(self.core, by_label["ID card, both sides"]["id"], self.files["身份证正面.jpg"]["id"])
+        logic.assign_item(self.core, by_label["CHSI record / online verification report"]["id"], self.files["学信网学历电子注册备案表.pdf"]["id"])
+        logic.assign_item(self.core, by_label["Transcript (stamped)"]["id"], self.files["本科成绩单_盖章.pdf"]["id"])
+        return list_id
+
+    def test_markdown_task_list(self):
+        state = logic.get_list(self.core, self.civil())
+        text = logic.markdown(state, WORDS.get, TODAY)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "# 考公资格复审")
+        self.assertIn("- 截止：2026-12-26（还有 27 天）", lines)
+        self.assertIn("- 进度：已备齐 3 / 8", lines)
+        self.assertIn("- [x] 身份证正反面 — 身份证正面.jpg", lines)
+        self.assertIn("- [x] 学信网备案表/学籍在线验证报告 — 学信网学历电子注册备案表.pdf"
+                      "（要求：确认交材料当天仍在有效期内；有效期至 2026-12-20；截止前会过期）", lines)
+        self.assertIn("- [x] 本科成绩单（盖章） — 本科成绩单\\_盖章.pdf（要求：教务处盖章）", lines)
+        self.assertIn("- [ ] 在读证明 — 还差（要求：一般要近 3 个月内开具）", lines)
+        self.assertIn("- [ ] 准考证 — 还差", lines)
+        self.assertEqual(sum(line.startswith("- [") for line in lines), 8)
+        english = logic.markdown(state, lambda text: text, TODAY)
+        self.assertIn("- Deadline: 2026-12-26 (27 days left)", english)
+        self.assertIn("- [ ] Admission ticket — still missing", english)
+
+    def test_markdown_escaping(self):
+        list_id = logic.create_list(self.core, "blank", title="#1 [重要] *面试* 材料")
+        logic.add_item(self.core, list_id, "1. 简历 | 中英文 <PDF>", note="`最新` 版\n两页以内")
+        state = logic.get_list(self.core, list_id)
+        state["items"][0]["files"] = [{"id": 1, "name": "简历_v2 [final].pdf", "text": ""}]
+        lines = logic.markdown(state, WORDS.get, TODAY).splitlines()
+        self.assertEqual(lines[0], r"# \#1 \[重要\] \*面试\* 材料")
+        self.assertEqual(lines[2], "- 进度：已备齐 0 / 1")
+        self.assertEqual(lines[4], r"- [x] 1\. 简历 \| 中英文 \<PDF\> — 简历\_v2 \[final\].pdf（要求：\`最新\` 版 两页以内）")
+        self.assertNotIn("截止", "\n".join(lines))
+
+    def test_markdown_export_never_overwrites(self):
+        state = logic.get_list(self.core, self.civil())
+        with tempfile.TemporaryDirectory() as folder:
+            first = logic.export_markdown(state, folder, WORDS.get, TODAY)
+            second = logic.export_markdown(state, folder, WORDS.get, TODAY)
+            self.assertEqual((first.name, second.name), ("考公资格复审.md", "考公资格复审 (2).md"))
+            self.assertEqual(first.read_text(encoding="utf-8"), logic.markdown(state, WORDS.get, TODAY))
+
+    def test_status_for_ai_tools(self):
+        list_id = self.civil()
+        found = logic.status(self.core, TODAY, WORDS.get)
+        self.assertEqual(len(found), 1)
+        entry = found[0]
+        self.assertEqual((entry["id"], entry["name"], entry["deadline"], entry["days_left"]), (list_id, "考公资格复审", "2026-12-26", 27))
+        self.assertEqual((entry["ready"], entry["total"]), (3, 8))
+        self.assertEqual(entry["missing"], ["准考证", "证件照", "在读证明", "四六级成绩单", "报名登记表"])
+        self.assertEqual(entry["expiring"], [{"label": "学信网备案表/学籍在线验证报告", "date": "2026-12-20",
+                                              "file": "学信网学历电子注册备案表.pdf",
+                                              "file_id": self.files["学信网学历电子注册备案表.pdf"]["id"], "expired": False}])
+        import json
+        json.dumps(found, ensure_ascii=False)  # Plain data, ready for an MCP reply.
+        self.assertEqual(logic.status(self.core, dt.date(2027, 1, 1), WORDS.get)[0]["expiring"][0]["expired"], True)
+        english = logic.status(self.core, TODAY, lambda text: text)[0]
+        self.assertEqual(english["missing"][0], "Admission ticket")
+
+    def test_assign_by_label_number_or_id(self):
+        list_id = self.civil()
+        photo = self.files["证件照_蓝底.jpg"]["id"]
+        done = logic.assign(self.core, list_id, "证件照", photo, WORDS.get)
+        self.assertEqual((done["label"], done["added"], done["ready"], done["total"]), ("证件照", True, 4, 8))
+        self.assertFalse(logic.assign(self.core, list_id, "ID photo", photo, WORDS.get)["added"], "English label, already there")
+        enrol = self.files["在读证明.pdf"]["id"]
+        self.assertEqual(logic.assign(self.core, list_id, 5, enrol, WORDS.get)["label"], "在读证明", "item number 5")
+        item_id = logic.get_list(self.core, list_id)["items"][6]["id"]
+        self.assertEqual(logic.assign(self.core, list_id, item_id, self.files["大学英语四六级成绩单.pdf"]["id"], WORDS.get)["label"], "四六级成绩单")
+        self.assertEqual(logic.assign(self.core, list_id, "报名登记", self.files["简历终版.pdf"]["id"], WORDS.get)["label"], "报名登记表")
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, 999, "证件照", photo)
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, list_id, "毕业证", photo, WORDS.get)
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, list_id, "证件照", 999999, WORDS.get)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, list_id, "", photo)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, "one", "证件照", photo)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, list_id, "成绩单", photo, WORDS.get)  # The transcript and the CET report both say it.
+        self.assertEqual(logic.status(self.core, TODAY, WORDS.get)[0]["missing"], ["准考证"])
+
+    def test_markdown_words_have_chinese(self):
+        for text in logic.MARKDOWN_WORDS:
+            self.assertIn(text, WORDS)
 
 
 class ExpiryTests(unittest.TestCase):
@@ -901,6 +997,21 @@ class PageTests(unittest.TestCase):
         with patch.object(self.page, "edit_template"):
             ref = saved(self.page)
         self.assertEqual(logic.get_template(self.window.core, ref)["name"], "某省考 2027 复审 (2)")
+
+    def test_markdown_copy_and_export(self):
+        self.page.new_list("civil_review")
+        self.page.set_deadline(dt.date(2026, 12, 26))
+        self.page.use_suggestion(0)
+        text = self.page.copy_markdown()
+        self.assertEqual(self.app.clipboard().text(), text)
+        self.assertTrue(text.startswith("# 考公资格复审\n"))
+        self.assertIn("- [x] 身份证正反面 — 身份证正面.jpg", text)
+        self.app.clipboard().clear()
+        out = self.base / "notes"
+        first = self.page.export_markdown(str(out))
+        second = self.page.export_markdown(str(out))
+        self.assertEqual((first.name, second.name), ("考公资格复审.md", "考公资格复审 (2).md"))
+        self.assertEqual(first.read_text(encoding="utf-8"), text)
 
     def test_lists_live_in_the_rail_and_survive_a_new_window(self):
         first = self.page.new_list("job_kit")

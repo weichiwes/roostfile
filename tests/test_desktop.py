@@ -2370,6 +2370,245 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.window.load_config()["language"], "en")
 
 
+class ShellTests(unittest.TestCase):
+    """The window's shell: sections that fold, the icon rail, the sliding pill, toasts and motion."""
+
+    language = "zh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(ui.STYLE)
+        prepare_demo(ui.BASE, cls.language)
+
+    def setUp(self):
+        state = ui.BASE / ".demo-data" / "ui-state.json"
+        try:
+            config = json.loads(state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion"):
+            config.pop(key, None)
+        state.write_text(json.dumps(config), encoding="utf-8")
+        self.window = self.open_window()
+        self.addCleanup(self.forget_shell_state)
+
+    def open_window(self):
+        window = ui.ArchiveWindow(demo=True, language_override=self.language)
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        window.show()
+        self.app.processEvents()
+        return window
+
+    def tearDown(self):
+        self.window.close()
+        self.app.processEvents()
+        set_language("en")
+
+    def forget_shell_state(self):
+        """The demo's settings file is shared, so nothing folded here leaks into other tests."""
+        ui.fun.set_reduced(False)
+        config = self.window.load_config()
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules"):
+            config.pop(key, None)
+        self.window.config = config
+        self.window.save_config()
+
+    def settle(self, ms=420):
+        QTest.qWait(ms)
+        self.app.processEvents()
+
+    def test_a_folded_section_hides_its_rows_counts_them_and_is_remembered(self):
+        types = self.window.sections["types"]
+        count = self.window.type_nav.count()
+        self.assertGreater(count, 0)
+        self.assertFalse(types.body.isHidden())
+        self.assertEqual(types.header.caption(), t("Types"))
+        QTest.mouseClick(types.header, ui.Qt.LeftButton)
+        self.assertTrue(types.animation.state() == ui.QVariantAnimation.Running or types.body.isHidden())
+        self.settle()
+        self.assertTrue(types.body.isHidden())
+        self.assertEqual(types.header.turn, 0.0)
+        self.assertEqual(types.header.caption(), f"{t('Types')} \u00b7 {count}")
+        self.assertEqual(self.window.load_config()["collapsed_sections"], ["types"])
+        self.window.close()
+        self.window = self.open_window()
+        self.assertTrue(self.window.sections["types"].collapsed)
+        self.assertTrue(self.window.sections["types"].body.isHidden())
+        self.assertFalse(self.window.sections["folders"].collapsed)
+        QTest.mouseClick(self.window.sections["types"].header, ui.Qt.LeftButton)
+        self.settle()
+        self.assertFalse(self.window.sections["types"].body.isHidden())
+        self.assertEqual(self.window.load_config()["collapsed_sections"], [])
+
+    def test_the_sidebar_folds_to_a_rail_by_button_and_by_ctrl_b(self):
+        window = self.window
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        window.rail_button.click()
+        self.settle()
+        self.assertEqual(window.sidebar.width(), ui.RAIL_WIDTH)
+        self.assertTrue(window.load_config()["sidebar_rail"])
+        row = window.nav_buttons["all"]
+        self.assertEqual(row.text(), "")
+        self.assertIn(t("All files"), row.toolTip())
+        # Modules and the way to the library stay in reach; folders, all one glyph, step aside.
+        for place in ("library", *(f"study:{key}" for key in window.enabled_modules())):
+            self.assertTrue(window.nav_buttons[place].isVisible(), place)
+        self.assertFalse(window.sections["folders"].isVisible())
+        self.assertFalse(window.sections["modules"].header.isVisible())
+        shortcut = next(s for s in window.shortcuts if s.key().toString() == "Ctrl+B")
+        shortcut.activated.emit()
+        self.settle()
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        self.assertEqual(row.text(), t("All files"))
+        self.assertFalse(window.load_config()["sidebar_rail"])
+        window.set_rail(True, animate=False)
+        window.close()
+        self.window = self.open_window()
+        self.assertEqual(self.window.sidebar.width(), ui.RAIL_WIDTH)
+        self.assertTrue(self.window.rail)
+
+    def test_the_pill_slides_to_the_selected_row(self):
+        indicator = self.window.nav_indicator
+        self.settle(50)
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["all"]))
+        self.window.select_place("recent")
+        self.assertEqual(indicator.animation.state(), ui.QVariantAnimation.Running)
+        self.assertNotEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["recent"]))
+        self.settle()
+        self.assertEqual(indicator.target, self.window.nav_buttons["recent"])
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["recent"]))
+        # Folding the section that holds the selected row hides the pill rather than leaving it floating.
+        self.window.select_place("type:Documents")
+        self.settle()
+        self.window.set_section_collapsed("types", True, animate=False)
+        self.assertTrue(indicator.isHidden())
+        self.window.set_section_collapsed("types", False, animate=False)
+        self.settle(60)  # Once the rows are laid out again.
+        self.assertFalse(indicator.isHidden())
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["type:Documents"]))
+
+    def test_a_copy_is_confirmed_by_a_toast(self):
+        self.addCleanup(self.app.clipboard().clear)
+        self.window.select_file(self.window.rows[0]["id"])
+        self.assertTrue(self.window.copy_file())
+        toast = self.window.main_area.findChild(ui.fun.Toast, "funToast")
+        self.assertIsNotNone(toast)
+        self.assertTrue(toast.isVisible())
+        self.assertEqual(toast.text, t("Copied \u00b7 paste it into a chat"))
+        self.assertTrue(toast.check)
+        self.assertTrue(toast.timer.isActive())
+        self.settle(300)
+        self.assertGreater(toast.opacity, .95)
+        self.assertLessEqual(toast.geometry().bottom(), self.window.main_area.height())
+        toast.leave()
+        self.settle(400)
+        self.assertFalse(toast.isVisible())
+        # A message that lasts, such as progress, stays a quiet line instead.
+        self.window.show_status("working")
+        self.assertEqual(self.window.status.text(), "working")
+        self.assertFalse(self.window.status.isHidden())
+
+    def test_buttons_squash_when_pressed_and_settle_after(self):
+        button = self.window.add_button
+        QTest.mousePress(button, ui.Qt.LeftButton)
+        self.assertIsInstance(button.graphicsEffect(), ui.fun.Motion)
+        self.settle(150)
+        self.assertLess(button.graphicsEffect().scale, 1.0)
+        QTest.mouseRelease(button, ui.Qt.LeftButton, pos=ui.QPoint(-50, -50))
+        self.settle()
+        self.assertIsNone(button.graphicsEffect())
+
+    def test_a_page_change_dissolves_without_waiting(self):
+        self.window.select_place("links")
+        self.assertIs(self.window.pages.currentWidget(), self.window.links_page)
+        shots = self.window.pages.findChildren(ui.fun._Snapshot)
+        self.assertEqual(len(shots), 1)
+        self.assertTrue(shots[0].testAttribute(ui.Qt.WA_TransparentForMouseEvents))
+        self.settle()
+        self.assertEqual(self.window.pages.findChildren(ui.fun._Snapshot), [])
+
+    def test_search_results_fade_in_one_after_another(self):
+        self.window.set_view("list")
+        reveal = self.window.list.itemDelegate().reveal
+        self.assertFalse(reveal.running)  # Only a new query or place fades in; a change of view does not.
+        self.window.select_place("recent")
+        self.assertTrue(self.window.rows)
+        self.assertTrue(reveal.running)
+        self.assertLess(reveal.alpha(5), reveal.alpha(0) + 1e-9)
+        self.settle(1000)
+        self.assertFalse(reveal.running)
+        self.assertEqual(reveal.alpha(5), 1.0)
+
+    def test_module_pages_keep_still_when_the_sidebar_changes(self):
+        """Adding or removing a module refreshes the sidebar; the page beside it must not jump."""
+        self.window.config.pop("modules", None)
+        self.window.select_place("library")
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.assertTrue(self.window.chip_row.isHidden())
+        self.settle(50)
+        top = self.window.pages.mapTo(self.window, ui.QPoint(0, 0)).y()
+        key = next(iter(self.window.study_classes))
+        self.addCleanup(self.window.config.pop, "modules", None)
+        self.window.set_module_enabled(key, True)
+        self.app.processEvents()
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.assertEqual(self.window.pages.mapTo(self.window, ui.QPoint(0, 0)).y(), top)
+        self.window.select_place(f"study:{key}")
+        self.window.set_module_enabled(key, False)
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.window.select_place("all")
+        self.assertFalse(self.window.filter_row.isHidden())
+
+    def test_connected_tools_show_in_settings_without_a_global_shortcut(self):
+        self.window.hotkey = None
+        shown = []
+
+        def look():
+            dialog = self.app.activeModalWidget()
+            shown.extend(box.text() for box in dialog.findChildren(ui.QCheckBox))
+            dialog.reject()
+
+        ui.QTimer.singleShot(0, look)
+        with patch.object(self.window, "add_connected_tools", wraps=self.window.add_connected_tools) as tools:
+            self.window.show_settings()
+        tools.assert_called_once()
+        self.assertTrue(shown)
+
+    def test_reduced_motion_makes_everything_instant(self):
+        self.addCleanup(self.app.clipboard().clear)  # A file left on the offscreen clipboard crashes Qt at exit.
+        window = self.window
+        window.set_reduced_motion(True)
+        window.set_rail(True)
+        self.assertEqual(window.sidebar.width(), ui.RAIL_WIDTH)
+        window.set_rail(False)
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        window.set_section_collapsed("types", True)
+        self.assertTrue(window.sections["types"].body.isHidden())
+        self.assertEqual(window.sections["types"].animation.state(), ui.QVariantAnimation.Stopped)
+        window.select_place("recent")
+        self.assertEqual(window.nav_indicator.animation.state(), ui.QVariantAnimation.Stopped)
+        self.assertEqual(window.nav_indicator.geometry(), window.nav_indicator.rect_for(window.nav_buttons["recent"]))
+        window.select_place("links")
+        self.assertEqual(window.pages.findChildren(ui.fun._Snapshot), [])
+        window.set_view("list")
+        window.select_place("all")
+        self.assertTrue(window.rows)
+        self.assertFalse(window.list.itemDelegate().reveal.running)
+        window.select_file(window.rows[0]["id"])
+        self.app.processEvents()
+        self.assertIsNone(window.details.graphicsEffect())
+        window.copy_file()
+        toast = window.main_area.findChild(ui.fun.Toast, "funToast")
+        self.assertEqual((toast.opacity, toast.rise), (1.0, 0.0))
+        toast.leave()
+        self.assertFalse(toast.isVisible())
+        QTest.mousePress(window.add_button, ui.Qt.LeftButton)
+        self.assertIsNone(window.add_button.graphicsEffect())
+        QTest.mouseRelease(window.add_button, ui.Qt.LeftButton, pos=ui.QPoint(-50, -50))
+
+
 class EnglishDefaultTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

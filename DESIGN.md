@@ -16,7 +16,9 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 **Show the shape of what is coming.** Empty slots appear as dashed outlines of the deck rather than a blank page.
 
-**Motion serves browsing.** The deck moves between fan and row over about 290 ms, cards lift on hover and neighbours make room. Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
+**Motion serves browsing.** The deck moves between fan and row over about 290 ms, cards lift on hover and neighbours make room. Every control answers: buttons give under a press, the selected sidebar row's pill slides to the next one, pages cross-fade in about 160 ms, results fade in one after another, and confirmations rise from the bottom as a small pill. Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
+
+**Only what this person uses.** Exam, application and thesis pages are modules, and a new archive has none. People add them from a library grouped by what they are doing, and removing one only hides it. The sidebar's sections fold, and the sidebar folds to an icon rail, so a person who uses three things sees three things.
 
 **No claims in the interface.** Do not add copy such as "fully offline", "your data stays on this device" or "no account needed". These are true technical constraints, and they belong in the README.
 
@@ -35,6 +37,9 @@ Defined in `theme.py`.
 | `TEXT_3` | `#85837D` | Metadata, at least 4.5:1 on `BG` |
 | `ACCENT` | `#C2E0C9` | Selection, matches, the main action |
 | `WARNING` | `#D9B98A` | A file that is not where it was |
+| `CARD` / `CARD_HOVER` | `#141512` / `#1A1B17` | Cards on module pages, and their hover |
+| `FOCUS_RING` | `#6B8C73` | Keyboard focus, about 5:1 on `BG` |
+| `RADIUS` / `RADIUS_SMALL` / `SPACE` | 12 / 8 / 8 px | Card radius, control radius, the spacing unit |
 
 Type sizes are 12, 13, 14, 16 and 19 px. Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. No remote fonts or images are loaded.
 
@@ -78,7 +83,7 @@ Connected tools are off by default and split into reading and changing, because 
 
 ## The study kit
 
-Students are the first people the archive is shaped around (see [docs/users.md](docs/users.md)). Their year runs on deadlines: 四六级, finals, 考研, 考公, 秋招 and a thesis, with two peaks from September to December and from February to May. The study kit is a set of pages under one sidebar heading, each answering one of their moments: a list of documents to hand in, which version is which, what is due next, and what a term of files adds up to.
+Students are the first people the archive is shaped around (see [docs/users.md](docs/users.md)). Their year runs on deadlines: 四六级, finals, 考研, 考公, 秋招 and a thesis, with two peaks from September to December and from February to May. The study kit is a set of modules, each a page under My modules in the sidebar and each answering one of their moments: a list of documents to hand in, which version is which, what is due next, and what a term of files adds up to.
 
 **This is the one loud part of the interface.** The archive stays quiet, because it is a tool reached for in the middle of something else. The study kit is somewhere people come to on purpose, often under pressure, and the moments it marks are small wins: the last certificate found, a station passed, a thesis version sealed. Those moments get stamps, confetti, numbers that count up and lines that draw themselves, in the playful colours `FUN_*` in `theme.py`. The chrome around them stays the same dark neutral, so the celebration has something to stand out against.
 
