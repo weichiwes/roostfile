@@ -21,7 +21,7 @@ APP_FILES = (
 def STUDY_FILES():
     """The study kit: its pages, their logic and their wording, however many there are."""
     names = ["fun.py", "study_kit.py"]
-    for pattern in ("study_*.py", "page_*.py", "words_*.py"):
+    for pattern in ("study_*.py", "page_*.py", "words_*.py", "module_*.py", "mcp_study.py"):
         names += sorted(path.name for path in BASE.glob(pattern) if path.name not in names)
     return tuple(names)
 

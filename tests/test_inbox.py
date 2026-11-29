@@ -247,7 +247,9 @@ class PackageTests(unittest.TestCase):
         import package_windows
         packaged = set(package_windows.APP_FILES + package_windows.STUDY_FILES())
         local = {path.stem for path in ROOT.glob("*.py")}
-        needed, waiting = set(), ["desktop_app", "mcp_server"]
+        from study_kit import PAGES as MODULE_KEYS
+        needed, waiting = set(), ["desktop_app", "mcp_server", *(name for key in MODULE_KEYS for name in (f"page_{key}", f"study_{key}")
+                                                              if (ROOT / f"{name}.py").exists())]
         while waiting:
             name = waiting.pop()
             if name in needed:
@@ -262,6 +264,7 @@ class PackageTests(unittest.TestCase):
         from core import STUDY_MODULES
         from study_kit import PAGES
         needed |= set(STUDY_MODULES) | {f"page_{key}" for key in PAGES} | {f"words_{key}" for key in PAGES}
+        needed = {name for name in needed if (ROOT / f"{name}.py").exists()}  # A module not written yet is not needed.
         self.assertEqual(sorted(f"{name}.py" for name in needed if f"{name}.py" not in packaged), [])
 
 if __name__ == "__main__":

@@ -53,6 +53,19 @@ TOOLS = (
 )
 
 
+def _extension():
+    """Optional extra tools, such as the study kit's, from mcp_study.py: TOOLS and call(server, name, arguments)."""
+    try:
+        import mcp_study
+    except ImportError:
+        return None
+    return mcp_study
+
+
+EXTENSION = _extension()
+ALL_TOOLS = TOOLS + tuple(EXTENSION.TOOLS if EXTENSION else ())
+
+
 class ToolError(Exception):
     """A problem the connected tool should show or act on, not a protocol failure."""
 
@@ -168,6 +181,15 @@ class Server:
         return {"added": len(ids), "collection": str(collection).strip()}
 
     def call(self, name, arguments):
+        if EXTENSION and name in [tool["name"] for tool in EXTENSION.TOOLS]:
+            # An extension never imports this file (run as a script, it would load twice), so it says what
+            # went wrong with built-in exceptions: LookupError for something missing, PermissionError for a switch that is off.
+            try:
+                return EXTENSION.call(self, name, arguments)
+            except (LookupError, PermissionError) as exc:
+                raise ToolError(str(exc).strip("'\"")) from None
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ToolError(f"Those arguments do not fit {name}: {exc}") from None
         if name not in [tool["name"] for tool in TOOLS]:
             raise ToolError(f"There is no tool called {name}.")
         try:
@@ -196,7 +218,7 @@ class Server:
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": list(TOOLS)}
+            result = {"tools": list(ALL_TOOLS)}
         elif method == "tools/call":
             try:
                 reply = self.call(params.get("name"), params.get("arguments") or {})

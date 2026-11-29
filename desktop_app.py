@@ -47,7 +47,7 @@ from assistant import FRAME_MS, NAP_AFTER, PASTIMES, SIZES, Assistant, clear_ima
 import character
 from link_board import LinkBoard
 import fun
-from study_kit import available_pages
+from study_kit import MODULES, available_pages, clean_enabled
 from chat_inbox import chat_folders
 from pages import page_count, render_page
 from search_ux import KIND_EXTS, example_word, explain_matches, file_group, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
@@ -1056,6 +1056,20 @@ for _token, _value in (("@fonts", ",".join(f"'{family}'" for family in FONT_FAMI
     STYLE = STYLE.replace(_token, _value)
 
 
+class _ModulePages(dict):
+    """Module pages by key, each made the first time something asks for it."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+
+    def __missing__(self, key):
+        page = self.window.study_classes[key](self.window)
+        self.window.pages.addWidget(page)
+        self[key] = page
+        return page
+
+
 class ArchiveWindow(QMainWindow):
     def __init__(self, demo=False, language_override=None):
         super().__init__()
@@ -1124,7 +1138,8 @@ class ArchiveWindow(QMainWindow):
         self.change_timer.timeout.connect(self.scan_changes)
         self.reduced_motion = bool(self.config.get("reduced_motion", False))
         fun.set_reduced(self.reduced_motion)
-        self.study_pages = {}
+        self.study_pages = _ModulePages(self)
+        self.library = None
         self.pending_arrivals = []
         self.last_arrival_note = 0.0
         self.arrival_timer = QTimer(self)
@@ -1227,9 +1242,6 @@ class ArchiveWindow(QMainWindow):
         self.pages.addWidget(self.list)
         self.pages.addWidget(self.build_empty_page())
         self.pages.addWidget(self.build_links_page())
-        for key, page in self.study_classes:
-            self.study_pages[key] = page(self)
-            self.pages.addWidget(self.study_pages[key])
         self.splitter.addWidget(self.content)
         self.build_details()
         self.splitter.addWidget(self.details)
@@ -1266,14 +1278,16 @@ class ArchiveWindow(QMainWindow):
         self.nav_buttons = {}
         for place, title, glyph in (("all", "All files", "grid"), ("used", "Recently used", "external"), ("recent", "Last 7 days", "clock"), ("favorites", "Favorites", "star"), ("links", "Links", "link")):
             self.add_nav(nav, place, t(title), glyph)
-        self.study_classes = available_pages()
-        if self.study_classes:
-            nav.addSpacing(16)
-            study_heading = label(t("Study kit"), "section")
-            study_heading.setContentsMargins(9, 0, 0, 6)
-            nav.addWidget(study_heading)
-            for key, page in self.study_classes:
-                self.add_nav(nav, f"study:{key}", t(page.title), page.glyph)
+        # Modules: only the ones this person turned on, then a way to the library.
+        self.study_classes = dict(available_pages())
+        nav.addSpacing(16)
+        self.module_heading = label(t("My modules"), "section")
+        self.module_heading.setContentsMargins(9, 0, 0, 6)
+        nav.addWidget(self.module_heading)
+        self.module_nav = QVBoxLayout()
+        self.module_nav.setSpacing(1)
+        nav.addLayout(self.module_nav)
+        self.add_nav(nav, "library", t("Add modules"), "plus")
         nav.addSpacing(16)
         # Folders vary in number, so this part scrolls on a short window.
         places = QWidget()
@@ -1512,8 +1526,93 @@ class ArchiveWindow(QMainWindow):
         layout.addWidget(self.map_pages, 1)
         return self.links_page
 
+    # Modules ---------------------------------------------------------------
+
+    def enabled_modules(self):
+        saved = self.config.get("modules")
+        if saved is None and self.demo == "study":
+            saved = list(self.study_classes)  # The made-up student shows every module.
+        return clean_enabled(saved, self.study_classes)
+
+    def set_module_enabled(self, key, enabled):
+        """Adds a module to the sidebar or hides it. Its lists, routes and marks stay in the archive."""
+        modules = [name for name in self.enabled_modules() if name != key]
+        if enabled and key in self.study_classes:
+            modules.append(key)
+        self.save_setting("modules", modules)
+        self.fill_module_nav()
+        if not enabled and self.place == f"study:{key}":
+            self.place = "library"
+        self.refresh_stats()
+
+    def fill_module_nav(self):
+        rows = [(f"study:{key}", t(MODULES[key]["title"]), MODULES[key]["glyph"], None) for key in self.enabled_modules()]
+        self.fill_nav(self.module_nav, rows)
+        for place, *_ in rows:
+            row = self.nav_buttons[place]
+            if not row.property("menu"):  # Rows are kept while the list is unchanged, so this is wired once each.
+                row.setProperty("menu", True)
+                row.setContextMenuPolicy(Qt.CustomContextMenu)
+                row.customContextMenuRequested.connect(lambda position, p=place, b=row: popup(self.module_menu(p[6:]), b.mapToGlobal(position)))
+
+    def module_menu(self, key):
+        menu = QMenu(self)
+        menu.addAction(t("Remove from sidebar"), lambda: self.set_module_enabled(key, False))
+        menu.addAction(t("Module library"), lambda: self.select_place("library"))
+        return menu
+
+    def module_page(self, key):
+        """A module's page, made the first time it is shown."""
+        return self.study_pages[key]
+
+    def open_module(self, key):
+        if key in self.study_classes:
+            if key not in self.enabled_modules():
+                self.set_module_enabled(key, True)
+            self.select_place(f"study:{key}")
+
+    def library_page(self):
+        if self.library is None:
+            try:
+                from module_library import LibraryPage
+            except ModuleNotFoundError:
+                return None
+            self.library = LibraryPage(self)
+            self.pages.addWidget(self.library)
+        return self.library
+
+    def show_library(self):
+        page = self.library_page()
+        self.section_title.setText(t("Module library"))
+        self.section_title.show()
+        self.collect_all.hide()
+        self.clear_filters.hide()
+        if page is None:
+            self.set_page_caption("")
+            return
+        self.pages.setCurrentWidget(page)
+        page.refresh()
+        self.set_page_caption(page.caption())
+
+    def add_folder(self, path):
+        try:
+            self.core.add_source(str(path))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.show_status(t(str(exc)), 6)
+            return False
+        self.refresh_stats()
+        self.start_scan()
+        return True
+
+    def setting(self, key, default=None):
+        return self.config.get(key, default)
+
     def show_study(self, key):
-        page = self.study_pages[key]
+        if key not in self.study_classes:
+            self.place = "library"
+            self.show_library()
+            return
+        page = self.module_page(key)
         self.pages.setCurrentWidget(page)
         self.section_title.setText(t(page.title))
         self.section_title.show()
@@ -1861,6 +1960,7 @@ class ArchiveWindow(QMainWindow):
         types = [(f"type:{name}", t(name), glyph, groups[name]) for name, glyph in FILE_TYPES if name in groups]
         folders = self.folder_rows()
         collections = [(f"collection:{row['id']}", row["name"], "book", row["count"]) for row in self.core.collections()]
+        self.fill_module_nav()
         self.fill_nav(self.collection_nav, collections)
         self.fill_nav(self.type_nav, types)
         self.fill_nav(self.folder_nav, folders)
@@ -1872,7 +1972,7 @@ class ArchiveWindow(QMainWindow):
         counts = {"all": stats["total"], "used": stats["used"], "recent": self.core.count_since(week_ago), "favorites": stats["favorites"]}
         counts.update({place: count for place, _, _, count in collections + types + folders})
         for place, b in self.nav_buttons.items():
-            b.set_count(None if place.startswith("study:") else counts.get(place, 0))
+            b.set_count(None if place.startswith("study:") or place == "library" else counts.get(place, 0))
             b.setChecked(place == self.place)
         self.sources_button.set_count(stats["sources"] or None)
         has_sources = bool(stats["sources"])
@@ -2139,10 +2239,15 @@ class ArchiveWindow(QMainWindow):
 
     def refresh_results(self, *args):
         query = self.search.text().strip()
-        if self.place == "links" or self.place.startswith("study:"):
+        if self.place in ("links", "library") or self.place.startswith("study:"):
             if not query:
                 self.filter_row.hide()
-                self.show_map() if self.place == "links" else self.show_study(self.place[6:])
+                if self.place == "links":
+                    self.show_map()
+                elif self.place == "library":
+                    self.show_library()
+                else:
+                    self.show_study(self.place[6:])
                 return
             self.place = "all"  # Searching means looking through everything.
             self.refresh_stats()
