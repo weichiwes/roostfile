@@ -440,6 +440,16 @@ class PageTests(unittest.TestCase):
         self.window.show()
         self.added = []
         self.window.add_folder = lambda path: self.added.append(path) or True
+        # Opening a module can turn it on, which is saved in the demo's shared state: put it back.
+        had, saved = "modules" in self.window.config, self.window.config.get("modules")
+
+        def put_back():
+            if had:
+                self.window.config["modules"] = saved
+            else:
+                self.window.config.pop("modules", None)
+            self.window.save_config()
+        self.addCleanup(put_back)
         self.app.processEvents()
 
     def tearDown(self):
@@ -450,15 +460,33 @@ class PageTests(unittest.TestCase):
         set_language("en")
 
     def open(self):
+        """Opens the page the way the app does, then waits for the folder search to come back.
+
+        Each step is checked on its own, so a failure says where the chain stopped: the page
+        was not shown, the search was never started, or it started and nothing came back.
+        """
         from PySide6.QtTest import QTest
-        self.window.select_place("study:connect")
+        self.window.open_module("connect")  # Turns the module on first if the saved demo state has it off.
         page = self.window.study_pages["connect"]
+        self.assertEqual(self.window.place, "study:connect")
+        self.assertIs(self.window.pages.currentWidget(), page)
+        self.assertTrue(page.looking or page.result is not None, "refresh() did not start the folder search")
         for _ in range(100):
             if page.result is not None:
                 break
             QTest.qWait(50)
-        self.assertIsNotNone(page.result)
+        self.assertIsNotNone(page.result, "the folder search started but its result never reached the page")
         return page
+
+    def test_opens_even_when_the_saved_state_has_the_module_off(self):
+        """The study demo keeps its module list between runs, and other checks change it."""
+        self.window.config["modules"] = ["checklist", "versions", "timeline"]
+        self.window.fill_module_nav()
+        self.window.select_place("study:connect")  # Not in the sidebar: the window stays on files.
+        self.assertNotEqual(self.window.place, "study:connect")
+        page = self.open()
+        self.assertIn("connect", self.window.enabled_modules())
+        self.assertIsNotNone(page.result)
 
     def test_cards_show_what_was_found_and_adding_flips_one(self):
         page = self.open()

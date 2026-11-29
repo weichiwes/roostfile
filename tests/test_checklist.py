@@ -742,7 +742,7 @@ class PageTests(unittest.TestCase):
         self.window.show()
         self.app.processEvents()
         self.window.roo_say = MagicMock()
-        self.window.select_place("study:checklist")
+        self.window.open_module("checklist")
         self.page = self.window.study_pages["checklist"]
         self.page.fixed_today = TODAY
         self.app.processEvents()

@@ -407,7 +407,7 @@ class QtSmokeTests(unittest.TestCase):
         self.addCleanup(self.window.close)
 
     def test_page_shows_families_and_compares(self):
-        self.window.select_place("study:versions")
+        self.window.open_module("versions")
         page = self.window.study_pages["versions"]
         self.assertTrue(page.wait_loaded())
         self.assertEqual(page.list.count(), 5)
@@ -433,7 +433,7 @@ class QtSmokeTests(unittest.TestCase):
 
     def test_mark_draws_and_export_writes_csv(self):
         self.fun.set_reduced(True)
-        self.window.select_place("study:versions")
+        self.window.open_module("versions")
         page = self.window.study_pages["versions"]
         page.wait_loaded()
         family = page.show_family("论文")
@@ -460,7 +460,7 @@ class QtSmokeTests(unittest.TestCase):
 
     def test_custom_marks_get_a_tag_not_the_circle(self):
         self.fun.set_reduced(True)
-        self.window.select_place("study:versions")
+        self.window.open_module("versions")
         page = self.window.study_pages["versions"]
         page.wait_loaded()
         page.show_family("简历")
@@ -486,7 +486,7 @@ class QtSmokeTests(unittest.TestCase):
         page.unmark_version(first.id)
 
     def test_intro_animation_runs_and_ends(self):
-        self.window.select_place("study:versions")
+        self.window.open_module("versions")
         page = self.window.study_pages["versions"]
         page.wait_loaded()
         page.show_family("肖四", animate=True)

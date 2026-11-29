@@ -292,6 +292,7 @@ def _():
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))
 def _():
     import study_kit
+    before_check = window.config.get("modules")  # Put back afterwards: the tests run later in this copy share it.
     window.save_setting("modules", [])
     window.fill_module_nav()
     before = list(window.enabled_modules())
@@ -306,7 +307,10 @@ def _():
     window.set_module_enabled("timeline", False)
     assert "study:timeline" not in window.nav_buttons
     window.set_module_enabled("timeline", True)
-    return {"modules_before": before, "modules_after": window.enabled_modules(), "sidebar_rows_after": len(rows)}
+    after = window.enabled_modules()
+    window.save_setting("modules", before_check)
+    window.fill_module_nav()
+    return {"modules_before": before, "modules_after": after, "sidebar_rows_after": len(rows)}
 
 
 @step("real start: demo-study launched as people do, still running 15 s later", ("still_running_after_15s",))

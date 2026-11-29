@@ -2,6 +2,7 @@ import datetime as dt
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from search_ux import _now, example_word, explain_matches, filter_and_rank, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
@@ -97,8 +98,24 @@ class QueryParsingTests(unittest.TestCase):
         self.assertEqual(parse_query("ext:key review", now=NOW)["exts"], [".key"])
 
     def test_naive_datetime_uses_client_timezone(self):
-        parsed = parse_query("今天", now=dt.datetime(2026, 10, 30, 14, 30))
+        """A time without a zone is read in the client's zone, whatever that zone is."""
+        import search_ux
+        for zone in (SHANGHAI, dt.timezone(dt.timedelta(hours=-5)), dt.timezone.utc):
+            with self.subTest(zone=zone), patch.object(search_ux, "CLIENT_ZONE", zone):
+                parsed = parse_query("今天", now=dt.datetime(2026, 10, 30, 14, 30))
+                self.assertEqual(parsed["after"], dt.datetime(2026, 10, 30, tzinfo=zone).timestamp())
+
+    def test_a_datetime_with_its_zone_keeps_it(self):
+        import search_ux
+        with patch.object(search_ux, "CLIENT_ZONE", dt.timezone(dt.timedelta(hours=-5))):
+            parsed = parse_query("今天", now=dt.datetime(2026, 10, 30, 14, 30, tzinfo=SHANGHAI))
         self.assertEqual(parsed["after"], dt.datetime(2026, 10, 30, tzinfo=SHANGHAI).timestamp())
+
+    def test_without_a_set_zone_the_computers_own_is_used(self):
+        import search_ux
+        self.assertIsNone(search_ux.CLIENT_ZONE)
+        parsed = parse_query("今天", now=dt.datetime(2026, 10, 30, 14, 30))
+        self.assertEqual(parsed["after"], dt.datetime(2026, 10, 30).astimezone().timestamp())
 
 
 class SearchResultTests(unittest.TestCase):

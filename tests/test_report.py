@@ -259,7 +259,7 @@ class PageTests(unittest.TestCase):
         QTest.qWait(ms)
 
     def test_the_story_shows_and_counts_up(self):
-        self.window.select_place("study:report")
+        self.window.open_module("report")
         self.app.processEvents()
         self.assertIs(self.window.pages.currentWidget(), self.page)
         self.assertGreater(self.page.report["count"], 20)
@@ -283,7 +283,7 @@ class PageTests(unittest.TestCase):
 
     def test_reduced_motion_shows_final_frames_at_once(self):
         self.fun.set_reduced(True)
-        self.window.select_place("study:report")
+        self.window.open_module("report")
         self.app.processEvents()
         self.page.check_reveal()
         hero = self.page.cards["hero"]
@@ -297,7 +297,7 @@ class PageTests(unittest.TestCase):
     def test_duplicates_can_be_revealed_and_copied_but_not_deleted(self):
         from PySide6.QtWidgets import QApplication, QPushButton
         from i18n import t
-        self.window.select_place("study:report")
+        self.window.open_module("report")
         self.app.processEvents()
         self.assertGreaterEqual(len(self.page.report["duplicates"]), 3)
         buttons = [b.text() for b in self.page.cards["duplicates"].findChildren(QPushButton)]
@@ -314,7 +314,7 @@ class PageTests(unittest.TestCase):
     def test_the_shared_picture_hides_names_unless_asked(self):
         from PySide6.QtGui import QImage, QPainter
         import page_report
-        self.window.select_place("study:report")
+        self.window.open_module("report")
         self.app.processEvents()
         names = {row["name"] for row in self.page.rows} | {part for row in self.page.rows for part in row["relative_path"].split("/")[:-1]}
         names = {name for name in names if len(name) > 1}

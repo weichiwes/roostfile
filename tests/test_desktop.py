@@ -1996,18 +1996,45 @@ class DesktopTests(unittest.TestCase):
         self.window.config["words_tip_done"] = True
         self.addCleanup(self.window.config.pop, "words_tip_done", None)
         self.window.config.pop("autostart_asked", None)
+        # The tip for chat apps' folders comes first; this computer's own WeChat must not decide the outcome.
         with patch.object(ui, "AUTOSTART_AVAILABLE", True), patch.object(ui, "autostart_enabled", return_value=False), \
-                patch.object(ui, "set_autostart") as turn_on:
+                patch.object(ui, "chat_folders", return_value=[]), patch.object(ui, "set_autostart") as turn_on:
             self.window.used_total = 0
             self.window.refresh_tip()
+            self.assertIsNone(self.window.next_tip())
             self.assertFalse(self.window.tip.isVisible())
             self.window.used_total = 1
             self.window.refresh_tip()
             self.assertTrue(self.window.tip.isVisible())
+            self.assertEqual(self.window.tip_id, "autostart")
+            turn_on.assert_not_called()  # Only a yes turns it on.
             self.window.accept_tip()
             turn_on.assert_called_once()
             self.assertTrue(turn_on.call_args.args[0])
             self.assertFalse(self.window.tip.isVisible())
+            self.assertTrue(self.window.config.get("autostart_asked"))
+            self.window.refresh_tip()
+            self.assertIsNone(self.window.next_tip())  # Asked once.
+
+    def test_the_tip_for_chat_folders_comes_before_starting_with_windows(self):
+        self.window.hotkey = MagicMock(active=True)
+        self.addCleanup(setattr, self.window, "hotkey", None)
+        self.window.demo = False
+        self.addCleanup(setattr, self.window, "demo", True)
+        for key in ("autostart_asked", "chat_tip_done", "words_tip_done"):
+            self.window.config.pop(key, None)  # The demo's saved state may hold them from an earlier run.
+            self.addCleanup(self.window.config.pop, key, None)
+        self.window.config["words_tip_done"] = True
+        wechat = Path(self.scratch) / "WeChat Files" / "wxid_test" / "FileStorage" / "File"
+        wechat.mkdir(parents=True)
+        with patch.object(ui, "AUTOSTART_AVAILABLE", True), patch.object(ui, "autostart_enabled", return_value=False), \
+                patch.object(ui, "chat_folders", return_value=[{"app": "WeChat", "account": "wxid_test", "path": wechat}]):
+            self.window.used_total = 1
+            self.window.refresh_tip()
+            self.assertEqual(self.window.tip_id, "chat")
+            self.window.dismiss_tip()
+            self.assertTrue(self.window.config.get("chat_tip_done"))
+            self.assertEqual(self.window.tip_id, "autostart")
 
     def test_saying_not_now_to_starting_with_windows_changes_nothing(self):
         self.window.tip_id = "autostart"
@@ -2211,9 +2238,25 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn(t("Copy text"), [action.text() for action in menu.actions()])
 
     def test_photos_are_offered_on_first_run(self):
+        """The usual places, each once. Chat apps are looked for separately, so they are left out here."""
         folder = Path(self.scratch)
-        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(folder)):
+        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(folder)), patch.object(ui, "chat_folders", return_value=[]):
             self.assertEqual(ui.suggested_folders(), [("Documents", str(folder))])
+
+    def test_chat_apps_file_folders_are_offered_after_the_usual_places(self):
+        usual = Path(self.scratch) / "Documents"
+        wechat = Path(self.scratch) / "WeChat Files" / "wxid_test" / "FileStorage" / "File"
+        qq = Path(self.scratch) / "Tencent Files" / "12345" / "FileRecv"
+        for path in (usual, wechat, qq):
+            path.mkdir(parents=True)
+        chats = [{"app": "WeChat", "account": "wxid_test", "path": wechat}, {"app": "QQ", "account": "12345", "path": qq},
+                 {"app": "WeChat", "account": "again", "path": usual}]  # A chat folder that is also a usual place is offered once.
+        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(usual)), patch.object(ui, "chat_folders", return_value=chats):
+            self.assertEqual(ui.suggested_folders(), [
+                ("Documents", os.path.normpath(str(usual))),
+                ("Files received in WeChat", os.path.normpath(str(wechat))),
+                ("Files received in QQ", os.path.normpath(str(qq))),
+            ])
 
     def test_the_copied_message_clears_itself(self):
         self.window.show_status("copied", 5)

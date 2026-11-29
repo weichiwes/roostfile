@@ -786,7 +786,7 @@ class PageTests(unittest.TestCase):
     def test_routes_countdown_suggestions_and_export(self):
         for key in ("kaoyan", "guokao", "shengkao"):
             logic.add_route(self.window.core, key)
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         page = self.page
         self.assertTrue(page.isVisible())
@@ -835,7 +835,7 @@ class PageTests(unittest.TestCase):
     def test_reduced_motion_shows_the_final_frame(self):
         self.fun.set_reduced(True)
         logic.add_route(self.window.core, "kaoyan")
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         self.assertEqual(self.page.countdown.tear, 1.0)
         self.assertEqual(self.page.map.drawn, 1.0)
@@ -847,7 +847,7 @@ class PageTests(unittest.TestCase):
         from PySide6.QtCore import QDate, QMimeData, QPointF, QUrl
         from PySide6.QtGui import QDropEvent
         page = self.page
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         # The station editor covers a part of a month, a range with times, and refuses a bad time.
         dialog = ui_page.StationDialog(page, None, DAY)
@@ -936,7 +936,7 @@ class PageTests(unittest.TestCase):
         import page_timeline as ui_page
         old = logic.add_route(self.window.core, "kaoyan")
         logic.TODAY = date(2027, 6, 1)
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         route = self.page.routes[0]
         self.assertTrue(logic.needs_new_cycle(route, date(2027, 6, 1)))
@@ -962,7 +962,7 @@ class PageTests(unittest.TestCase):
         from PySide6.QtGui import QGuiApplication
         for key in ("kaoyan", "guokao", "shengkao"):
             logic.add_route(self.window.core, key)
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         page = self.page
         menu = page.export_menu()
@@ -988,7 +988,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(QGuiApplication.clipboard().text(), page.markdown())
 
     def test_empty_state_offers_presets(self):
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         self.assertTrue(self.page.empty.isVisible())
         self.assertFalse(self.page.map.isVisible())
