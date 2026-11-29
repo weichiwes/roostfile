@@ -16,15 +16,16 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
-    QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+    QToolTip, QVBoxLayout, QWidget,
 )
 
 import fun
 import study_timeline as logic
 from i18n import app_name, t
 from study_kit import StudyPage
-from theme import ACCENT, BG, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, TEXT, TEXT_2, TEXT_3
+from theme import ACCENT, BG, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, TEXT, TEXT_2, TEXT_3, WARNING
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -35,7 +36,7 @@ INK = QColor("#1C1B18")
 LEFT_PAD = 64.0  # Where the first column sits.
 RIGHT_PAD = 120.0  # Room for the terminus and the add button.
 TOP = 38.0
-ROW_H = 118.0
+ROW_H = 126.0
 LINE_AT = 72.0  # The line's height inside its row; the route's badge sits above the names.
 COL_MIN, COL_MAX = 80.0, 150.0
 PASSED_COL = 66.0  # Columns holding only passed stations are narrower, so the road ahead gets the room.
@@ -519,7 +520,13 @@ class MetroMap(QWidget):
         self.hits.append((badge.adjusted(-4, -4, 4, 4), "route", route, None))
         stop = route.get("next_dated") or route.get("next")
         p.setFont(fun.font(12))
-        text_x = badge.right() + 12
+        text_x = badge.right() + 10
+        if route.get("cycle"):
+            cycle = t(route["cycle"])
+            cycle_w = QFontMetrics(p.font()).horizontalAdvance(cycle)
+            p.setPen(QColor(TEXT_3))
+            p.drawText(QRectF(text_x, badge.top(), cycle_w + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, cycle)
+            text_x += cycle_w + 14
         if stop is not None:
             words = t("Next: {station}", station=station_name(stop))
             when = days_text(stop, self.on) if stop["date_start"] else t("Date to be announced")
@@ -532,9 +539,20 @@ class MetroMap(QWidget):
             p.drawText(QRectF(text_x, badge.top(), 400, 24), Qt.AlignLeft | Qt.AlignVCenter, words)
             p.setPen(color)
             p.drawText(QRectF(text_x + words_w + 10, badge.top(), 300, 24), Qt.AlignLeft | Qt.AlignVCenter, when)
+            text_x += words_w + 10 + metrics.horizontalAdvance(when)
         elif stations:
             p.setPen(color)
             p.drawText(QRectF(text_x, badge.top(), 300, 24), Qt.AlignLeft | Qt.AlignVCenter, t("Made it!"))
+            text_x += QFontMetrics(p.font()).horizontalAdvance(t("Made it!"))
+        if logic.needs_new_cycle(route, self.on):
+            offer = t("Start the next cycle")
+            chip = QRectF(text_x + 14, badge.top() + 1, QFontMetrics(p.font()).horizontalAdvance(offer) + 34, 22)
+            p.setPen(QPen(QColor(ACCENT), 1.2, Qt.DashLine))
+            p.setBrush(QColor(BG))
+            p.drawRoundedRect(chip, 11, 11)
+            p.setPen(QColor(ACCENT))
+            p.drawText(chip, Qt.AlignCenter, f"{offer} \u2192")
+            self.hits.append((chip, "newcycle", route, None))
 
     def _plus(self, p, rect, color):
         p.setPen(QPen(QColor(HAIRLINE_STRONG), 1.2, Qt.DashLine))
@@ -592,6 +610,10 @@ class MetroMap(QWidget):
                 tick.lineTo(4.5, -3.5)
                 p.setBrush(Qt.NoBrush)
                 p.drawPath(tick)
+            elif station.get("draft") and not dim:
+                p.setPen(QPen(QColor(WARNING), 2.4, Qt.DashLine))
+                p.setBrush(QColor(BG))
+                p.drawEllipse(QPointF(0, 0), r, r)
             elif state == "tbd":
                 p.setPen(QPen(QColor(TEXT_3), 2, Qt.DashLine))
                 p.setBrush(QColor(BG))
@@ -626,8 +648,13 @@ class MetroMap(QWidget):
             p.setPen(QColor(TEXT) if state != "tbd" else QColor(TEXT_2))
             p.drawText(box, Qt.AlignHCenter | Qt.AlignVCenter, name)
             p.setFont(fun.font(12))
-            p.setPen(color if is_next else QColor(TEXT_3))
+            p.setPen(QColor(WARNING) if station.get("draft") else color if is_next else QColor(TEXT_3))
             p.drawText(under, Qt.AlignHCenter | Qt.AlignVCenter, when)
+            extra = t("to confirm") if station.get("draft") else t(station["hint"]) if state == "tbd" and station.get("hint") else ""
+            if extra:
+                p.setFont(fun.font(11))
+                p.setPen(QColor(WARNING) if station.get("draft") else QColor(TEXT_3))
+                p.drawText(under.translated(0, 15), Qt.AlignHCenter | Qt.AlignVCenter, elide(extra, p.font(), label_w + 12))
             p.setOpacity(1.0)
             self.hits.append((QRectF(x - 16, y - 36, 32, 72), "station", route, station))
         if route["stations"] and self._train_x(route) < reach:
@@ -697,6 +724,8 @@ class MetroMap(QWidget):
             self.page.edit_station(route, None)
         elif kind == "route":
             self.page.route_menu(route, event.globalPosition().toPoint())
+        elif kind == "newcycle":
+            self.page.new_cycle(route)
 
     def mouseDoubleClickEvent(self, event):
         kind, route, station = self.hit(event.position())
@@ -845,78 +874,446 @@ QPushButton#tlAdd {{ border:1px solid {HAIRLINE_STRONG}; color:{ACCENT}; padding
 QPushButton#tlChip {{ border:1px dashed {HAIRLINE_STRONG}; border-radius:14px; padding:5px 12px; color:{TEXT_2}; }}
 QPushButton#tlChip:hover {{ color:{TEXT}; border-style:solid; }}
 QDateEdit {{ background:{RAISED}; border:1px solid {HAIRLINE}; border-radius:6px; padding:5px 8px; }}
+QListWidget#tlStations {{ border:1px solid {HAIRLINE}; border-radius:8px; padding:4px; }}
+QListWidget#tlStations::item {{ padding:6px 8px; border-radius:5px; color:{TEXT}; }}
+QListWidget#tlStations::item:selected {{ background:{RAISED}; color:{TEXT}; }}
 """
 
 
-# ---------------------------------------------------------------- editing a station
+# ---------------------------------------------------------------- editing stations and templates
+
+DATE_MODES = ("tba", "day", "range", "fuzzy")
+DATE_MODE_NAMES = {"tba": "To be announced", "day": "One day", "range": "Several days", "fuzzy": "Part of a month"}
+FUZZY_NAMES = {"early": "Early in the month", "mid": "Middle of the month", "late": "Late in the month"}
+
+
+def kept(text, original):
+    """What the person typed, or the stored source text when they left the translated wording alone."""
+    text = text.strip()
+    return original if original and text == t(original) else text
+
+
+def item_of(station):
+    """A route station in the template's shape (start/end instead of date_start/date_end)."""
+    return {"name": station["name"], "kind": station["kind"], "start": station["date_start"], "end": station["date_end"],
+            "time": station["time"], "end_time": station["end_time"], "fuzzy": station["fuzzy"], "note": station["note"],
+            "hint": station["hint"], "draft": station.get("draft", 0)}
+
+
+def as_station(item):
+    """A template station in the route's shape, for the date helpers."""
+    return {"date_start": item["start"], "date_end": item["end"], "time": item.get("time", ""), "end_time": item.get("end_time", ""),
+            "fuzzy": item.get("fuzzy", ""), "name": item["name"]}
+
+
+def last_cycle_hint(station):
+    """"Last cycle: Mar 14", kept on a station when a new cycle begins."""
+    start, end = _date(station["date_start"]), _date(station["date_end"] or station["date_start"])
+    if station.get("fuzzy") in FUZZY:
+        when = fuzzy_text(station)
+    elif end and end != start:
+        when = f"{month_day(start)} – {month_day(end)}"
+    else:
+        when = month_day(start)
+    return t("Last cycle: {date}", date=when)
+
+
+def _date_edit(day, month_only=False):
+    edit = QDateEdit(QDate(day.year, day.month, day.day))
+    edit.setCalendarPopup(True)
+    edit.setDisplayFormat("yyyy-MM" if month_only else "yyyy-MM-dd")
+    return edit
+
 
 class StationDialog(QDialog):
-    def __init__(self, parent, route, station, on):
+    """Every field of a station: name, kind, a day, a range or part of a month, times, a note and a hint."""
+
+    def __init__(self, parent, item, on, deletable=False):
         super().__init__(parent)
-        self.setWindowTitle(t("Edit station") if station else t("New station"))
+        self.setWindowTitle(t("Edit station") if item else t("New station"))
         self.setStyleSheet(STYLE)
+        self.original = item or {}
         self.deleted = False
-        form = QFormLayout(self)
+        start, end = _date((item or {}).get("start")), _date((item or {}).get("end"))
+        form = self.form = QFormLayout(self)
         form.setContentsMargins(20, 18, 20, 14)
         form.setSpacing(10)
-        self.name = QLineEdit(station_name(station) if station else "")
+        if item and item.get("draft"):
+            note = _label(t("This date was moved on from last cycle and still needs checking. Saving confirms it."), "warning")
+            note.setWordWrap(True)
+            form.addRow(note)
+        self.name = QLineEdit(t(item["name"]) if item else "")
         self.name.setPlaceholderText(t("Such as Written exam"))
         form.addRow(t("Station name"), self.name)
-        self.tba = QCheckBox(t("Date to be announced"))
-        start = _date(station["date_start"]) if station else None
-        end = _date(station["date_end"]) if station else None
-        self.tba.setChecked(bool(station) and start is None)
-        form.addRow("", self.tba)
-        self.start = QDateEdit(QDate(*(start or on).timetuple()[:3]))
-        self.start.setCalendarPopup(True)
-        self.start.setDisplayFormat("yyyy-MM-dd")
-        form.addRow(t("Date"), self.start)
-        self.ranged = QCheckBox(t("Runs over several days"))
-        self.ranged.setChecked(bool(start and end and end != start))
-        form.addRow("", self.ranged)
-        self.end = QDateEdit(QDate(*(end or start or on).timetuple()[:3]))
-        self.end.setCalendarPopup(True)
-        self.end.setDisplayFormat("yyyy-MM-dd")
+        self.kind = QComboBox()
+        for kind, name in logic.KIND_NAMES.items():
+            self.kind.addItem(t(name), kind)
+        self.kind.setCurrentIndex(max(0, self.kind.findData((item or {}).get("kind", "custom"))))
+        self.kind.setToolTip(t("The kind helps match dates found in your files to this station."))
+        form.addRow(t("Kind"), self.kind)
+        self.mode = QComboBox()
+        for mode in DATE_MODES:
+            self.mode.addItem(t(DATE_MODE_NAMES[mode]), mode)
+        mode = "tba" if not start else "fuzzy" if (item or {}).get("fuzzy") in FUZZY else "range" if end and end != start else "day"
+        if item is None:
+            mode = "day"
+        self.mode.setCurrentIndex(DATE_MODES.index(mode))
+        form.addRow(t("Date"), self.mode)
+        self.start = _date_edit(start or on)
+        form.addRow(t("On"), self.start)
+        self.end = _date_edit(end or start or on)
         form.addRow(t("Until"), self.end)
-        self.time = QLineEdit(station.get("time", "") if station else "")
+        self.month = _date_edit(start or on, month_only=True)
+        form.addRow(t("Month"), self.month)
+        self.part = QComboBox()
+        for part in logic.FUZZY_PARTS:
+            self.part.addItem(t(FUZZY_NAMES[part]), part)
+        self.part.setCurrentIndex(max(0, self.part.findData((item or {}).get("fuzzy") or "mid")))
+        form.addRow(t("Part"), self.part)
+        times = QHBoxLayout()
+        self.time = QLineEdit((item or {}).get("time", ""))
         self.time.setPlaceholderText("9:00")
-        form.addRow(t("Time"), self.time)
-        self.note = QLineEdit(t(station["note"]) if station and station.get("note") else "")
+        self.end_time = QLineEdit((item or {}).get("end_time", ""))
+        self.end_time.setPlaceholderText("11:00")
+        times.addWidget(self.time)
+        times.addWidget(_label("–"))
+        times.addWidget(self.end_time)
+        self.times = QWidget()
+        self.times.setLayout(times)
+        times.setContentsMargins(0, 0, 0, 0)
+        form.addRow(t("Time (optional)"), self.times)
+        self.note = QLineEdit(t(item["note"]) if item and item.get("note") else "")
+        self.note.setPlaceholderText(t("Such as Bring two ID photos"))
         form.addRow(t("Note"), self.note)
+        self.hint = QLineEdit(t(item["hint"]) if item and item.get("hint") else "")
+        self.hint.setPlaceholderText(t("Such as Last cycle: Mar 14"))
+        form.addRow(t("Hint"), self.hint)
+        self.problem = _label("", "warning")
+        form.addRow(self.problem)
         buttons = QDialogButtonBox()
         buttons.addButton(t("Save"), QDialogButtonBox.AcceptRole).setObjectName("primary")
         buttons.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
-        if station:
+        if deletable:
             remove = buttons.addButton(t("Delete station"), QDialogButtonBox.DestructiveRole)
             remove.clicked.connect(self.delete)
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.check)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
-        self.tba.toggled.connect(self.sync)
-        self.ranged.toggled.connect(self.sync)
+        self.mode.currentIndexChanged.connect(self.sync)
         self.sync()
-        self.resize(380, self.sizeHint().height())
+        self.resize(420, self.sizeHint().height())
 
     def sync(self):
-        dated = not self.tba.isChecked()
-        self.start.setEnabled(dated)
-        self.ranged.setEnabled(dated)
-        self.end.setEnabled(dated and self.ranged.isChecked())
-        self.time.setEnabled(dated)
+        mode = self.mode.currentData()
+        for widget, shown in ((self.start, mode in ("day", "range")), (self.end, mode == "range"),
+                              (self.month, mode == "fuzzy"), (self.part, mode == "fuzzy"), (self.times, mode in ("day", "range"))):
+            self.form.setRowVisible(widget, shown)
+        self.problem.hide()
+        self.adjustSize()
+
+    def check(self):
+        for edit in (self.time, self.end_time):
+            if edit.isVisible() and edit.text().strip() and not logic._clock(edit.text()):
+                self.problem.setText(t("Times look like 9:00 or 14:30."))
+                self.problem.show()
+                return
+        if self.mode.currentData() == "range" and self.end.date() < self.start.date():
+            self.problem.setText(t("The last day comes before the first."))
+            self.problem.show()
+            return
+        self.accept()
 
     def delete(self):
         self.deleted = True
         self.accept()
 
     def values(self):
-        if self.tba.isChecked():
-            start = end = ""
-        else:
+        """The station in the template's shape."""
+        mode = self.mode.currentData()
+        start = end = at = until = fuzzy = ""
+        if mode in ("day", "range"):
             start = self.start.date().toString("yyyy-MM-dd")
-            end = self.end.date().toString("yyyy-MM-dd") if self.ranged.isChecked() else start
-        at = self.time.text().strip()
-        at = at if re.fullmatch(r"\d{1,2}:\d{2}", at) else ""
-        return {"name": self.name.text().strip(), "date_start": start, "date_end": end, "time": at, "note": self.note.text().strip()}
+            end = self.end.date().toString("yyyy-MM-dd") if mode == "range" else start
+            at, until = logic._clock(self.time.text()), logic._clock(self.end_time.text())
+        elif mode == "fuzzy":
+            fuzzy = self.part.currentData()
+            low, high = logic.fuzzy_range(self.month.date().year(), self.month.date().month(), fuzzy)
+            start, end = low.isoformat(), high.isoformat()
+        kind = self.kind.currentData()
+        name = kept(self.name.text(), self.original.get("name", "")) or logic.KIND_NAMES[kind]
+        return {"name": name, "kind": kind, "start": start, "end": end, "time": at, "end_time": until, "fuzzy": fuzzy,
+                "note": kept(self.note.text(), self.original.get("note", "")),
+                "hint": kept(self.hint.text(), self.original.get("hint", ""))}
+
+
+class TemplateDialog(QDialog):
+    """Edits a template: its name, cycle, colour, source note and stations, in order."""
+
+    def __init__(self, parent, tpl, on):
+        super().__init__(parent)
+        self.tpl = dict(tpl, stations=[dict(s) for s in tpl["stations"]])
+        self.on = on
+        self.restored = False
+        self.setWindowTitle(t("Edit template"))
+        self.setStyleSheet(STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 14)
+        layout.setSpacing(10)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.name = QLineEdit(t(tpl["name"]))
+        form.addRow(t("Template name"), self.name)
+        self.year = QLineEdit(t(tpl["year"]) if tpl.get("year") else "")
+        self.year.setPlaceholderText(t("Such as Class of 2028"))
+        form.addRow(t("Cycle"), self.year)
+        self.note = QLineEdit(t(tpl["note"]) if tpl.get("note") else "")
+        self.note.setPlaceholderText(t("Such as where the dates come from"))
+        form.addRow(t("Source"), self.note)
+        swatches = QHBoxLayout()
+        swatches.setSpacing(6)
+        self.color = tpl.get("color") or logic.COLORS[0]
+        self.swatches = []
+        for color in logic.COLORS:
+            swatch = QPushButton("")
+            swatch.setCheckable(True)
+            swatch.setFixedSize(24, 24)
+            swatch.setCursor(Qt.PointingHandCursor)
+            swatch.setProperty("color", color)
+            swatch.setStyleSheet(f"QPushButton {{ background:{color}; border:2px solid {BG}; border-radius:12px; }}"
+                                 f"QPushButton:checked {{ border:2px solid {TEXT}; }}")
+            swatch.setChecked(color.lower() == self.color.lower())
+            swatch.clicked.connect(lambda _=False, chosen=color: self.pick_color(chosen))
+            swatches.addWidget(swatch)
+            self.swatches.append(swatch)
+        swatches.addStretch()
+        form.addRow(t("Colour"), swatches)
+        layout.addLayout(form)
+        layout.addWidget(_label(t("Stations"), "section"))
+        self.list = QListWidget()
+        self.list.setObjectName("tlStations")
+        self.list.setMinimumHeight(220)
+        self.list.itemDoubleClicked.connect(lambda _: self.edit())
+        layout.addWidget(self.list, 1)
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        for text, action in (("Add station...", self.add), ("Edit...", self.edit), ("Move up", lambda: self.move(-1)),
+                             ("Move down", lambda: self.move(1)), ("Remove", self.remove)):
+            tool = QPushButton(t(text))
+            tool.setCursor(Qt.PointingHandCursor)
+            tool.clicked.connect(action)
+            tools.addWidget(tool)
+        tools.addStretch()
+        layout.addLayout(tools)
+        layout.addWidget(_label(t("Changing a template does not change routes already made from it."), "caption"))
+        buttons = QDialogButtonBox()
+        buttons.addButton(t("Save"), QDialogButtonBox.AcceptRole).setObjectName("primary")
+        buttons.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        if tpl.get("builtin") and tpl.get("overridden"):
+            restore = buttons.addButton(t("Restore default"), QDialogButtonBox.ResetRole)
+            restore.clicked.connect(self.restore)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.fill()
+        self.resize(520, 600)
+
+    def pick_color(self, color):
+        self.color = color
+        for swatch in self.swatches:
+            swatch.setChecked(swatch.property("color") == color)
+
+    def fill(self, select=None):
+        self.list.clear()
+        for item in self.tpl["stations"]:
+            when = short_date(as_station(item), self.on.year) if item["start"] else t("TBA")
+            row = QListWidgetItem(f"{t(item['name'])}    {when}")
+            row.setToolTip(" · ".join(t(text) for text in (item.get("note"), item.get("hint")) if text))
+            self.list.addItem(row)
+        if select is not None and 0 <= select < self.list.count():
+            self.list.setCurrentRow(select)
+
+    def add(self):
+        dialog = StationDialog(self, None, self.on)
+        if dialog.exec() == QDialog.Accepted:
+            at = self.list.currentRow() + 1 if self.list.currentRow() >= 0 else len(self.tpl["stations"])
+            self.tpl["stations"].insert(at, dialog.values())
+            self.fill(at)
+
+    def edit(self):
+        index = self.list.currentRow()
+        if index < 0:
+            return
+        dialog = StationDialog(self, self.tpl["stations"][index], self.on, deletable=True)
+        if dialog.exec() == QDialog.Accepted:
+            if dialog.deleted:
+                del self.tpl["stations"][index]
+            else:
+                self.tpl["stations"][index] = dialog.values()
+            self.fill(index)
+
+    def move(self, step):
+        index = self.list.currentRow()
+        other = index + step
+        if index < 0 or not 0 <= other < len(self.tpl["stations"]):
+            return
+        stations = self.tpl["stations"]
+        stations[index], stations[other] = stations[other], stations[index]
+        self.fill(other)
+
+    def remove(self):
+        index = self.list.currentRow()
+        if index >= 0:
+            del self.tpl["stations"][index]
+            self.fill(min(index, len(self.tpl["stations"]) - 1))
+
+    def restore(self):
+        self.restored = True
+        self.accept()
+
+    def result_template(self):
+        tpl = dict(self.tpl)
+        tpl["name"] = kept(self.name.text(), self.tpl["name"]) or self.tpl["name"]
+        tpl["year"] = kept(self.year.text(), self.tpl.get("year", ""))
+        tpl["note"] = kept(self.note.text(), self.tpl.get("note", ""))
+        tpl["color"] = self.color
+        return tpl
+
+
+class TemplateManager(QDialog):
+    """Every route template in one place: use, edit, export, hide or restore a built-in, delete one's own."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.setWindowTitle(t("Route templates"))
+        self.setStyleSheet(STYLE)
+        self.setAcceptDrops(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        top = QHBoxLayout()
+        top.addWidget(_label(t("Route templates"), "title"))
+        top.addStretch()
+        for text, action, name in (("Import...", page.choose_import, ""), ("New template", page.new_template, "primary")):
+            tool = QPushButton(t(text))
+            tool.setCursor(Qt.PointingHandCursor)
+            if name:
+                tool.setObjectName(name)
+            tool.clicked.connect(action)
+            top.addWidget(tool)
+        layout.addLayout(top)
+        hint = _label(t("Built-in templates can be edited and restored. Drop a .json file here to import one."), "caption")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        layout.addWidget(self.scroll, 1)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.button(QDialogButtonBox.Close).setText(t("Close window"))
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        self.rows = {}
+        self.fill()
+        self.resize(720, 620)
+
+    def fill(self):
+        holder = QWidget()
+        holder.setObjectName("content")
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 8, 0)
+        column.setSpacing(8)
+        self.rows = {}
+        found = logic.templates(self.page.host.core)
+        own = [tpl for tpl in found if not tpl["builtin"]]
+        column.addWidget(_label(t("Your templates") if own else t("Your templates: none yet"), "section"))
+        for tpl in own:
+            column.addWidget(self._row(tpl))
+        column.addSpacing(6)
+        column.addWidget(_label(t("Built-in"), "section"))
+        for tpl in found:
+            if tpl["builtin"]:
+                column.addWidget(self._row(tpl))
+        column.addStretch()
+        self.scroll.setWidget(holder)
+
+    def _row(self, tpl):
+        row = QFrame()
+        row.setObjectName("tlCard")
+        line = QHBoxLayout(row)
+        line.setContentsMargins(12, 8, 10, 8)
+        line.setSpacing(8)
+        swatch = QLabel()
+        swatch.setFixedSize(12, 28)
+        swatch.setStyleSheet(f"background:{tpl['color'] or ACCENT}; border-radius:4px;")
+        line.addWidget(swatch)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        words.addWidget(_label(t(tpl["name"]), "tlFound"))
+        facts = [t(tpl["year"])] if tpl.get("year") else []
+        facts.append(t("1 station") if len(tpl["stations"]) == 1 else t("{count} stations", count=len(tpl["stations"])))
+        if tpl["builtin"]:
+            facts.append(t("Hidden") if tpl["hidden"] else t("Edited") if tpl["overridden"] else t("As shipped"))
+        words.addWidget(_label(" · ".join(facts), "caption"))
+        line.addLayout(words, 1)
+        actions = [("Start a route", lambda: self.page.use_template(tpl, self)), ("Edit", lambda: self.page.edit_template(tpl, self)),
+                   ("Export", lambda: self.page.export_template(tpl))]
+        if tpl["builtin"]:
+            if tpl["overridden"]:
+                actions.append(("Restore default", lambda: self.page.restore_template(tpl, self)))
+            actions.append(("Show" if tpl["hidden"] else "Hide", lambda: self.page.toggle_hidden(tpl, self)))
+        else:
+            actions.append(("Delete", lambda: self.page.delete_template(tpl, self)))
+        for text, action in actions:
+            tool = QPushButton(t(text))
+            tool.setObjectName("quiet" if text != "Start a route" else "tlAdd")
+            tool.setCursor(Qt.PointingHandCursor)
+            tool.clicked.connect(action)
+            line.addWidget(tool)
+        self.rows[tpl["id"]] = row
+        return row
+
+    def dragEnterEvent(self, event):
+        self.page.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        self.page.dropEvent(event)
+
+
+class NewCycleDialog(QDialog):
+    """Next year's round of a route: same stations, dates cleared or moved on a year as a draft."""
+
+    def __init__(self, parent, route):
+        super().__init__(parent)
+        self.setWindowTitle(t("Start the next cycle"))
+        self.setStyleSheet(STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 14)
+        layout.setSpacing(10)
+        layout.addWidget(_label(t("Start the next {route} cycle", route=route_name(route)), "detailTitle"))
+        explain = _label(t("A new route with the same stations. Last cycle's dates stay on each station as a hint."), "hint")
+        explain.setWordWrap(True)
+        layout.addWidget(explain)
+        form = QFormLayout()
+        self.cycle = QLineEdit(logic.bump_year(t(route["cycle"])) if route.get("cycle") else "")
+        self.cycle.setPlaceholderText(t("Such as Class of 2028"))
+        form.addRow(t("Cycle"), self.cycle)
+        layout.addLayout(form)
+        self.empty = QRadioButton(t("Leave the dates empty, to fill in when the notice is out"))
+        self.shift = QRadioButton(t("Move every date on by one year as a draft, marked to confirm"))
+        self.empty.setChecked(True)
+        layout.addWidget(self.empty)
+        layout.addWidget(self.shift)
+        self.archive = QCheckBox(t("Archive the old route (hidden, not deleted)"))
+        self.archive.setChecked(True)
+        layout.addWidget(self.archive)
+        buttons = QDialogButtonBox()
+        buttons.addButton(t("Start"), QDialogButtonBox.AcceptRole).setObjectName("primary")
+        buttons.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(460, self.sizeHint().height())
 
 
 # ---------------------------------------------------------------- the page
@@ -951,7 +1348,14 @@ class Page(StudyPage):
         self.add_button.setObjectName("primary")
         self.add_button.setCursor(Qt.PointingHandCursor)
         self.add_button.clicked.connect(self.show_add_menu)
-        tools.addWidget(self.add_button)
+        first = QHBoxLayout()
+        first.setSpacing(6)
+        first.addWidget(self.add_button)
+        self.templates_button = QPushButton(t("Templates"))
+        self.templates_button.setCursor(Qt.PointingHandCursor)
+        self.templates_button.clicked.connect(self.open_templates)
+        first.addWidget(self.templates_button)
+        tools.addLayout(first)
         self.export_button = QPushButton(t("Save as picture"))
         self.export_button.setCursor(Qt.PointingHandCursor)
         self.export_button.clicked.connect(self.export_png)
@@ -1015,6 +1419,8 @@ class Page(StudyPage):
         self.scan_timer = QTimer(self)
         self.scan_timer.setSingleShot(True)
         self.scan_timer.timeout.connect(self.scan)
+        self.setAcceptDrops(True)
+        self.manager = None
 
     def _empty_state(self):
         box = QWidget()
@@ -1028,25 +1434,33 @@ class Page(StudyPage):
         hint.setWordWrap(True)
         hint.setFixedWidth(480)
         layout.addWidget(hint)
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
-        self.chip_rows = QVBoxLayout()
+        self.chip_box = QVBoxLayout()
+        self.chip_box.setSpacing(8)
+        layout.addLayout(self.chip_box)
+        return box
+
+    def fill_chips(self):
+        """The person's templates first, then the built-ins they have not hidden."""
+        while self.chip_box.count():
+            row = self.chip_box.takeAt(0).layout()
+            while row is not None and row.count():
+                widget = row.takeAt(0).widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
         row = None
-        for index, key in enumerate(logic.PRESET_ORDER):
+        for index, tpl in enumerate(logic.templates(self.host.core, include_hidden=False)):
             if index % 5 == 0:
                 row = QHBoxLayout()
                 row.setSpacing(8)
-                self.chip_rows.addLayout(row)
-            chip = QPushButton(t(logic.PRESETS[key]["name"]))
+                self.chip_box.addLayout(row)
+            chip = QPushButton(t(tpl["name"]))
             chip.setObjectName("tlChip")
             chip.setCursor(Qt.PointingHandCursor)
-            chip.clicked.connect(lambda _=False, preset=key: self.add_route(preset))
+            chip.clicked.connect(lambda _=False, chosen=tpl: self.add_route(chosen))
             row.addWidget(chip)
-        for layout_row in (self.chip_rows.itemAt(i).layout() for i in range(self.chip_rows.count())):
-            layout_row.addStretch()
-        chips.addLayout(self.chip_rows)
-        layout.addLayout(chips)
-        return box
+        for index in range(self.chip_box.count()):
+            self.chip_box.itemAt(index).layout().addStretch()
 
     # Data -----------------------------------------------------------
 
@@ -1058,6 +1472,8 @@ class Page(StudyPage):
         self.map.setVisible(bool(self.routes))
         self.empty.setVisible(not self.routes)
         self.export_button.setEnabled(bool(self.routes))
+        if not self.routes:
+            self.fill_chips()
         self.map.set_routes(self.routes, self.on, found, max(400, self.scroll.viewport().width()))
         self.holder.adjustSize()
         self.offers = logic.suggestions(self.host.core, self.routes, self.found, self.on) if self.found else []
@@ -1164,24 +1580,38 @@ class Page(StudyPage):
 
     def show_add_menu(self):
         menu = QMenu(self)
-        for key in logic.PRESET_ORDER:
-            action = menu.addAction(t(logic.PRESETS[key]["name"]))
-            action.triggered.connect(lambda _=False, preset=key: self.add_route(preset))
-        menu.addSeparator()
+        found = logic.templates(self.host.core, include_hidden=False)
+        for group in ([tpl for tpl in found if not tpl["builtin"]], [tpl for tpl in found if tpl["builtin"]]):
+            for tpl in group:
+                label = t(tpl["name"]) + (f"  \u00b7  {t(tpl['year'])}" if tpl.get("year") else "")
+                menu.addAction(label).triggered.connect(lambda _=False, chosen=tpl: self.add_route(chosen))
+            if group:
+                menu.addSeparator()
         menu.addAction(t("Blank route...")).triggered.connect(lambda: self.add_route("blank"))
+        menu.addAction(t("Templates...")).triggered.connect(self.open_templates)
+        archived = logic.routes(self.host.core, archived=True)
+        if archived:
+            shelf = menu.addMenu(t("Archived routes ({count})", count=len(archived)))
+            for route in archived:
+                label = route_name(route) + (f"  \u00b7  {t(route['cycle'])}" if route.get("cycle") else "")
+                shelf.addAction(label).triggered.connect(lambda _=False, chosen=route: self.unarchive(chosen))
         menu.exec(self.add_button.mapToGlobal(self.add_button.rect().bottomLeft()))
 
-    def add_route(self, preset):
+    def add_route(self, source):
+        """Starts a route from a template (a copy: editing the template later leaves it alone)."""
         name = None
-        if preset == "blank":
+        if source == "blank":
             name, accepted = QInputDialog.getText(self, t("New route"), t("Route name"))
             if not accepted or not name.strip():
                 return
-        route_id = logic.add_route(self.host.core, preset, name)
+        if isinstance(source, dict):
+            source = dict(source, name=t(source["name"]) if not source["builtin"] else source["name"])
+        route_id = logic.add_route(self.host.core, source, name)
         self.shown_once = False
         self.after_change()
         if self.isVisible():
             self.shown_once = True
+            self.scroll_to_today()
             self.map.draw_in()
             self.countdown.flip()
         added = next((r for r in self.routes if r["id"] == route_id), None)
@@ -1199,8 +1629,170 @@ class Page(StudyPage):
         if index < len(self.routes) - 1:
             menu.addAction(t("Move down")).triggered.connect(lambda: self._move(route, 1))
         menu.addSeparator()
+        menu.addAction(t("Start the next cycle...")).triggered.connect(lambda: self.new_cycle(route))
+        menu.addAction(t("Save as template...")).triggered.connect(lambda: self.save_route_as_template(route))
+        menu.addAction(t("Archive route")).triggered.connect(lambda: self.archive(route))
+        menu.addSeparator()
         menu.addAction(t("Delete route...")).triggered.connect(lambda: self.delete_route(route))
         menu.exec(position)
+
+    def new_cycle(self, route, dialog=None):
+        """Next year's round: same stations, last cycle's dates kept as hints, optionally moved on a year as a draft."""
+        dialog = dialog or NewCycleDialog(self, route)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        route_id = logic.start_new_cycle(self.host.core, route["id"], shift=dialog.shift.isChecked(),
+                                         archive=dialog.archive.isChecked(), hint_text=last_cycle_hint, cycle=dialog.cycle.text().strip())
+        self.shown_once = False
+        self.after_change()
+        if self.isVisible():
+            self.shown_once = True
+            self.scroll_to_today()
+            self.map.draw_in()
+        self.host.show_status(t("The next {route} cycle has begun", route=route_name(route)), 5)
+        fun.float_text(self.map, t("New cycle, new start"), color=ACCENT, size=17)
+        return route_id
+
+    def archive(self, route):
+        logic.set_archived(self.host.core, route["id"], True)
+        self.after_change()
+        self.host.show_status(t("Archived {route}. Bring it back from Add route.", route=route_name(route)), 6)
+
+    def unarchive(self, route):
+        logic.set_archived(self.host.core, route["id"], False)
+        self.after_change()
+
+    def save_route_as_template(self, route, keep_dates=None):
+        if keep_dates is None:
+            box = QMessageBox(self)
+            box.setWindowTitle(t("Save as template"))
+            box.setText(t("Keep this route's dates in the template?"))
+            box.setInformativeText(t("Dates change every year, so they can also be kept only as hints, such as Last cycle: Mar 14."))
+            keep = box.addButton(t("Keep the dates"), QMessageBox.AcceptRole)
+            hints = box.addButton(t("Only as hints"), QMessageBox.AcceptRole)
+            box.addButton(t("Cancel"), QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (keep, hints):
+                return None
+            keep_dates = box.clickedButton() is keep
+        tpl = logic.route_as_template(route, keep_dates, last_cycle_hint)
+        tpl["name"] = route_name(route)
+        tpl["year"] = t(tpl["year"]) if tpl.get("year") else ""
+        template_id = logic.save_template(self.host.core, tpl, self.taken_names())
+        self.template_saved()
+        return template_id
+
+    # Templates ------------------------------------------------------
+
+    def taken_names(self):
+        """Names a new template must not repeat: the built-ins as they read in this language."""
+        return {t(tpl["name"]) for tpl in logic.templates(self.host.core) if tpl["builtin"]}
+
+    def template_saved(self, where=None):
+        where = where or self
+        fun.stamp(where, t("Template saved"), color=FUN_RED, size=20)
+        self.host.show_status(t("Template saved"), 4)
+        if self.manager is not None:
+            self.manager.fill()
+        self.after_change()
+
+    def open_templates(self):
+        self.manager = TemplateManager(self)
+        try:
+            self.manager.exec()
+        finally:
+            self.manager = None
+        self.after_change()
+
+    def use_template(self, tpl, dialog=None):
+        if dialog is not None:
+            dialog.accept()
+        return self.add_route(tpl)
+
+    def new_template(self):
+        blank = {"id": "", "builtin": "", "preset": "blank", "name": t("New template"), "color": logic.COLORS[0],
+                 "year": "", "note": "", "made": "", "stations": [], "overridden": False}
+        return self.edit_template(blank, self.manager)
+
+    def edit_template(self, tpl, parent=None):
+        dialog = TemplateDialog(parent or self, tpl, self.on)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        if dialog.restored:
+            return self.restore_template(tpl, parent, ask=False)
+        result = dialog.result_template()
+        template_id = logic.save_template(self.host.core, result, self.taken_names() if not result["builtin"] else ())
+        self.template_saved(parent)
+        return template_id
+
+    def restore_template(self, tpl, parent=None, ask=True):
+        if ask and QMessageBox.question(parent or self, t("Restore default"),
+                                        t("Put {name} back as shipped? Your changes to it are lost.", name=t(tpl["name"]))) != QMessageBox.Yes:
+            return None
+        logic.restore_default(self.host.core, tpl["builtin"])
+        if self.manager is not None:
+            self.manager.fill()
+        self.after_change()
+        return tpl["id"]
+
+    def toggle_hidden(self, tpl, parent=None):
+        logic.set_hidden(self.host.core, tpl["builtin"], not tpl["hidden"])
+        if self.manager is not None:
+            self.manager.fill()
+        self.after_change()
+
+    def delete_template(self, tpl, parent=None):
+        if QMessageBox.question(parent or self, t("Delete template"),
+                                t("Delete the template {name}? Routes made from it stay.", name=t(tpl["name"]))) != QMessageBox.Yes:
+            return
+        logic.delete_template(self.host.core, tpl["id"])
+        if self.manager is not None:
+            self.manager.fill()
+        self.after_change()
+
+    def export_template(self, tpl, folder=None):
+        folder = folder or QFileDialog.getExistingDirectory(self.manager or self, t("Choose a folder for the template"))
+        if not folder:
+            return None
+        try:
+            path = logic.export_template(tpl, folder, t)
+        except OSError:
+            self.host.show_status(t("Could not save the template."), 6)
+            return None
+        self.host.show_status(t("Saved {name}", name=path.name), 6)
+        return path
+
+    def choose_import(self):
+        path, _ = QFileDialog.getOpenFileName(self.manager or self, t("Import a route template"), "", t("Route templates (*.json)"))
+        if path:
+            self.import_file(path)
+
+    def import_file(self, path):
+        """Adds a template from a .json file. A bad file is explained and changes nothing. Returns the new id or None."""
+        try:
+            raw = Path(path).read_bytes()[:logic.FILE_CAP + 1]
+            template_id = logic.import_template(self.host.core, raw, self.taken_names())
+        except logic.TemplateError as error:
+            QMessageBox.warning(self.manager or self, t("Import a route template"),
+                                t("{file} was not imported.", file=Path(path).name) + "\n" + t(str(error)))
+            return None
+        except OSError:
+            QMessageBox.warning(self.manager or self, t("Import a route template"), t("{file} could not be read.", file=Path(path).name))
+            return None
+        tpl = logic.template(self.host.core, template_id)
+        self.template_saved(self.manager)
+        self.host.show_status(t("Imported the template {name}", name=tpl["name"]), 5)
+        return template_id
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(url.toLocalFile().lower().endswith(".json") for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.toLocalFile().lower().endswith(".json"):
+                self.import_file(url.toLocalFile())
+        event.acceptProposedAction()
 
     def _move(self, route, step):
         logic.move_route(self.host.core, route["id"], step)
@@ -1238,6 +1830,15 @@ class Page(StudyPage):
         else:
             menu.addAction(t("Arrived")).triggered.connect(lambda: self.tick(route, station, True))
         menu.addAction(t("Edit station...")).triggered.connect(lambda: self.edit_station(route, station))
+        if station.get("draft"):
+            menu.addAction(t("Confirm this date")).triggered.connect(lambda: self.confirm(station))
+        index = next(i for i, s in enumerate(route["stations"]) if s["id"] == station["id"])
+        left = menu.addAction(t("Move left"))
+        left.setEnabled(logic.can_move_station(route["stations"], index, -1))
+        left.triggered.connect(lambda: self.move_station(station, -1))
+        right = menu.addAction(t("Move right"))
+        right.setEnabled(logic.can_move_station(route["stations"], index, 1))
+        right.triggered.connect(lambda: self.move_station(station, 1))
         if station["sources"]:
             file_id = station["sources"][0]["file_id"]
             menu.addAction(t("Open source file")).triggered.connect(lambda: self.host.open_file(file_id))
@@ -1263,23 +1864,31 @@ class Page(StudyPage):
         return None
 
     def edit_station(self, route, station):
-        dialog = StationDialog(self, route, station, self.on)
+        dialog = StationDialog(self, item_of(station) if station else None, self.on, deletable=station is not None)
         if dialog.exec() != QDialog.Accepted:
             return
         if dialog.deleted:
             self.delete_station(station)
             return
-        values = dialog.values()
+        self.save_station(route, station, dialog.values())
+
+    def save_station(self, route, station, values):
         if station is None:
-            logic.add_station(self.host.core, route["id"], values["name"] or t("New station"), "custom",
-                              values["date_start"], values["date_end"], values["time"], note=values["note"])
+            logic.add_station(self.host.core, route["id"], values["name"] or t("New station"), values["kind"], values["start"],
+                              values["end"], values["time"], values["end_time"], values["fuzzy"], values["note"], hint=values["hint"])
         else:
-            if values["name"] == station_name(station):
-                values["name"] = station["name"]  # Keep the preset's own name, so it follows the language.
-            if values["note"] == t(station["note"] or ""):
-                values["note"] = station["note"]
-            logic.update_station(self.host.core, station["id"], **values)
+            logic.update_station(self.host.core, station["id"], name=values["name"], kind=values["kind"], date_start=values["start"],
+                                 date_end=values["end"], time=values["time"], end_time=values["end_time"], fuzzy=values["fuzzy"],
+                                 note=values["note"], hint=values["hint"], draft=0)
         self.after_change()
+
+    def confirm(self, station):
+        logic.update_station(self.host.core, station["id"], draft=0)
+        self.after_change()
+
+    def move_station(self, station, step):
+        if logic.move_station(self.host.core, station["id"], step):
+            self.after_change()
 
     def delete_station(self, station):
         logic.delete_station(self.host.core, station["id"])

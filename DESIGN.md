@@ -90,6 +90,8 @@ Students are the first people the archive is shaped around (see [docs/users.md](
 
 **Suggestions wait for a click.** A checklist suggests which file is the ID card, an exam notice offers its dates, a version tree guesses which files are one document. None of it is applied until the person confirms, for the same reason the sidebar does not guess categories.
 
+**Built-in content is a starting point.** Requirements and dates change every year and differ by province, school and company, so every template, item, station and mark can be changed, and templates travel as small JSON files. A shipped date always says which cycle it belongs to, and a new cycle keeps last year's dates only as hints, never as facts.
+
 **Logic lives apart from Qt.** Each page keeps its rules in `study_<key>.py`, with no Qt import, so the same rules can serve the Mac and iPad versions.
 
 Chat apps are where most of a student's files arrive, so the archive looks for WeChat's and QQ's file folders by their known layout and offers to add them once. Only those file folders are read, never chat history. A download of hundreds of files is one arrival notice and then a count, at most once every 45 seconds. Roo can step away for an hour, because sharing a window in a meeting is not full screen and she cannot tell. Any folder can be kept from connected tools while staying searchable here.

@@ -46,6 +46,14 @@ The "Study kit" heading in the sidebar holds four pages for students, built arou
 - **Exam routes**: each exam or application becomes a metro line, its registration, payment, exam and review dates the stations, with a countdown to the next one. Labelled dates found in your notices (such as "笔试时间：2027年3月14日") are offered as stations and added only when you choose. The map can be saved as a picture.
 - **Year in files**: what a term or year of files adds up to: how many arrived and from where, saves after midnight, the most revised document, how much was ever opened, a duplicates check-up and a few playful titles. It exports as one tall picture, with numbers only unless you choose to include file names.
 
+**Requirements change every year, so everything is editable.**
+
+- **Checklists**: each item's name, requirement note, matching keywords and its expiry and stamp checks can be changed, and items can be reordered.
+- **Exam routes**: every station's date, time, part of the month, 待公布 state and note can be changed. When a cycle ends, "start a new cycle" keeps the stations, clears the dates, and keeps last year's dates as hints, or shifts them a year as drafts to confirm.
+- **Version trees**: marks can have your own names.
+- **Templates**: built-in templates can be edited, restored or hidden. Your own templates can be made from scratch or from a list or route, and editing a template never changes what was already made from it.
+- **Sharing**: templates export as `.checklist.json` or `.route.json` files that others import with a button or by dropping the file in. Import reads data only and explains a bad file without changing anything.
+
 The celebrations (stamps, confetti, a flipping countdown) live only on these pages, and Reduce motion shows the final frame straight away.
 
 

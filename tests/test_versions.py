@@ -294,6 +294,52 @@ class MarkAndExportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sv.mark(self.core, draft, "favourite", self.family.ids)
 
+    def test_custom_mark_is_set_moved_and_remembered(self):
+        draft, advisor = self.ids["论文终稿.md"], self.ids["论文-终稿-导师改2.md"]
+        label = sv.custom_label("  盲审版 ")
+        self.assertEqual(label, "custom:盲审版")
+        sv.mark(self.core, draft, label, self.family.ids, now=100)
+        sv.mark(self.core, draft, "custom:投递版-字节", self.family.ids, now=200)  # Replaces this version's mark.
+        sv.mark(self.core, advisor, "custom:盲审版", self.family.ids, now=300)
+        sv.mark(self.core, advisor, "custom:投递版-字节", self.family.ids, now=400)  # Moves it: one version per mark.
+        self.assertEqual({key: value["label"] for key, value in sv.marks(self.core).items()}, {advisor: "custom:投递版-字节"})
+        sv.mark(self.core, draft, "custom:盲审版", self.family.ids, now=500)
+        sv.mark(self.core, advisor, "review", self.family.ids)
+        self.assertEqual({key: sv.mark_text(value["label"]) for key, value in sv.marks(self.core).items()},
+                         {draft: "盲审版", advisor: "review"})
+        self.assertEqual(sv.mark_names(self.core), ["盲审版", "投递版-字节"])  # Most recently used first.
+        sv.remember_mark_name(self.core, "预答辩版", now=600)
+        self.assertEqual(sv.mark_names(self.core)[0], "预答辩版")
+        sv.forget_mark_name(self.core, "盲审版")
+        self.assertNotIn("盲审版", sv.mark_names(self.core))
+        self.assertEqual(sv.marks(self.core)[draft]["label"], "custom:盲审版")  # The version keeps its mark.
+        self.assertEqual(sv.mark_states(self.core)[draft]["state"], "same")
+        with self.assertRaises(ValueError):
+            sv.mark(self.core, draft, "custom:   ", self.family.ids)
+        self.assertEqual(len(sv.clean_mark_name("x" * 80)), sv.MAX_MARK_NAME)
+
+    def test_mark_colours_are_stable(self):
+        from theme import FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+        self.assertEqual(sv.mark_color("review"), FUN_RED)
+        names = ["盲审版", "预答辩版", "导师确认版", "投递版-字节", "投递版-腾讯", "开题版", "中期版", "Final for committee"]
+        colours = [sv.mark_color(sv.custom_label(name)) for name in names]
+        self.assertEqual(colours, [sv.mark_color(sv.custom_label(name)) for name in names])
+        self.assertTrue(set(colours) <= {FUN_GOLD, FUN_SKY, FUN_PINK, FUN_VIOLET})
+        self.assertGreater(len(set(colours)), 1)
+        self.assertEqual(sv.mark_color("custom:盲审版"), sv.mark_color(sv.custom_label(" 盲审版")))
+        # From the name alone: the same on every computer, not from Python's per-run hash.
+        import zlib
+        self.assertEqual(sv.mark_color("custom:盲审版"), sv.CUSTOM_COLORS[zlib.crc32("盲审版".encode("utf-8")) % 4])
+
+    def test_csv_uses_the_mark_text(self):
+        draft, advisor = self.ids["论文终稿.md"], self.ids["论文-终稿-导师改2.md"]
+        sv.mark(self.core, draft, "custom:预答辩版", self.family.ids)
+        sv.mark(self.core, advisor, "review", self.family.ids)
+        path = sv.export_timeline(self.family, Path(self.folder.name) / "out", "t.csv", marked=sv.marks(self.core), mark_names={"review": "送审版"})
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        self.assertEqual([line[5] for line in rows[1:]], ["预答辩版", "送审版"])
+
     def test_marks_go_with_the_file_record(self):
         draft = self.ids["论文终稿.md"]
         sv.mark(self.core, draft, "submitted", self.family.ids)
@@ -411,6 +457,33 @@ class QtSmokeTests(unittest.TestCase):
             self.assertIn("送审版", [line[5] for line in rows])
         page.unmark_version(target.id)
         self.assertNotIn(target.id, sv.marks(self.window.core))
+
+    def test_custom_marks_get_a_tag_not_the_circle(self):
+        self.fun.set_reduced(True)
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        page.show_family("简历")
+        byte = page.version_named("简历-字节.pdf")
+        page.select_versions(byte.id)
+        record = page.mark_custom(byte.id, "投递版-字节")
+        self.assertEqual(record["label"], "custom:投递版-字节")
+        self.assertNotIn(byte.id, page.canvas.circled())
+        self.assertEqual(page.canvas.marks[byte.id]["label"], "custom:投递版-字节")
+        self.assertIn("投递版-字节", sv.mark_names(self.window.core))
+        first = page.version_named("简历终版.pdf")
+        self.assertEqual(page.mark_custom(first.id, " 送审版 ")["label"], "review")  # The built-in's own words pick it.
+        self.assertEqual(page.canvas.circled(), [first.id])
+        page.mark_custom(first.id, "投递版-字节")  # Moved: the other version loses it.
+        self.assertNotIn(byte.id, page.marks)
+        self.assertEqual(page.marks[first.id]["label"], "custom:投递版-字节")
+        page.canvas.grab()
+        with tempfile.TemporaryDirectory() as out:
+            with open(page.export_to(out), encoding="utf-8-sig", newline="") as handle:
+                self.assertIn("投递版-字节", [line[5] for line in csv.reader(handle)])
+        page.forget_mark_name("投递版-字节")
+        self.assertNotIn("投递版-字节", sv.mark_names(self.window.core))
+        page.unmark_version(first.id)
 
     def test_intro_animation_runs_and_ends(self):
         self.window.select_place("study:versions")

@@ -15,9 +15,9 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -42,6 +42,25 @@ EDGE_GROW = .24  # Seconds a branch takes to reach its card.
 CARD_POP = .3
 CIRCLE_SECONDS = .55
 MARK_NAMES = {"review": "Review copy", "submitted": "Submitted copy", "current": "Current copy"}
+CIRCLED = "review"  # Only the copy sent for review gets the hand-drawn circle.
+
+
+def mark_display(label):
+    """A mark's words: a built-in in the interface language, or what the person typed."""
+    return sv.mark_text(label, {key: t(text) for key, text in MARK_NAMES.items()})
+
+
+def color_dot(color, size=12):
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QRectF(size * .2, size * .2, size * .6, size * .6))
+    p.end()
+    return QIcon(pixmap)
 
 
 def _font(size, bold=False):
@@ -152,7 +171,7 @@ class TreeCanvas(QWidget):
     def content_size(self):
         if not self.family:
             return QSize(400, 300)
-        reach = 150 if self.marks else 24  # Room for the tag beside a marked card, or a badge's overhang.
+        reach = 150 if self.circled() else 24  # Room for the tag beside a marked card, or a badge's overhang.
         width = PAD_X * 2 + (self.family.lanes - 1) * LANE_W + DOT_GAP + CARD_W + reach
         height = PAD_TOP + len(self.family.versions) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM
         return QSize(int(width), int(height))
@@ -202,6 +221,9 @@ class TreeCanvas(QWidget):
             return 0.0
         return self.appear_at(self.family.versions[-1]) + CARD_POP
 
+    def circled(self):
+        return [file_id for file_id, record in self.marks.items() if record.get("label") == CIRCLED]
+
     def set_family(self, family, marks, animate=True):
         self.family = family
         self.marks = marks or {}
@@ -211,7 +233,7 @@ class TreeCanvas(QWidget):
         self.final_numbers = {file_id: number for number, file_id in enumerate(finals, 1)} if len(finals) > 1 else {}
         self.circle_share = {}
         self.circle_from = {}
-        for file_id in self.marks:
+        for file_id in self.circled():
             version = family.version(file_id) if family else None
             if version:
                 self.circle_from[file_id] = max(self.appear_at(version) + CARD_POP, self.drawn_by() - .15)
@@ -268,7 +290,7 @@ class TreeCanvas(QWidget):
         for version in self.family.versions:
             self.paint_card(p, version)
         for version in self.family.versions:
-            if version.id in self.marks:
+            if version.id in self.circled():
                 self.paint_circle(p, version)
 
     def lane_color(self, version):
@@ -339,12 +361,13 @@ class TreeCanvas(QWidget):
         chip_w = 0.0
         chip, ink = "", None
         if record:
-            chip = t(MARK_NAMES.get(record["label"], record["label"]))
-            ink = QColor(WARNING if record.get("state") in ("changed", "missing") else FUN_RED)
+            chip = mark_display(record["label"])
+            ink = QColor(WARNING if record.get("state") in ("changed", "missing") else sv.mark_color(record["label"]))
         elif version.id in self.final_numbers:
             chip, ink = t("Final no. {count}", count=self.final_numbers[version.id]), QColor(FUN_GOLD)
         if chip:
             p.setFont(_font(11))
+            chip = QFontMetrics(p.font()).elidedText(chip, Qt.ElideRight, 118)
             chip_w = QFontMetrics(p.font()).horizontalAdvance(chip) + 14
             chip_rect = QRectF(inner.right() - chip_w, inner.top() - 1, chip_w, 18)
             p.setPen(QPen(ink, 1))
@@ -1010,15 +1033,37 @@ class Page(StudyPage):
         menu = QMenu(self)
         file_id = self.canvas.selected
         current = self.marks.get(file_id, {}).get("label")
-        for label in sv.LABELS:
-            choice = menu.addAction(t(MARK_NAMES[label]))
+        saved = sv.mark_names(self.host.core)
+        for label in (*sv.LABELS, *(sv.CUSTOM + name for name in saved)):
+            choice = menu.addAction(color_dot(sv.mark_color(label)), mark_display(label))
             choice.setCheckable(True)
             choice.setChecked(label == current)
             choice.triggered.connect(lambda checked=False, label=label: self.mark_version(file_id, label))
+        menu.addSeparator()
+        menu.addAction(t("New mark\u2026")).triggered.connect(lambda: self.ask_mark_name(file_id))
+        if saved:
+            forget = menu.addMenu(t("Forget a saved mark name"))
+            for name in saved:
+                forget.addAction(name).triggered.connect(lambda checked=False, name=name: self.forget_mark_name(name))
         if current:
-            menu.addSeparator()
             menu.addAction(t("Remove mark")).triggered.connect(lambda: self.unmark_version(file_id))
         menu.exec(self.mark_button.mapToGlobal(self.mark_button.rect().bottomLeft()))
+
+    def ask_mark_name(self, file_id):
+        name, ok = QInputDialog.getText(self, t("New mark"), t("Name this mark, for example a blind review copy or one per company."))
+        return self.mark_custom(file_id, name) if ok else None
+
+    def mark_custom(self, file_id, name):
+        """Marks with a name the person typed. Typing a built-in's wording picks that built-in."""
+        name = sv.clean_mark_name(name)
+        if not name:
+            return None
+        builtin = next((label for label, text in MARK_NAMES.items() if t(text).casefold() == name.casefold()), None)
+        return self.mark_version(file_id, builtin or sv.custom_label(name))
+
+    def forget_mark_name(self, name):
+        sv.forget_mark_name(self.host.core, name)
+        self.host.show_status(t("{name} is no longer offered. Versions already marked keep it.", name=name), 5)
 
     def mark_version(self, file_id, label):
         if not self.family or not self.family.version(file_id):
@@ -1029,6 +1074,7 @@ class Page(StudyPage):
             self.host.show_status(t("Could not read this file to mark it."), 5)
             return None
         record["state"] = "same"
+        label = record["label"]
         for other in self.family.ids:
             if other != file_id and self.marks.get(other, {}).get("label") == label:
                 self.marks.pop(other)
@@ -1036,10 +1082,15 @@ class Page(StudyPage):
         self.canvas.marks = self.family_marks()
         self.canvas.circle_from = {key: value for key, value in self.canvas.circle_from.items() if key in self.canvas.marks}
         self.canvas.setMinimumSize(self.canvas.content_size())
-        self.canvas.draw_circle(file_id)
+        if label == CIRCLED:
+            self.canvas.draw_circle(file_id)
+        else:
+            self.canvas.update()
+            rect = self.canvas.card(self.family.version(file_id))
+            fun.stamp(self.canvas, mark_display(label), QPointF(rect.right() - 54, rect.center().y() + 6), sv.mark_color(label), 16, -10)
         self.show_family_facts()
         when = dt.datetime.fromtimestamp(record["marked_at"]).strftime("%Y-%m-%d %H:%M")
-        self.host.show_status(t("Marked as {label}. SHA-256 {digest} kept, {time}.", label=t(MARK_NAMES[label]), digest=record["sha256"][:12] + "…", time=when), 8)
+        self.host.show_status(t("Marked as {label}. SHA-256 {digest} kept, {time}.", label=mark_display(label), digest=record["sha256"][:12] + "…", time=when), 8)
         self.host.roo_say(t("Fingerprint saved. If this file changes, you will know."), "happy", 4)
         return record
 

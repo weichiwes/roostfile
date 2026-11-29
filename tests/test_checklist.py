@@ -55,6 +55,9 @@ class ArchiveFixture(unittest.TestCase):
         logic.ensure_schema(self.core)
         for summary in logic.lists(self.core):
             logic.delete_list(self.core, summary["id"])
+        with self.core._write_lock, self.core._connect() as db:
+            db.execute("DELETE FROM study_checklist_templates")
+            db.execute("DELETE FROM study_checklist_hidden")
         self.files = by_name(self.core)
 
 
@@ -220,14 +223,261 @@ class MatchingTests(ArchiveFixture):
         self.assertTrue(logic.contains(logic.normal("AIGC 检测报告"), logic.normal("AIGC检测")))
 
     def test_a_transcript_without_a_stamp_is_flagged(self):
-        item = {"needs": ["盖章", "stamp"]}
+        item = {"check_stamp": True}
         self.assertFalse(logic.needs_missing(item, self.files["本科成绩单_盖章.pdf"]))
         self.assertTrue(logic.needs_missing(item, {"name": "成绩单.pdf"}, "本科生成绩单"))
-        self.assertFalse(logic.needs_missing({"needs": []}, {"name": "x.pdf"}))
+        self.assertFalse(logic.needs_missing({"check_stamp": False}, {"name": "x.pdf"}))
+        self.assertFalse(logic.needs_missing(item, {"name": "transcript stamped.pdf"}))
 
     def test_dropped_paths_map_to_archive_records(self):
         row = self.files["在读证明.pdf"]
         self.assertEqual(logic.file_ids_for_paths(self.core, [row["path"], "/nowhere/else.pdf"]), [row["id"]])
+
+
+ROUND_ONE_SCHEMA = """
+CREATE TABLE study_checklist_lists (id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_custom INTEGER NOT NULL DEFAULT 0,
+    template TEXT NOT NULL DEFAULT 'blank', course TEXT NOT NULL DEFAULT '', deadline TEXT NOT NULL DEFAULT '',
+    prefix TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, completed_at REAL);
+CREATE TABLE study_checklist_items (id INTEGER PRIMARY KEY, list_id INTEGER NOT NULL REFERENCES study_checklist_lists(id) ON DELETE CASCADE,
+    label TEXT NOT NULL, label_custom INTEGER NOT NULL DEFAULT 0, keywords TEXT NOT NULL DEFAULT '[]', needs TEXT NOT NULL DEFAULT '[]',
+    patterns TEXT NOT NULL DEFAULT '[]', position INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+CREATE TABLE study_checklist_files (item_id INTEGER NOT NULL REFERENCES study_checklist_items(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, added_at REAL NOT NULL, PRIMARY KEY (item_id, file_id));
+CREATE TABLE study_checklist_dismissed (item_id INTEGER NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (item_id, file_id));
+INSERT INTO study_checklist_lists VALUES (1, 'Civil service qualification review', 0, 'civil_review', '', '2026-12-26', '', 1, 0, NULL);
+INSERT INTO study_checklist_lists VALUES (2, '大学物理 复习包', 1, 'course_pack', '大学物理', '', '', 2, 0, NULL);
+INSERT INTO study_checklist_items VALUES (1, 1, 'ID card, both sides', 0, '["身份证"]', '[]', '[]', 1, 0);
+INSERT INTO study_checklist_items VALUES (2, 1, 'Transcript (stamped)', 0, '["成绩单"]', '["盖章", "stamp"]', '[]', 2, 0);
+INSERT INTO study_checklist_items VALUES (3, 2, 'Lecture slides', 0, '["课件"]', '[]', '["第\\\\s*\\\\d+\\\\s*[周章讲节课]"]', 1, 0);
+"""
+
+
+class MigrationTests(unittest.TestCase):
+    def test_round_one_lists_still_open_after_the_upgrade(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            core = ArchiveCore(folder)  # Opening already prepares the tables; start again from the old shape.
+            with core._write_lock, core._connect() as db:
+                for table in ("study_checklist_dismissed", "study_checklist_files", "study_checklist_items", "study_checklist_lists",
+                              "study_checklist_templates", "study_checklist_hidden"):
+                    db.execute(f"DROP TABLE IF EXISTS {table}")
+                db.executescript(ROUND_ONE_SCHEMA)
+            logic._ready.discard(str(core.db_path))
+            logic.ensure_schema(core)
+            civil = logic.get_list(core, 1)
+            self.assertEqual([item["label"] for item in civil["items"]], ["ID card, both sides", "Transcript (stamped)"])
+            self.assertEqual([item["check_stamp"] for item in civil["items"]], [0, 1], "the old stamp words became the toggle")
+            self.assertEqual([item["check_validity"] for item in civil["items"]], [1, 1])
+            self.assertEqual(civil["items"][0]["note"], "")
+            self.assertEqual(civil["deadline"], "2026-12-26")
+            course = logic.get_list(core, 2)
+            self.assertEqual(course["exam"], 1)
+            self.assertEqual(course["items"][0]["patterns"], [r"第\s*\d+\s*[周章讲节课]"])
+            logic._ready.discard(str(core.db_path))
+            logic.ensure_schema(core)  # Running it again changes nothing.
+            self.assertEqual(logic.get_list(core, 1)["items"][1]["check_stamp"], 1)
+
+
+class TemplateStoreTests(ArchiveFixture):
+    def test_a_shipped_template_can_be_edited_and_restored(self):
+        template = logic.get_template(self.core, "civil_review")
+        self.assertFalse(template["overridden"])
+        made_before = logic.create_list(self.core, "civil_review")
+        template["year"] = "2027"
+        template["note"] = "某省 2027 公告第 12 条"
+        template["items"][2] = dict(template["items"][2], label="证件照（蓝底）", note="JPG ≤200KB 蓝底", custom=True)
+        template["items"].append({"label": "政审表", "note": "复印件 2 份", "custom": True, "keywords": ["政审"]})
+        self.assertEqual(logic.save_template(self.core, template), "civil_review")
+        edited = logic.get_template(self.core, "civil_review")
+        self.assertTrue(edited["overridden"])
+        self.assertEqual((edited["year"], len(edited["items"])), ("2027", 9))
+        self.assertEqual(logic.template_title(edited, WORDS.get), "考公资格复审", "an unchanged name still follows the language")
+        made_after = logic.get_list(self.core, logic.create_list(self.core, "civil_review"))
+        self.assertEqual(made_after["total"], 9)
+        self.assertEqual(made_after["items"][2]["note"], "JPG ≤200KB 蓝底")
+        self.assertEqual(logic.display_label(made_after["items"][2], WORDS.get), "证件照（蓝底）")
+        self.assertEqual(logic.display_note(made_after["items"][4], WORDS.get), "一般要近 3 个月内开具")
+        self.assertEqual(logic.get_list(self.core, made_before)["total"], 8, "lists made earlier stay as they were")
+        logic.restore_default(self.core, "civil_review")
+        restored = logic.get_template(self.core, "civil_review")
+        self.assertFalse(restored["overridden"])
+        self.assertEqual(len(restored["items"]), 8)
+        self.assertEqual(logic.get_list(self.core, made_after["id"])["total"], 9, "restoring a template leaves lists alone")
+
+    def test_a_shipped_template_can_be_hidden_and_shown_again(self):
+        logic.set_hidden(self.core, "degree", True)
+        shown = [entry["ref"] for entry in logic.templates(self.core, include_hidden=False)]
+        self.assertNotIn("degree", shown)
+        everything = {entry["ref"]: entry for entry in logic.templates(self.core)}
+        self.assertTrue(everything["degree"]["hidden"])
+        logic.set_hidden(self.core, "degree", False)
+        self.assertIn("degree", [entry["ref"] for entry in logic.templates(self.core, include_hidden=False)])
+
+    def test_own_templates_come_first_and_can_be_renamed_and_deleted(self):
+        ref = logic.save_template(self.core, {"name": "某国企网申 2027", "year": "2027", "items": [
+            {"label": "简历（中文）", "note": "PDF，1 页", "keywords": ["简历"]}, {"label": "成绩单", "check_stamp": True}]})
+        self.assertTrue(ref.startswith("own:"))
+        self.assertEqual(logic.templates(self.core)[0]["ref"], ref)
+        template = logic.get_template(self.core, ref)
+        template["name"] = "某国企网申（秋招）"
+        self.assertEqual(logic.save_template(self.core, template), ref)
+        list_id = logic.create_list(self.core, ref)
+        state = logic.get_list(self.core, list_id)
+        self.assertEqual(logic.display_title(state, WORDS.get), "某国企网申（秋招）")
+        self.assertEqual([item["check_stamp"] for item in state["items"]], [0, 1])
+        logic.delete_template(self.core, ref)
+        self.assertIsNone(logic.get_template(self.core, ref))
+        self.assertEqual(logic.get_list(self.core, list_id)["total"], 2)
+        logic.delete_template(self.core, "civil_review")  # Shipped templates are hidden, never deleted.
+        self.assertIsNotNone(logic.get_template(self.core, "civil_review"))
+
+    def test_a_list_with_its_changes_becomes_a_template(self):
+        list_id = logic.create_list(self.core, "civil_review", deadline="2026-12-26")
+        items = logic.get_list(self.core, list_id)["items"]
+        logic.update_item(self.core, items[0]["id"], "身份证（正反面在一页）", "复印件 2 份", ["身份证", "ID card", " 身份证 "], True, False)
+        logic.update_item(self.core, items[1]["id"], items[1]["label"], items[1]["note"], items[1]["keywords"], False, False, custom=False)
+        logic.move_item(self.core, items[7]["id"], 0)
+        logic.remove_item(self.core, items[6]["id"])
+        state = logic.get_list(self.core, list_id)
+        self.assertEqual(state["items"][0]["label"], "Application form")
+        self.assertEqual(state["items"][1]["keywords"], ["身份证", "ID card"])
+        ref = logic.template_from_list(self.core, list_id, WORDS.get)
+        template = logic.get_template(self.core, ref)
+        self.assertEqual(template["name"], "考公资格复审 (2)", "a clash gets a number")
+        self.assertEqual([entry["label"] for entry in template["items"]][:2], ["Application form", "身份证（正反面在一页）"])
+        self.assertEqual(template["items"][1]["note"], "复印件 2 份")
+        self.assertFalse(template["items"][2]["check_validity"])
+        self.assertEqual(template["deadline"], "2026-12-26")
+        self.assertEqual(len(template["items"]), 7)
+
+    def test_a_template_deadline_is_a_date_or_days_from_today(self):
+        fixed = logic.save_template(self.core, {"name": "固定", "deadline": "2027-03-14", "items": []})
+        relative = logic.save_template(self.core, {"name": "相对", "deadline_days": 10, "items": []})
+        self.assertEqual(logic.get_list(self.core, logic.create_list(self.core, fixed))["deadline"], "2027-03-14")
+        self.assertEqual(logic.get_list(self.core, logic.create_list(self.core, relative, today=TODAY))["deadline"], "2026-12-09")
+        self.assertEqual(logic.get_list(self.core, logic.create_list(self.core, relative, deadline=dt.date(2027, 1, 1)))["deadline"], "2027-01-01")
+
+    def test_the_course_pack_still_asks_for_a_course(self):
+        self.assertTrue(logic.get_template(self.core, "course_pack")["asks_course"])
+        state = logic.get_list(self.core, logic.create_list(self.core, "course_pack", title="大学物理 复习包", course="大学物理"))
+        self.assertEqual(state["exam"], 1)
+        self.assertEqual(state["items"][0]["patterns"][0], r"第\s*\d+\s*[周章讲节课]")
+
+    def test_item_order_and_edits(self):
+        list_id = logic.create_list(self.core, "course_pack", course="大学物理")
+        items = logic.get_list(self.core, list_id)["items"]
+        logic.move_item(self.core, items[0]["id"], 99)
+        self.assertEqual([item["label"] for item in logic.get_list(self.core, list_id)["items"]],
+                         ["Past papers", "Exam scope", "Notes", "Lecture slides"])
+        logic.update_item(self.core, items[3]["id"], "手写笔记", "拍照也行", ["笔记"] + [f"w{n}" for n in range(60)], False, False)
+        item = logic.get_list(self.core, list_id)["items"][2]
+        self.assertEqual((item["label"], item["note"], item["label_custom"]), ("手写笔记", "拍照也行", 1))
+        self.assertEqual(len(item["keywords"]), logic.LIMITS["keywords"])
+        self.assertEqual(item["check_validity"], 0)
+
+
+class TemplateFileTests(ArchiveFixture):
+    def setUp(self):
+        super().setUp()
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+
+    def write(self, data, name="t.checklist.json"):
+        path = self.dir / name
+        path.write_text(data if isinstance(data, str) else __import__("json").dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def good(self, **changes):
+        data = {"roostfile": "checklist-template", "format": 1, "name": "考公资格复审（某省 2027）", "year": "2027",
+                "note": "来源：某省 2027 年公告", "made": "2026-11-29", "deadline": "2027-03-20",
+                "items": [{"label": "身份证正反面", "note": "复印在一页", "keywords": ["身份证"], "check_validity": False, "check_stamp": False},
+                          {"label": "本科成绩单", "note": "", "keywords": ["成绩单"], "check_validity": True, "check_stamp": True}]}
+        data.update(changes)
+        return data
+
+    def test_round_trip(self):
+        import json
+        path = logic.export_template(logic.get_template(self.core, "civil_review"), self.dir, WORDS.get, TODAY)
+        self.assertEqual(path.name, "考公资格复审.checklist.json")
+        again = logic.export_template(logic.get_template(self.core, "civil_review"), self.dir, WORDS.get, TODAY)
+        self.assertEqual(again.name, "考公资格复审 (2).checklist.json", "never overwrites")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((data["roostfile"], data["format"], data["made"]), ("checklist-template", 1, "2026-11-29"))
+        self.assertEqual(data["items"][0]["label"], "身份证正反面")
+        self.assertEqual(data["items"][4]["note"], "一般要近 3 个月内开具")
+        self.assertTrue(data["items"][5]["check_stamp"])
+        self.assertNotIn("patterns", data["items"][0])
+        ref = logic.import_template(self.core, path, WORDS.get)
+        imported = logic.get_template(self.core, ref)
+        self.assertEqual(imported["name"], "考公资格复审 (2)")
+        self.assertEqual([entry["label"] for entry in imported["items"]], [entry["label"] for entry in data["items"]])
+        self.assertEqual([entry["keywords"] for entry in imported["items"]], [entry["keywords"] for entry in data["items"]])
+        self.assertEqual([entry["check_stamp"] for entry in imported["items"]], [entry["check_stamp"] for entry in data["items"]])
+        course = logic.export_template(logic.get_template(self.core, "course_pack"), self.dir, WORDS.get, TODAY)
+        self.assertTrue(logic.get_template(self.core, logic.import_template(self.core, course, WORDS.get))["asks_course"])
+
+    def test_an_imported_template_makes_a_list(self):
+        ref = logic.import_template(self.core, self.write(self.good()), WORDS.get)
+        template = logic.get_template(self.core, ref)
+        self.assertEqual((template["name"], template["year"], template["deadline"]), ("考公资格复审（某省 2027）", "2027", "2027-03-20"))
+        state = logic.get_list(self.core, logic.create_list(self.core, ref))
+        self.assertEqual(state["deadline"], "2027-03-20")
+        self.assertEqual([(item["label"], item["note"], item["check_validity"], item["check_stamp"]) for item in state["items"]],
+                         [("身份证正反面", "复印在一页", 0, 0), ("本科成绩单", "", 1, 1)])
+        self.assertEqual(logic.import_template(self.core, self.write(self.good()), WORDS.get), "own:%d" % (int(ref[4:]) + 1))
+        self.assertEqual(logic.templates(self.core)[0]["name"], "考公资格复审（某省 2027） (2)")
+
+    def test_bad_files_are_refused_with_a_reason_and_change_nothing(self):
+        many = [{"label": f"第 {n} 项"} for n in range(101)]
+        cases = {
+            "not json": ("{oops", "not valid JSON"),
+            "list": ("[1, 2]", "not valid JSON"),
+            "route": (self.good(roostfile="route-template"), "route-template"),
+            "missing kind": (self.good(roostfile=None), "not a checklist template"),
+            "format": (self.good(format=2), "format 2"),
+            "format text": (self.good(format="1"), "format 1"),
+            "no name": (self.good(name="  "), "needs a name"),
+            "name type": (self.good(name=7), "name must be text"),
+            "huge name": (self.good(name="名" * 81), "name is longer than 80"),
+            "huge note": (self.good(note="注" * 301), "note is longer than 300"),
+            "items type": (self.good(items={"label": "x"}), "must be a list"),
+            "too many": (self.good(items=many), "at most 100 items"),
+            "item type": (self.good(items=["身份证"]), "Item 1 is not an item"),
+            "no label": (self.good(items=[{"note": "x"}]), "Item 1 needs a label"),
+            "huge label": (self.good(items=[{"label": "x" * 81}]), "Item 1: label is longer than 80"),
+            "huge item note": (self.good(items=[{"label": "x", "note": "x" * 301}]), "Item 1: note is longer than 300"),
+            "keyword type": (self.good(items=[{"label": "x", "keywords": "身份证"}]), "list of words"),
+            "huge keyword": (self.good(items=[{"label": "x", "keywords": ["k" * 31]}]), "keyword is longer than 30"),
+            "too many keywords": (self.good(items=[{"label": "x", "keywords": [f"k{n}" for n in range(41)]}]), "more than 40 keywords"),
+            "flag type": (self.good(items=[{"label": "x", "check_stamp": "yes"}]), "check_stamp must be true or false"),
+        }
+        before = len(logic.templates(self.core))
+        for name, (data, reason) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(logic.TemplateError) as caught:
+                    logic.import_template(self.core, self.write(data), WORDS.get)
+                self.assertIn(reason, str(caught.exception))
+                self.assertIn(caught.exception.message, WORDS, "the reason can be shown in Chinese")
+        big = self.dir / "big.checklist.json"
+        big.write_bytes(b" " * (logic.MAX_FILE_BYTES + 1))
+        with self.assertRaises(logic.TemplateError):
+            logic.import_template(self.core, big)
+        with self.assertRaises(logic.TemplateError):
+            logic.import_template(self.core, self.dir / "missing.json")
+        self.assertEqual(len(logic.templates(self.core)), before)
+
+    def test_bad_dates_are_dropped_not_refused(self):
+        for value in ("2027-02-30", "next spring", 20270320, "2027/03/20"):
+            with self.subTest(value=value):
+                template = logic.parse_template(self.good(deadline=value))
+                self.assertEqual(template["deadline"], "")
+        self.assertEqual(logic.parse_template(self.good(year=2027))["year"], "2027")
+        self.assertEqual(logic.parse_template(self.good(deadline_days=7, deadline=""))["deadline_days"], 7)
+        self.assertIsNone(logic.parse_template(self.good(deadline_days=-3))["deadline_days"])
+
+    def test_every_reason_has_chinese(self):
+        for message in logic.ERRORS:
+            self.assertIn(message, WORDS)
 
 
 class ExpiryTests(unittest.TestCase):
@@ -428,7 +678,7 @@ class PageTests(unittest.TestCase):
         from PySide6.QtTest import QTest
         import page_checklist
         self.assertTrue(self.page.isVisible())
-        self.assertIs(self.page.stack.currentWidget(), self.page.start)
+        self.assertIs(self.page.stack.currentWidget(), self.page.start_scroll)
         self.assertEqual(len(self.page.start.tiles), 6)
         self.page.new_list("civil_review")
         self.app.processEvents()
@@ -520,6 +770,137 @@ class PageTests(unittest.TestCase):
         self.assertTrue(self.page.card.gold_shown)
         self.assertEqual(self.page.card.title.text(), "大学物理 复习包")
         self.assertEqual(self.page.card.grab().isNull(), False)
+
+    def later(self, action, ms=60):
+        """Acts on a dialog once its exec() is running, the way a person would."""
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(ms, action)
+
+    def test_the_item_editor(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        import page_checklist
+        self.page.new_list("civil_review")
+        transcript = self.cell("Transcript (stamped)").item
+
+        def edit():
+            editor = self.page.editor
+            self.assertEqual(editor.label.text(), "本科成绩单（盖章）")
+            self.assertEqual(editor.note.text(), "教务处盖章")
+            self.assertTrue(editor.stamp.isChecked())
+            editor.note.setText("教务处盖章，复印件 2 份")
+            editor.keywords.entry.setText("成绩证明")
+            QTest.keyClick(editor.keywords.entry, Qt.Key_Return)
+            editor.keywords.entry.textEdited.emit("学业成绩，")
+            editor.keywords.remove("成绩表")
+            editor.validity.setChecked(False)
+            editor.accept()
+
+        self.later(edit)
+        value = self.page.edit_item(transcript["id"])
+        self.assertTrue(value["custom"])
+        item = self.cell("本科成绩单（盖章）").item  # Changed, so now the person's own words.
+        self.assertEqual(item["note"], "教务处盖章，复印件 2 份")
+        self.assertEqual(item["keywords"], ["成绩单", "本科成绩", "transcript", "成绩证明", "学业成绩"])
+        self.assertEqual((item["check_validity"], item["check_stamp"]), (0, 1))
+        cell = self.cell("本科成绩单（盖章）")
+        self.assertEqual(cell.note.text(), "教务处盖章，复印件 2 份")
+        self.assertFalse(cell.note.isHidden())
+
+        # Leaving a shipped label alone keeps it shipped, so it still follows the language.
+        photo = self.cell("ID photo").item
+        self.later(lambda: self.page.editor.accept())
+        self.assertFalse(self.page.edit_item(photo["id"])["custom"])
+        self.assertEqual(self.cell("ID photo").item["label_custom"], 0)
+
+        # Reordering: the menu's move, and dragging one slot onto another.
+        self.page.move_item(photo["id"], 0)
+        self.assertEqual(self.page.state["items"][0]["label"], "ID photo")
+        from PySide6.QtCore import QByteArray, QMimeData, QPointF
+        from PySide6.QtGui import QDropEvent
+        mime = QMimeData()
+        mime.setData(page_checklist.ITEM_MIME, QByteArray(str(photo["id"]).encode()))
+        target = self.page.card.cells[self.page.state["items"][3]["id"]]
+        target.dropEvent(QDropEvent(QPointF(20, 20), Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.wait(30)
+        self.assertEqual(self.page.state["items"][3]["label"], "ID photo")
+
+    def test_the_template_editor_and_manager(self):
+        import page_checklist
+
+        def edit():
+            editor = self.page.editor
+            self.assertIn("改模板不会影响已经建好的清单", " ".join(label.text() for label in editor.findChildren(page_checklist.QLabel)))
+            self.assertEqual(editor.list.count(), 8)
+            editor.year.setText("2027")
+            editor.list.setCurrentRow(7)
+            editor.shift(-1)
+            editor.items.append({"label": "政审表", "note": "复印件 2 份", "custom": True, "keywords": ["政审"],
+                                 "check_validity": True, "check_stamp": True})
+            editor.fill()
+            editor.mode.setCurrentIndex(2)
+            editor.days.setValue(21)
+            editor.accept()
+
+        self.later(edit)
+        self.assertEqual(self.page.edit_template("civil_review"), "civil_review")
+        template = logic.get_template(self.window.core, "civil_review")
+        self.assertTrue(template["overridden"])
+        self.assertEqual(template["year"], "2027")
+        self.assertEqual([entry["label"] for entry in template["items"]][6:], ["Application form", "CET-4/6 score report", "政审表"])
+        self.assertEqual(template["deadline_days"], 21)
+        self.assertFalse(template["name_custom"])
+
+        def manage():
+            manager = self.page.manager
+            rows = manager.findChildren(page_checklist.TemplateRow)
+            self.assertEqual(len(rows), 6)
+            manager.run(self.page.hide_template, "degree", True)
+            manager.run(self.page.restore_template, "civil_review")
+            manager.accept()
+
+        self.later(manage)
+        self.page.manage_templates()
+        self.assertFalse(logic.get_template(self.window.core, "civil_review")["overridden"])
+        names = [tile.template["ref"] for tile in self.page.start.tiles]
+        self.assertNotIn("degree", names)
+        self.assertEqual(len(names), 5)
+
+    def test_import_through_the_page_and_a_list_from_it(self):
+        import json
+        import page_checklist
+        from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt
+        from PySide6.QtGui import QDropEvent
+        good = self.base / "某省考 2027.checklist.json"
+        good.write_text(json.dumps({"roostfile": "checklist-template", "format": 1, "name": "某省考 2027 复审", "year": "2027",
+                                    "note": "来源：某省 2027 年公告", "items": [
+                                        {"label": "身份证正反面", "note": "复印在一页", "keywords": ["身份证"]},
+                                        {"label": "学信网备案表", "note": "有效期覆盖复审当天", "keywords": ["学信网"], "check_validity": True}]},
+                                   ensure_ascii=False), encoding="utf-8")
+        bad = self.base / "坏的.checklist.json"
+        bad.write_text('{"roostfile": "route-template", "format": 1}', encoding="utf-8")
+        with patch.object(page_checklist.QMessageBox, "warning") as warned:
+            self.assertEqual(self.page.import_templates([str(bad)]), [])
+            warned.assert_called_once()
+            self.assertIn("route-template", warned.call_args[0][2])
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(good))])
+        self.page.dropEvent(QDropEvent(QPointF(40, 40), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.wait(50)
+        first = self.page.start.tiles[0].template
+        self.assertEqual(first["name"], "某省考 2027 复审")
+        self.assertEqual(len(self.page.start.tiles), 7)
+        self.page.new_list(first["ref"])
+        self.assertEqual(self.page.card.title.text(), "某省考 2027 复审")
+        cell = self.cell("学信网备案表")
+        self.assertEqual(cell.note.text(), "有效期覆盖复审当天")
+        self.assertEqual(self.live(cell, page_checklist.SuggestionRow)[0].entry["row"]["name"], "学信网学历电子注册备案表.pdf")
+        exported = self.page.export_template(first["ref"], folder=str(self.base / "out"))
+        self.assertEqual(exported.name, "某省考 2027 复审.checklist.json")
+        saved = self.page.save_list_as_template.__func__  # The list menu's "Save as template", without its editor.
+        with patch.object(self.page, "edit_template"):
+            ref = saved(self.page)
+        self.assertEqual(logic.get_template(self.window.core, ref)["name"], "某省考 2027 复审 (2)")
 
     def test_lists_live_in_the_rail_and_survive_a_new_window(self):
         first = self.page.new_list("job_kit")

@@ -24,11 +24,13 @@ import re
 import threading
 import time
 import unicodedata
+import zlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from core import VERSIONED_EXTS
+from theme import FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
 
 # Thresholds were tuned on the study demo (study_demo.py) and on the cases below:
 # 简历终版 / 简历终版(2) / 简历-字节 belong together, 简历_英文 does not (different
@@ -44,6 +46,8 @@ BOILERPLATE_BASES = 4  # A line found in this many unrelated documents is a head
 MAX_TEXT = 20_000  # The opening 20,000 characters say enough about kinship.
 MAX_HASH_BYTES = 512 * 1024 * 1024
 LABELS = ("review", "submitted", "current")
+CUSTOM = "custom:"  # A mark the person named themselves is stored as custom:<name>.
+MAX_MARK_NAME = 24
 
 _CN_NUM = "0-9一二三四五六七八九十"
 _SEP = r"[\s_\-–—.·、,，+]*"
@@ -642,6 +646,11 @@ def ensure_schema(core):
                 marked_at REAL NOT NULL,
                 path TEXT NOT NULL DEFAULT ''
             )""")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS study_versions_names (
+                name TEXT PRIMARY KEY,
+                used_at REAL NOT NULL
+            )""")
 
 
 def marks(core) -> dict:
@@ -653,9 +662,12 @@ def marks(core) -> dict:
 def mark(core, file_id, label, family_ids=(), now=None) -> dict:
     """Marks a version and records the SHA-256 of its bytes and the time.
 
-    One version per label in a family: marking another as current takes the label off the last.
+    label is one of LABELS or custom_label(name). One version per label in a family:
+    marking another as current takes the label off the last. A custom name is remembered.
     """
-    if label not in LABELS:
+    if is_custom(label):
+        label = custom_label(label[len(CUSTOM):])
+    elif label not in LABELS:
         raise ValueError(label)
     ensure_schema(core)
     row = core.get_file(file_id)
@@ -671,7 +683,73 @@ def mark(core, file_id, label, family_ids=(), now=None) -> dict:
             db.execute(f"DELETE FROM study_versions_marks WHERE label=? AND file_id IN ({','.join('?' * len(others))})", [label, *others])
         db.execute("INSERT OR REPLACE INTO study_versions_marks(file_id,label,sha256,size,mtime,marked_at,path) VALUES(?,?,?,?,?,?,?)",
                    tuple(record.values()))
+        if is_custom(label):
+            _remember(db, mark_text(label), record["marked_at"])
     return record
+
+
+def clean_mark_name(name) -> str:
+    """A name someone typed for a mark: trimmed, single spaces, at most MAX_MARK_NAME characters."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(name or ""))).strip()[:MAX_MARK_NAME].strip()
+
+
+def custom_label(name) -> str:
+    name = clean_mark_name(name)
+    if not name:
+        raise ValueError("A mark needs a name.")
+    return CUSTOM + name
+
+
+def is_custom(label) -> bool:
+    return str(label).startswith(CUSTOM)
+
+
+def mark_text(label, names=None) -> str:
+    """What a mark says: a built-in's wording from names, or the person's own words."""
+    if is_custom(label):
+        return label[len(CUSTOM):]
+    return (names or {}).get(label, label)
+
+
+# Built-in marks keep their colour; a named one gets one from the playful set, the same
+# every time and on every computer, because it comes from the name itself.
+MARK_COLORS = {"review": FUN_RED, "submitted": FUN_GOLD, "current": FUN_SKY}
+CUSTOM_COLORS = (FUN_GOLD, FUN_SKY, FUN_PINK, FUN_VIOLET)
+
+
+def mark_color(label) -> str:
+    if label in MARK_COLORS:
+        return MARK_COLORS[label]
+    return CUSTOM_COLORS[zlib.crc32(mark_text(label).casefold().encode("utf-8")) % len(CUSTOM_COLORS)]
+
+
+def _remember(db, name, now):
+    db.execute("INSERT INTO study_versions_names(name,used_at) VALUES(?,?) "
+               "ON CONFLICT(name) DO UPDATE SET used_at=excluded.used_at", (name, now))
+
+
+def mark_names(core) -> list:
+    """Mark names the person made up before, most recently used first, to offer again."""
+    ensure_schema(core)
+    with core._connect() as db:
+        return [row["name"] for row in db.execute("SELECT name FROM study_versions_names ORDER BY used_at DESC, name")]
+
+
+def remember_mark_name(core, name, now=None) -> str:
+    name = clean_mark_name(name)
+    if not name:
+        raise ValueError("A mark needs a name.")
+    ensure_schema(core)
+    with core._write_lock, core._connect() as db:
+        _remember(db, name, time.time() if now is None else now)
+    return name
+
+
+def forget_mark_name(core, name):
+    """Takes a name off the list offered next time. Versions already marked with it keep their mark."""
+    ensure_schema(core)
+    with core._write_lock, core._connect() as db:
+        db.execute("DELETE FROM study_versions_names WHERE name=?", (clean_mark_name(name),))
 
 
 def unmark(core, file_id):
@@ -722,7 +800,7 @@ def timeline_rows(family: Family, marked=None, mark_names=None, hashes=None):
             except OSError:
                 digest = ""
         record = marked.get(version.id)
-        label = mark_names.get(record["label"], record["label"]) if record else ""
+        label = mark_text(record["label"], mark_names) if record else ""
         rows.append([
             version.name, version.folder or "/", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(version.mtime)),
             version.size, digest, label, "" if version.changed is None else version.changed,

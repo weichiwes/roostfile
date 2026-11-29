@@ -14,13 +14,13 @@ import html
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QCalendarWidget, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
+    QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 import fun
@@ -33,6 +33,7 @@ from theme import (
 
 CARD_FILL = "#121310"  # A shade above the page, so the card's punched notches show.
 CELL_MIN = 250
+ITEM_MIME = "application/x-roostfile-checklist-item"
 CELL_GAP = 12
 SHY = ("Still missing this one", "This slot is still empty", "Waiting to be found")
 REASONS = {
@@ -49,6 +50,12 @@ STROKES = {
     "x": '<path d="M6 6l12 12M18 6 6 18"/>',
     "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
     "calendar": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    "layers": '<path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/>',
+    "import": '<path d="M12 3v12m0 0-4-4m4 4 4-4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
+    "up": '<path d="m6 15 6-6 6 6"/>',
+    "down": '<path d="m6 9 6 6 6-6"/>',
+    "edit": '<path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m14 6 4 4"/>',
+    "trash": '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
 }
 
 
@@ -68,6 +75,7 @@ def push(text, callback=None, glyph=None, name="quiet", tip=""):
     widget = QPushButton(str(text).replace("&", "&&"))
     widget.setObjectName(name)
     widget.setCursor(Qt.PointingHandCursor)
+    widget.setAutoDefault(False)  # In a dialog, Enter in a field must not press the first button it finds.
     if glyph:
         widget.setIcon(make_icon(glyph, "#1C2A20" if name == "primary" else TEXT_2, 16))
         widget.setIconSize(QSize(16, 16))
@@ -98,7 +106,11 @@ def date_text(moment, today):
 
 
 def is_exam(state):
-    return state.get("template") == "course_pack"
+    return bool(state.get("exam")) or state.get("template") == "course_pack"
+
+
+def is_template_file(path):
+    return str(path).lower().endswith(".json")
 
 
 class ElidedLabel(QLabel):
@@ -422,6 +434,10 @@ class ItemCell(QWidget):
         self.more.setStyleSheet("padding:0;")
         head.addWidget(self.more, 0, Qt.AlignTop)
         outer.addLayout(head)
+        self.note = text_label("", size=12, color=TEXT_3, wrap=True)
+        self.note.setContentsMargins(32, 0, 0, 0)
+        outer.addWidget(self.note)
+        self.press = None
         self.body = QVBoxLayout()
         self.body.setSpacing(8)
         outer.addLayout(self.body)
@@ -441,6 +457,9 @@ class ItemCell(QWidget):
     def set_item(self, item, suggestions, notes):
         self.item = item
         self.title.setText(self.page.label_of(item))
+        note = logic.display_note(item, t)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
         while self.body.count():
             entry = self.body.takeAt(0)
             if entry.widget():
@@ -510,8 +529,14 @@ class ItemCell(QWidget):
 
     def show_menu(self):
         menu = QMenu(self)
-        menu.addAction(t("Rename item…"), lambda: self.page.rename_item(self.item["id"]))
+        menu.addAction(t("Edit item…"), lambda: self.page.edit_item(self.item["id"]))
         menu.addAction(t("Add another file…") if self.item["files"] else t("Find in the archive…"), lambda: self.page.pick_for(self.item["id"]))
+        menu.addSeparator()
+        index = self.item["number"] - 1
+        up = menu.addAction(t("Move up"), lambda: self.page.move_item(self.item["id"], index - 1))
+        up.setEnabled(index > 0)
+        down = menu.addAction(t("Move down"), lambda: self.page.move_item(self.item["id"], index + 1))
+        down.setEnabled(index < len(self.page.state["items"]) - 1 if self.page.state else False)
         menu.addSeparator()
         menu.addAction(t("Remove item"), lambda: self.page.remove_item(self.item["id"]))
         menu.exec(self.more.mapToGlobal(QPoint(0, self.more.height())))
@@ -520,8 +545,33 @@ class ItemCell(QWidget):
     def contextMenuEvent(self, event):
         self.show_menu()
 
+    # Dragging a slot by its heading moves it within the list.
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and event.position().y() < 44:
+            self.press = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.press is None or (event.position().toPoint() - self.press).manhattanLength() < QApplication.startDragDistance():
+            return
+        self.press = None
+        mime = QMimeData()
+        mime.setData(ITEM_MIME, QByteArray(str(self.item["id"]).encode()))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        picture = self.grab()
+        drag.setPixmap(picture.scaledToWidth(max(1, picture.width() // 2), Qt.SmoothTransformation))
+        drag.setHotSpot(QPoint(16, 12))
+        drag.exec(Qt.MoveAction)
+
+    def mouseReleaseEvent(self, event):
+        self.press = None
+        super().mouseReleaseEvent(event)
+
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+        mime = event.mimeData()
+        if mime.hasFormat(ITEM_MIME) or mime.hasUrls():
             self.drop_hover = True
             self.update()
             event.acceptProposedAction()
@@ -533,8 +583,18 @@ class ItemCell(QWidget):
     def dropEvent(self, event):
         self.drop_hover = False
         self.update()
-        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
-        if paths:
+        mime = event.mimeData()
+        if mime.hasFormat(ITEM_MIME):
+            event.acceptProposedAction()
+            moved = int(bytes(mime.data(ITEM_MIME)).decode() or 0)
+            if moved and moved != self.item["id"]:
+                QTimer.singleShot(0, lambda: self.page.move_item(moved, self.item["number"] - 1))
+            return
+        paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        if paths and all(is_template_file(path) for path in paths):
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.page.import_templates(paths))
+        elif paths:
             event.acceptProposedAction()
             self.page.drop_on(self.item["id"], paths)
 
@@ -738,6 +798,7 @@ class StampCard(QWidget):
         menu = QMenu(self)
         menu.addAction(t("Rename list…"), self.page.rename_list)
         menu.addAction(t("Set exam date…") if is_exam(state) else t("Set deadline…"), self.page.edit_deadline)
+        menu.addAction(t("Save as template…"), self.page.save_list_as_template)
         menu.addSeparator()
         menu.addAction(t("Delete list…"), self.page.delete_list)
         menu.exec(self.more.mapToGlobal(QPoint(0, self.more.height())))
@@ -835,15 +896,14 @@ class RailCard(QWidget):
 
 
 class TemplateTile(QWidget):
-    def __init__(self, page, key):
+    def __init__(self, page, template):
         super().__init__()
-        self.page, self.key = page, key
+        self.page, self.template = page, template
         self.hover = False
         self.setFixedHeight(128)
         self.setMinimumWidth(220)
         self.setCursor(Qt.PointingHandCursor)
-        spec = logic.TEMPLATES[key]
-        self.setToolTip(t(spec["blurb"]))
+        self.setToolTip(template_blurb(template))
 
     def enterEvent(self, event):
         self.hover = True
@@ -855,12 +915,19 @@ class TemplateTile(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.page.new_list(self.key)
+            self.page.new_list(self.template["ref"])
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction(t("Edit template…"), lambda: self.page.edit_template(self.template["ref"]))
+        menu.addAction(t("Export…"), lambda: self.page.export_template(self.template["ref"]))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        spec = logic.TEMPLATES[self.key]
+        template = self.template
         box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         pen = QPen(QColor(TEXT_3 if self.hover else HAIRLINE_STRONG), 1.2)
         if not self.hover:
@@ -869,9 +936,11 @@ class TemplateTile(QWidget):
         p.setPen(pen)
         p.setBrush(QColor(RAISED) if self.hover else Qt.NoBrush)
         p.drawRoundedRect(box, 12, 12)
-        count = len(spec["items"])
+        count = len(template["items"])
         x = box.left() + 18
-        for index in range(min(count, 9) or 1):
+        badge = t("Mine") if not template.get("builtin") else t("Edited") if template.get("overridden") else ""
+        room = box.width() - 36 - (fun_width(badge) + 10 if badge else 0)
+        for index in range(min(count, 9, max(1, int(room // 19))) or 1):
             center = QPointF(x + index * 19 + 7, box.top() + 24)
             dash = QPen(QColor(HAIRLINE_STRONG), 1.1)
             dash.setStyle(Qt.CustomDashLine)
@@ -883,16 +952,46 @@ class TemplateTile(QWidget):
                 p.setPen(QPen(QColor(TEXT_3), 1.2))
                 p.drawLine(center + QPointF(-3, 0), center + QPointF(3, 0))
                 p.drawLine(center + QPointF(0, -3), center + QPointF(0, 3))
-        if self.hover and count:
+        if badge:
+            p.setFont(fun.font(11))
+            width = p.fontMetrics().horizontalAdvance(badge) + 14
+            pill = QRectF(box.right() - width - 14, box.top() + 15, width, 18)
+            p.setPen(QPen(QColor(ACCENT), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(pill, 9, 9)
+            p.drawText(pill, Qt.AlignCenter, badge)
+        elif self.hover and count:
             fun.draw_stamp(p, QPointF(box.right() - 44, box.top() + 30), t("GOT IT"), FUN_RED, 11, -14, .85)
         p.setPen(QColor(TEXT))
         p.setFont(fun.font(15))
-        p.drawText(QRectF(x, box.top() + 44, box.width() - 36, 24), Qt.AlignLeft | Qt.AlignVCenter, t(logic.template_name(self.key)))
+        width = int(box.width() - 36)
+        p.drawText(QRectF(x, box.top() + 44, width, 24), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(logic.template_title(template, t), Qt.ElideRight, width))
         p.setPen(QColor(TEXT_3))
         p.setFont(fun.font(12))
-        p.drawText(QRectF(x, box.top() + 70, box.width() - 36, 34), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, t(spec["blurb"]))
+        p.drawText(QRectF(x, box.top() + 70, width, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(template_blurb(template), Qt.ElideRight, width))
         if count:
-            p.drawText(QRectF(x, box.bottom() - 24, box.width() - 36, 18), Qt.AlignLeft | Qt.AlignVCenter, t("{count} items", count=count))
+            p.drawText(QRectF(x, box.bottom() - 24, width, 18), Qt.AlignLeft | Qt.AlignVCenter, template_meta(template))
+
+
+def fun_width(text, size=11):
+    """How wide a badge is, before there is a painter to ask."""
+    from PySide6.QtGui import QFontMetrics
+    return QFontMetrics(fun.font(size)).horizontalAdvance(text) + 14
+
+
+def template_blurb(template):
+    if template.get("note"):
+        return template["note"]
+    return t(template["blurb"]) if template.get("blurb") else ""
+
+
+def template_meta(template):
+    parts = [t("{count} items", count=len(template["items"]))]
+    if template.get("year"):
+        parts.insert(0, template["year"])
+    return " · ".join(parts)
 
 
 class HeroCard(QWidget):
@@ -983,13 +1082,27 @@ class StartView(QWidget):
         self.grid = QGridLayout(self.holder)
         self.grid.setSpacing(12)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.tiles = [TemplateTile(page, key) for key in logic.TEMPLATE_ORDER]
+        self.tiles = []
         row.addWidget(self.holder, 6)
         row.addStretch(1)
         outer.addLayout(row)
+        links = QHBoxLayout()
+        links.addStretch(1)
+        links.addWidget(push(t("Templates…"), page.manage_templates, glyph="layers"))
+        links.addWidget(push(t("Import a template…"), page.import_templates, glyph="import"))
+        links.addStretch(1)
+        outer.addSpacing(6)
+        outer.addLayout(links)
         outer.addStretch(2)
         self.columns = 0
-        self.place(3)
+
+    def set_templates(self, templates):
+        """The person's own templates first, then the shipped ones that are not hidden."""
+        for tile in self.tiles:
+            tile.deleteLater()
+        self.tiles = [TemplateTile(self.page, template) for template in templates]
+        self.columns = 0
+        self.place(3 if self.width() >= 760 or not self.width() else 2)
 
     def place(self, columns):
         if columns == self.columns:
@@ -1044,6 +1157,458 @@ class DateDialog(QDialog):
             return None
         chosen = self.calendar.selectedDate()
         return dt.date(chosen.year(), chosen.month(), chosen.day())
+
+
+class FlowLayout(QLayout):
+    """Lays widgets out in lines, wrapping like words: for keyword chips."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self.entries = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self.entries.append(item)
+
+    def count(self):
+        return len(self.entries)
+
+    def itemAt(self, index):
+        return self.entries[index] if 0 <= index < len(self.entries) else None
+
+    def takeAt(self, index):
+        return self.entries.pop(index) if 0 <= index < len(self.entries) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for entry in self.entries:
+            size = size.expandedTo(entry.minimumSize())
+        return size
+
+    def _arrange(self, rect, measure):
+        x, y, line = rect.x(), rect.y(), 0
+        gap = self.spacing()
+        for entry in self.entries:
+            hint = entry.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line > 0:
+                x, y, line = rect.x(), y + line + gap, 0
+            if not measure:
+                entry.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + gap
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
+
+class Chip(QWidget):
+    def __init__(self, editor, word):
+        super().__init__()
+        self.word = word
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 2, 3, 2)
+        layout.setSpacing(2)
+        layout.addWidget(text_label(word, size=12, color=TEXT_2))
+        drop = push("", lambda: editor.remove(word), glyph="x", tip=t("Remove"))
+        drop.setFixedSize(20, 20)
+        drop.setIconSize(QSize(12, 12))
+        drop.setStyleSheet("padding:0; border:none;")
+        layout.addWidget(drop)
+        self.setObjectName("keywordChip")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"QWidget#keywordChip {{ border:1px solid {HAIRLINE_STRONG}; border-radius:12px; background:{RAISED}; }}")
+
+
+class ChipEditor(QWidget):
+    """Keywords as chips: type a word and press Enter (or a comma) to add it, x to take it away."""
+
+    def __init__(self, words):
+        super().__init__()
+        self.list = list(words)
+        self.flow = FlowLayout(self)
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText(t("Add a keyword"))
+        self.entry.setFixedWidth(150)
+        self.entry.returnPressed.connect(self.take_entry)
+        self.entry.textEdited.connect(self._split)
+        self.build()
+
+    def build(self):
+        while self.flow.count():
+            entry = self.flow.takeAt(0)
+            if entry.widget() and entry.widget() is not self.entry:
+                entry.widget().deleteLater()
+        for word in self.list:
+            self.flow.addWidget(Chip(self, word))
+        self.flow.addWidget(self.entry)
+        self.updateGeometry()
+
+    def _split(self, text):
+        if text and text[-1] in ",，、;；":
+            self.entry.setText(text[:-1])
+            self.take_entry()
+
+    def take_entry(self):
+        word = self.entry.text().strip()
+        self.entry.clear()
+        if word and word.casefold() not in {other.casefold() for other in self.list} and len(self.list) < logic.LIMITS["keywords"]:
+            self.list.append(word[:logic.LIMITS["keyword"]])
+            self.build()
+
+    def remove(self, word):
+        if word in self.list:
+            self.list.remove(word)
+            self.build()
+
+    def words(self):
+        self.take_entry()
+        return list(self.list)
+
+
+def shown_label(entry):
+    """What an item is called on screen: shipped labels are translated, a person's own are kept as typed."""
+    custom = entry.get("custom", entry.get("label_custom"))
+    return entry["label"] if custom else t(entry["label"])
+
+
+def shown_note(entry):
+    custom = entry.get("custom", entry.get("label_custom"))
+    note = entry.get("note") or ""
+    return note if custom or not note else t(note)
+
+
+class ItemEditor(QDialog):
+    """Everything about one item: its name, the requirement, what to look for, and what to check."""
+
+    def __init__(self, parent, entry):
+        super().__init__(parent)
+        self.entry = dict(entry)
+        self.setWindowTitle(t("Edit item"))
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 16)
+        layout.setSpacing(8)
+        layout.addWidget(text_label(t("Item name"), "caption"))
+        self.label = QLineEdit(shown_label(entry))
+        self.label.setMaxLength(logic.LIMITS["label"])
+        layout.addWidget(self.label)
+        layout.addSpacing(4)
+        layout.addWidget(text_label(t("Requirement"), "caption"))
+        self.note = QLineEdit(shown_note(entry))
+        self.note.setMaxLength(logic.LIMITS["note"])
+        self.note.setPlaceholderText(t("Such as: issued in the last 3 months, 2 copies, JPG under 200 KB on blue"))
+        layout.addWidget(self.note)
+        layout.addSpacing(4)
+        layout.addWidget(text_label(t("Keywords to look for in names and text"), "caption"))
+        self.keywords = ChipEditor(entry.get("keywords", []))
+        layout.addWidget(self.keywords)
+        layout.addSpacing(4)
+        self.validity = QCheckBox(t("Check the validity date"))
+        self.validity.setChecked(bool(entry.get("check_validity", True)))
+        layout.addWidget(self.validity)
+        self.stamp = QCheckBox(t("Check for a stamp"))
+        self.stamp.setChecked(bool(entry.get("check_stamp")))
+        layout.addWidget(self.stamp)
+        layout.addStretch(1)
+        layout.addSpacing(8)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(push(t("Cancel"), self.reject, name="button"))
+        self.save = push(t("Save"), self.accept, name="primary")
+        buttons.addWidget(self.save)
+        layout.addLayout(buttons)
+        self.label.textChanged.connect(lambda text: self.save.setEnabled(bool(text.strip())))
+
+    def value(self):
+        """The edited item. A shipped label and note left as they were stay shipped, so they follow the language."""
+        label, note = self.label.text().strip(), self.note.text().strip()
+        was_custom = bool(self.entry.get("custom", self.entry.get("label_custom")))
+        unchanged = not was_custom and label == shown_label(self.entry) and note == shown_note(self.entry)
+        return {"label": self.entry["label"] if unchanged else label,
+                "note": (self.entry.get("note") or "") if unchanged else note,
+                "custom": not unchanged, "keywords": self.keywords.words(),
+                "check_validity": self.validity.isChecked(), "check_stamp": self.stamp.isChecked(),
+                "patterns": self.entry.get("patterns", [])}
+
+
+class TemplateEditor(QDialog):
+    """A template's name, year, note, deadline and items, in order."""
+
+    def __init__(self, parent, template):
+        super().__init__(parent)
+        self.template = dict(template)
+        self.items = [dict(entry) for entry in template.get("items", [])]
+        self.setWindowTitle(t("Edit template"))
+        self.setMinimumSize(620, 600)
+        self.setStyleSheet(f"QDateEdit, QSpinBox {{ background:{RAISED}; color:{TEXT}; border:1px solid {HAIRLINE}; border-radius:6px; padding:4px 8px; }}"
+                           f"QDateEdit::drop-down, QSpinBox::up-button, QSpinBox::down-button {{ border:none; width:16px; }}")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 16)
+        layout.setSpacing(8)
+        top = QGridLayout()
+        top.setHorizontalSpacing(10)
+        top.setVerticalSpacing(6)
+        top.addWidget(text_label(t("Template name"), "caption"), 0, 0)
+        top.addWidget(text_label(t("Year"), "caption"), 0, 1)
+        self.name = QLineEdit(logic.template_title(template, t))
+        self.name.setMaxLength(logic.LIMITS["name"])
+        top.addWidget(self.name, 1, 0)
+        self.year = QLineEdit(template.get("year", ""))
+        self.year.setMaxLength(logic.LIMITS["year"])
+        self.year.setPlaceholderText("2027")
+        self.year.setFixedWidth(110)
+        top.addWidget(self.year, 1, 1)
+        top.setColumnStretch(0, 1)
+        layout.addLayout(top)
+        layout.addWidget(text_label(t("Note"), "caption"))
+        self.note = QLineEdit(template.get("note", ""))
+        self.note.setMaxLength(logic.LIMITS["note"])
+        self.note.setPlaceholderText(t("Such as where the requirements come from"))
+        layout.addWidget(self.note)
+        when = QHBoxLayout()
+        when.setSpacing(8)
+        when.addWidget(text_label(t("Deadline"), "caption"))
+        self.mode = QComboBox()
+        self.mode.addItems([t("No date"), t("A fixed date"), t("Days after the list is made")])
+        when.addWidget(self.mode)
+        self.date = QDateEdit()
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("yyyy-MM-dd")
+        fixed = logic._date(template.get("deadline"))
+        self.date.setDate(fixed or dt.date.today() + dt.timedelta(days=30))
+        when.addWidget(self.date)
+        self.days = QSpinBox()
+        self.days.setRange(0, 3650)
+        self.days.setValue(int(template.get("deadline_days") or 14))
+        self.days.setSuffix(t(" days"))
+        when.addWidget(self.days)
+        when.addStretch(1)
+        layout.addLayout(when)
+        self.mode.currentIndexChanged.connect(self._mode)
+        self.mode.setCurrentIndex(1 if fixed else 2 if template.get("deadline_days") is not None else 0)
+        self._mode()
+        self.course = QCheckBox(t("Ask for a course name when a list is made"))
+        self.course.setChecked(bool(template.get("asks_course")))
+        layout.addWidget(self.course)
+        layout.addSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(text_label(t("Items"), size=14, color=TEXT))
+        head.addStretch(1)
+        head.addWidget(text_label(t("Drag to reorder"), "caption"))
+        layout.addLayout(head)
+        self.list = QListWidget()
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setDefaultDropAction(Qt.MoveAction)
+        self.list.setStyleSheet(f"QListWidget {{ border:1px solid {HAIRLINE}; border-radius:8px; padding:4px; }}"
+                                f"QListWidget::item {{ padding:7px 6px; border-bottom:1px solid {HAIRLINE}; }}"
+                                f"QListWidget::item:selected {{ background:{RAISED_HOVER}; color:{TEXT}; }}")
+        self.list.itemDoubleClicked.connect(lambda *_: self.edit_selected())
+        self.list.model().rowsMoved.connect(lambda *_: self._take_order())
+        layout.addWidget(self.list, 1)
+        tools = QHBoxLayout()
+        tools.setSpacing(4)
+        tools.addWidget(push(t("Add item"), self.add, glyph="plus"))
+        tools.addWidget(push(t("Edit"), self.edit_selected, glyph="edit"))
+        tools.addWidget(push("", lambda: self.shift(-1), glyph="up", tip=t("Move up")))
+        tools.addWidget(push("", lambda: self.shift(1), glyph="down", tip=t("Move down")))
+        tools.addStretch(1)
+        tools.addWidget(push(t("Remove"), self.remove, glyph="trash"))
+        layout.addLayout(tools)
+        layout.addWidget(text_label(t("Lists already made from this template stay as they are."), "caption"))
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(push(t("Cancel"), self.reject, name="button"))
+        self.save = push(t("Save template"), self.accept, name="primary")
+        buttons.addWidget(self.save)
+        layout.addLayout(buttons)
+        self.name.textChanged.connect(lambda text: self.save.setEnabled(bool(text.strip())))
+        self.fill()
+
+    def _mode(self, *_):
+        self.date.setVisible(self.mode.currentIndex() == 1)
+        self.days.setVisible(self.mode.currentIndex() == 2)
+
+    def fill(self, select=None):
+        self.list.clear()
+        for number, entry in enumerate(self.items, 1):
+            checks = [t("validity") if entry.get("check_validity", True) else "", t("stamp") if entry.get("check_stamp") else ""]
+            second = " · ".join(part for part in (shown_note(entry), *checks) if part)
+            row = QListWidgetItem(f"{number:02d}   {shown_label(entry)}" + (f"\n       {second}" if second else ""))
+            row.setData(Qt.UserRole, id(entry))
+            self.list.addItem(row)
+        if select is not None and self.items:
+            self.list.setCurrentRow(max(0, min(select, len(self.items) - 1)))
+
+    def _take_order(self):
+        by_id = {id(entry): entry for entry in self.items}
+        self.items = [by_id[self.list.item(row).data(Qt.UserRole)] for row in range(self.list.count())]
+        QTimer.singleShot(0, lambda: self.fill(self.list.currentRow()))
+
+    def add(self):
+        if len(self.items) >= logic.LIMITS["items"]:
+            return
+        dialog = ItemEditor(self, {"label": "", "note": "", "custom": True, "keywords": [], "check_validity": True, "check_stamp": False})
+        if dialog.exec() and dialog.label.text().strip():
+            entry = dialog.value()
+            entry["keywords"] = entry["keywords"] or logic.label_keywords(entry["label"])
+            self.items.append(entry)
+            self.fill(len(self.items) - 1)
+
+    def edit_selected(self):
+        row = self.list.currentRow()
+        if 0 <= row < len(self.items):
+            dialog = ItemEditor(self, self.items[row])
+            if dialog.exec():
+                self.items[row] = dialog.value()
+                self.fill(row)
+
+    def shift(self, step):
+        row = self.list.currentRow()
+        target = row + step
+        if 0 <= row < len(self.items) and 0 <= target < len(self.items):
+            self.items[row], self.items[target] = self.items[target], self.items[row]
+            self.fill(target)
+
+    def remove(self):
+        row = self.list.currentRow()
+        if 0 <= row < len(self.items):
+            del self.items[row]
+            self.fill(row)
+
+    def value(self):
+        template = dict(self.template)
+        name = self.name.text().strip()
+        if template.get("builtin") and not template.get("name_custom") and name == logic.template_title(self.template, t):
+            template["name_custom"] = False
+        else:
+            template["name"], template["name_custom"] = name, True
+        template["year"] = self.year.text().strip()
+        template["note"] = self.note.text().strip()
+        mode = self.mode.currentIndex()
+        chosen = self.date.date()
+        template["deadline"] = dt.date(chosen.year(), chosen.month(), chosen.day()).isoformat() if mode == 1 else ""
+        template["deadline_days"] = self.days.value() if mode == 2 else None
+        template["asks_course"] = self.course.isChecked()
+        template["items"] = self.items
+        return template
+
+
+class TemplateRow(QWidget):
+    def __init__(self, manager, template):
+        super().__init__()
+        self.template = template
+        page = manager.page
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 8, 4, 8)
+        layout.setSpacing(6)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        title = ElidedLabel(logic.template_title(template, t), 14, TEXT_3 if template.get("hidden") else TEXT, Qt.ElideRight)
+        words.addWidget(title)
+        state = t("Mine") if not template.get("builtin") else t("Hidden") if template.get("hidden") else \
+            t("Shipped, edited") if template.get("overridden") else t("Shipped")
+        words.addWidget(ElidedLabel(" · ".join(part for part in (state, template_meta(template), template.get("note", "")) if part),
+                                    12, TEXT_3, Qt.ElideRight))
+        layout.addLayout(words, 1)
+        ref = template["ref"]
+        layout.addWidget(push(t("Edit"), lambda: manager.run(page.edit_template, ref), glyph="edit"))
+        layout.addWidget(push(t("Export…"), lambda: page.export_template(ref), glyph="export"))
+        if template.get("builtin"):
+            if template.get("overridden"):
+                layout.addWidget(push(t("Restore default"), lambda: manager.run(page.restore_template, ref)))
+            layout.addWidget(push(t("Show") if template.get("hidden") else t("Hide"),
+                                  lambda: manager.run(page.hide_template, ref, not template.get("hidden"))))
+        else:
+            layout.addWidget(push(t("Delete…"), lambda: manager.run(page.delete_template, ref), glyph="trash"))
+
+
+class TemplateManager(QDialog):
+    """Every template in one place: shipped ones to edit, hide or restore; one's own to edit, share or delete."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.setWindowTitle(t("Templates"))
+        self.setMinimumSize(720, 560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 16)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        heading = text_label(t("Templates"), "title")
+        head.addWidget(heading)
+        head.addStretch(1)
+        head.addWidget(push(t("New template"), lambda: self.run(page.new_template), glyph="plus", name="button"))
+        head.addWidget(push(t("Import…"), lambda: self.run(page.import_templates), glyph="import", name="button"))
+        layout.addLayout(head)
+        layout.addWidget(text_label(t("Requirements change each year and by place. Edit any template, or share one as a file."), "hint", wrap=True))
+        self.rows_holder = QWidget()
+        self.rows_holder.setObjectName("holder")
+        self.rows = QVBoxLayout(self.rows_holder)
+        self.rows.setContentsMargins(0, 0, 8, 0)
+        self.rows.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.rows_holder)
+        layout.addWidget(scroll, 1)
+        foot = QHBoxLayout()
+        foot.addWidget(text_label(t("Drop a .checklist.json file here to import it."), "caption"))
+        foot.addStretch(1)
+        foot.addWidget(push(t("Done"), self.accept, name="primary"))
+        layout.addLayout(foot)
+        self.setAcceptDrops(True)
+        self.fill()
+
+    def fill(self):
+        while self.rows.count():
+            entry = self.rows.takeAt(0)
+            if entry.widget():
+                entry.widget().deleteLater()
+        own = [entry for entry in logic.templates(self.page.core) if not entry.get("builtin")]
+        shipped = [entry for entry in logic.templates(self.page.core) if entry.get("builtin")]
+        for heading, group in ((t("My templates"), own), (t("Shipped templates"), shipped)):
+            if not group:
+                continue
+            label = text_label(heading, "section")
+            label.setContentsMargins(4, 12, 0, 4)
+            self.rows.addWidget(label)
+            for template in group:
+                self.rows.addWidget(TemplateRow(self, template))
+                line = QWidget()
+                line.setFixedHeight(1)
+                line.setStyleSheet(f"background:{HAIRLINE};")
+                self.rows.addWidget(line)
+        self.rows.addStretch(1)
+
+    def run(self, action, *args):
+        """Runs a page action from here, then shows the list as it now is."""
+        result = action(*args, parent=self)
+        self.fill()
+        return result
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(is_template_file(url.toLocalFile()) for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if is_template_file(url.toLocalFile())]
+        if paths:
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.run(self.page.import_templates, paths))
 
 
 class PickDialog(QDialog):
@@ -1117,6 +1682,9 @@ class Page(StudyPage):
         self.cache = {}
         self.cache_key = None
         self.fixed_today = None  # Tests and screenshots pin the date.
+        self.manager = None
+        self.editor = None
+        self.setAcceptDrops(True)  # A template file dropped anywhere on the page is imported.
         self.compact = False  # A narrow page shows the lists as rings only.
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 6, 0, 0)
@@ -1130,6 +1698,9 @@ class Page(StudyPage):
         self.new_button = push(t("New checklist"), self.show_new_menu, glyph="plus")
         self.new_button.setStyleSheet("text-align:left; padding:7px 9px;")
         rail.addWidget(self.new_button)
+        self.templates_button = push(t("Templates…"), self.manage_templates, glyph="layers")
+        self.templates_button.setStyleSheet("text-align:left; padding:7px 9px;")
+        rail.addWidget(self.templates_button)
         rail.addSpacing(6)
         self.rail_list = QVBoxLayout()
         self.rail_list.setSpacing(2)
@@ -1179,6 +1750,8 @@ class Page(StudyPage):
             self.rail_scroll.setFixedWidth(64 if compact else 226)
             self.new_button.setText("" if compact else t("New checklist"))
             self.new_button.setToolTip(t("New checklist") if compact else "")
+            self.templates_button.setText("" if compact else t("Templates…"))
+            self.templates_button.setToolTip(t("Templates…") if compact else "")
             for card in self.rail_cards:
                 card.update()
 
@@ -1216,7 +1789,7 @@ class Page(StudyPage):
             for row in item["files"]:
                 body = bodies.get(row["id"], "")
                 found = notes.setdefault(row["id"], [])
-                status = logic.expiry_status(logic.parse_expiry(body), today, state.get("deadline"))
+                status = logic.expiry_status(logic.parse_expiry(body), today, state.get("deadline")) if item.get("check_validity", 1) else None
                 if status:
                     when = date_text(status["date"], today)
                     if status["state"] == "expired":
@@ -1276,6 +1849,7 @@ class Page(StudyPage):
         self.build_rail()
         if self.current_id is None:
             self.state = None
+            self.start.set_templates(logic.templates(self.core, include_hidden=False))
             self.stack.setCurrentWidget(self.start_scroll)
             self.rail_scroll.setVisible(False)
         else:
@@ -1332,23 +1906,146 @@ class Page(StudyPage):
 
     def show_new_menu(self):
         menu = QMenu(self)
-        for key in logic.TEMPLATE_ORDER:
-            menu.addAction(t(logic.template_name(key)), lambda key=key: self.new_list(key))
+        shown = logic.templates(self.core, include_hidden=False)
+        for index, template in enumerate(shown):
+            if index and template.get("builtin") and not shown[index - 1].get("builtin"):
+                menu.addSeparator()
+            menu.addAction(logic.template_title(template, t), lambda ref=template["ref"]: self.new_list(ref))
+        menu.addSeparator()
+        menu.addAction(t("Templates…"), self.manage_templates)
+        menu.addAction(t("Import a template…"), self.import_templates)
         menu.exec(self.new_button.mapToGlobal(QPoint(0, self.new_button.height())))
         menu.deleteLater()
 
     def new_list(self, template, course=None):
+        """A list copied from a template. A template that asks for a course asks for it here."""
+        spec = logic.get_template(self.core, template)
+        if spec is None:
+            return None
         title = None
-        if logic.TEMPLATES[template].get("asks_course"):
+        if spec.get("asks_course"):
             if course is None:
-                course, ok = QInputDialog.getText(self, t("Course review pack"), t("Which course is this pack for?"))
+                course, ok = QInputDialog.getText(self, logic.template_title(spec, t), t("Which course is this pack for?"))
                 if not ok:
                     return None
             course = (course or "").strip()
-            title = t("{course} review pack", course=course) if course else None
-        self.current_id = logic.create_list(self.core, template, title=title, course=course or "")
+            if course:
+                title = (t("{course} review pack", course=course) if spec.get("builtin") == "course_pack" and not spec.get("name_custom")
+                         else t("{name} · {course}", name=logic.template_title(spec, t), course=course))
+        self.current_id = logic.create_list(self.core, spec["ref"], title=title, course=course or "", today=self.today())
         self.refresh()
         return self.current_id
+
+    # Templates
+
+    def manage_templates(self):
+        self.manager = TemplateManager(self)
+        self.manager.exec()
+        self.manager = None
+        self.refresh()
+
+    def _target(self, parent):
+        return parent or getattr(self, "manager", None) or self
+
+    def edit_template(self, ref=None, parent=None, template=None):
+        """Opens the editor; saving a shipped template keeps it as the person's own version."""
+        template = template or logic.get_template(self.core, ref)
+        if template is None:
+            return None
+        dialog = TemplateEditor(self._target(parent), template)
+        self.editor = dialog
+        try:
+            if not dialog.exec():
+                return None
+            saved = logic.save_template(self.core, dialog.value())
+        finally:
+            self.editor = None
+        self.cheer(parent, t("Template saved"))
+        self.refresh()
+        return saved
+
+    def new_template(self, parent=None):
+        blank = {"ref": None, "builtin": None, "id": None, "name": logic.unique_name(self.core, t("My template"), t), "name_custom": True,
+                 "year": str(self.today().year), "note": "", "asks_course": False, "deadline": "", "deadline_days": None, "items": []}
+        return self.edit_template(parent=parent, template=blank)
+
+    def save_list_as_template(self, parent=None):
+        if not self.state:
+            return None
+        ref = logic.template_from_list(self.core, self.current_id, t)
+        self.cheer(parent, t("Template saved"))
+        if ref:
+            self.edit_template(ref, parent)
+        return ref
+
+    def restore_template(self, key, parent=None):
+        logic.restore_default(self.core, key)
+        self.refresh()
+
+    def hide_template(self, key, hidden=True, parent=None):
+        logic.set_hidden(self.core, key, hidden)
+        self.refresh()
+
+    def delete_template(self, ref, parent=None):
+        template = logic.get_template(self.core, ref)
+        if template is None or template.get("builtin"):
+            return False
+        answer = QMessageBox.question(self._target(parent), t("Delete this template?"),
+                                      t("{name} goes away. Lists made from it stay as they are.", name=logic.template_title(template, t)))
+        if answer != QMessageBox.Yes:
+            return False
+        logic.delete_template(self.core, ref)
+        self.refresh()
+        return True
+
+    def export_template(self, ref, folder=None, parent=None):
+        template = logic.get_template(self.core, ref)
+        if template is None:
+            return None
+        folder = folder or QFileDialog.getExistingDirectory(self._target(parent), t("Choose a folder for the template"))
+        if not folder:
+            return None
+        try:
+            path = logic.export_template(template, folder, t, self.today())
+        except OSError as error:
+            QMessageBox.warning(self._target(parent), t("Could not save the template"), str(error))
+            return None
+        self.host.show_status(t("Template saved as {name}", name=path.name), 6)
+        return path
+
+    def import_templates(self, paths=None, parent=None):
+        """Templates from files: each is checked first, and a bad one changes nothing and says why."""
+        if not paths:
+            chosen, _ = QFileDialog.getOpenFileNames(self._target(parent), t("Import a template"), "", t("Checklist templates (*.json)"))
+            paths = chosen
+        added = []
+        for path in paths or []:
+            try:
+                added.append(logic.import_template(self.core, path, t))
+            except logic.TemplateError as error:
+                QMessageBox.warning(self._target(parent), t("Could not import {file}", file=Path(path).name), t(error.message, **error.values))
+        if added:
+            self.cheer(parent, t("Template saved"))
+            self.host.show_status(t("{count} templates imported", count=len(added)), 5)
+            self.refresh()
+        return added
+
+    def cheer(self, parent, text):
+        """A gold stamp where the person is looking; it never waits for anything."""
+        target = self._target(parent)
+        if target is self:
+            target = self.start if self.stack.currentWidget() is self.start_scroll else self.card
+        fun.stamp(target, text, color=FUN_GOLD, size=18, angle=-8)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(is_template_file(url.toLocalFile()) for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if is_template_file(url.toLocalFile())]
+        if paths:
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.import_templates(paths))
 
     def select_list(self, list_id):
         if list_id == self.current_id:
@@ -1413,6 +2110,27 @@ class Page(StudyPage):
         if ok and text.strip():
             logic.rename_item(self.core, item_id, text)
             self.after_change()
+
+    def edit_item(self, item_id):
+        item = self.item(item_id)
+        if not item:
+            return None
+        dialog = ItemEditor(self, item)
+        self.editor = dialog
+        try:
+            if not dialog.exec():
+                return None
+            value = dialog.value()
+        finally:
+            self.editor = None
+        logic.update_item(self.core, item_id, value["label"], value["note"], value["keywords"],
+                          value["check_validity"], value["check_stamp"], value["custom"])
+        self.after_change()
+        return value
+
+    def move_item(self, item_id, index):
+        logic.move_item(self.core, item_id, index)
+        self.after_change()
 
     def remove_item(self, item_id):
         logic.remove_item(self.core, item_id)
