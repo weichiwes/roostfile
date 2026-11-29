@@ -5,38 +5,78 @@ Run it with the copy's own Python, on a throwaway copy of the unzipped folder:
     <copy>\\runtime\\python.exe windows_check.py <copy> <out folder>
 
 It works only with the made-up study demo inside that copy, except for one
-read-only look for WeChat and QQ file folders, which records where they are and
+read-only look for WeChat and QQ file folders, which notes where they are and
 how many files they hold, never what is in them. Every step is independent: a
-failure is written down and the next step still runs. Results go to
-<out>\\report.md, <out>\\report.json and a set of PNG screenshots.
+failure is written down and the next step still runs.
+
+Two kinds of output, kept apart on purpose:
+- <out>\\local\\: details and screenshots, for the person at this computer only.
+  They can show folder names and the machine's setup, so they never leave it.
+- <out>\\check.log: pass or fail, timings and error text, with every local path
+  and the user name masked. This is the only file meant to be sent anywhere.
+
+A test run's output can be masked the same way before it is shared:
+
+    <copy>\\runtime\\python.exe windows_check.py --clean-log <raw log> <clean log> <copy>
 """
 from __future__ import annotations
 
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
+
+def masker(*roots):
+    """Replaces this computer's paths and user name in text with placeholders."""
+    pairs = [(str(Path(root).resolve()), "<APP>" if index == 0 else "<OUT>") for index, root in enumerate(roots) if root]
+    pairs.append((str(Path(__file__).resolve().parent), "<TOOLS>"))
+    home, user = str(Path.home()), os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    # Up to a quote or the end of the line: folder names can hold spaces, and too much masked beats too little.
+    drive_path = re.compile(r"(?i)\b[a-z]:[\\/][^\n\"'<>|]*")
+
+    def mask(text):
+        for value, placeholder in pairs:
+            text = text.replace(value, placeholder).replace(value.replace("\\", "/"), placeholder)
+        text = text.replace(home, "<HOME>")
+        text = drive_path.sub("<PATH>", text)
+        return re.sub(rf"\b{re.escape(user)}\b", "<USER>", text) if len(user) > 2 else text
+    return mask
+
+
+if sys.argv[1:2] == ["--clean-log"]:
+    raw, clean, app_root = sys.argv[2], sys.argv[3], sys.argv[4]
+    text = Path(raw).read_text(encoding="utf-8", errors="replace")
+    Path(clean).write_text(masker(app_root)(text), encoding="utf-8")
+    sys.exit(0)
+
 APP = Path(sys.argv[1]).resolve()
 OUT = Path(sys.argv[2]).resolve()
-OUT.mkdir(parents=True, exist_ok=True)
+LOCAL = OUT / "local"
+LOCAL.mkdir(parents=True, exist_ok=True)
 sys.path[:0] = [str(APP / ".vendor"), str(APP)]
+mask = masker(APP, OUT)
 
 results = []
 
 
-def step(name):
+def step(name, shareable=()):
+    """shareable: keys of the step's result that are safe to send, because they describe the made-up demo, not this computer."""
     def wrap(function):
         started = time.perf_counter()
         try:
             detail = function()
-            results.append({"step": name, "ok": True, "seconds": round(time.perf_counter() - started, 2), "detail": detail})
+            results.append({"step": name, "ok": True, "seconds": round(time.perf_counter() - started, 2), "detail": detail,
+                            "shared": {key: detail[key] for key in shareable if isinstance(detail, dict) and key in detail}})
         except Exception:
-            results.append({"step": name, "ok": False, "seconds": round(time.perf_counter() - started, 2), "detail": traceback.format_exc()})
+            error = traceback.format_exc()
+            results.append({"step": name, "ok": False, "seconds": round(time.perf_counter() - started, 2), "detail": error,
+                            "shared": {"error": mask(error)}})
         return function
     return wrap
 
@@ -71,7 +111,7 @@ def _():
             "screen": f"{screen.size().width()}x{screen.size().height()} @ {screen.devicePixelRatio()}"}
 
 
-@step("text recognition available")
+@step("text recognition available", ("available",))
 def _():
     import ocr
     return {"available": ocr.available()}
@@ -80,7 +120,7 @@ def _():
 window = None
 
 
-@step("study demo opens")
+@step("study demo opens", ("files", "pages"))
 def _():
     global window
     from study_demo import prepare_study_demo
@@ -90,7 +130,7 @@ def _():
     window.resize(1440, 900)
     window.show()
     wait(1.5)
-    window.grab().save(str(OUT / "00-home.png"))
+    window.grab().save(str(LOCAL / "00-home.png"))
     return {"files": window.core.stats()["total"], "pages": list(window.study_pages)}
 
 
@@ -102,52 +142,52 @@ def shoot(key, size, name, before=None):
     window.select_place(f"study:{key}")
     opened = round(time.perf_counter() - started, 2)
     wait(2.5)
-    window.grab().save(str(OUT / name))
+    window.grab().save(str(LOCAL / name))
     return {"open_seconds": opened, "png": name}
 
 
 for index, key in enumerate(("checklist", "versions", "timeline", "report"), 1):
-    step(f"page {key} at 1440x900")(lambda key=key, index=index: shoot(key, (1440, 900), f"{index:02d}-{key}-1440.png"))
-    step(f"page {key} at 1100x700")(lambda key=key, index=index: shoot(key, (1100, 700), f"{index:02d}-{key}-1100.png"))
+    step(f"page {key} at 1440x900", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1440, 900), f"{index:02d}-{key}-1440.png"))
+    step(f"page {key} at 1100x700", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1100, 700), f"{index:02d}-{key}-1100.png"))
 
 
-@step("checklist from the civil-service template")
+@step("checklist from the civil-service template", ("open_seconds",))
 def _():
     page = window.study_pages["checklist"]
     page.new_list("civil_review")
     return shoot("checklist", (1440, 900), "11-checklist-civil.png")
 
 
-@step("exam routes for kaoyan, guokao and shengkao")
+@step("exam routes for kaoyan, guokao and shengkao", ("open_seconds", "exported"))
 def _():
     page = window.study_pages["timeline"]
     for preset in ("kaoyan", "guokao", "shengkao"):
         page.add_route(preset)
     detail = shoot("timeline", (1440, 900), "12-timeline-routes.png")
-    before = set(OUT.glob("*.png"))
-    page.export_to(str(OUT))
-    detail["exported"] = sorted(path.name for path in set(OUT.glob("*.png")) - before)
+    before = set(LOCAL.glob("*.png"))
+    page.export_to(str(LOCAL))
+    detail["exported"] = len(set(LOCAL.glob("*.png")) - before)
     return detail
 
 
-@step("year in files long picture")
+@step("year in files long picture", ("exported",))
 def _():
     page = window.study_pages["report"]
-    before = set(OUT.glob("*.png"))
-    page.export_to(str(OUT))
-    made = sorted(path.name for path in set(OUT.glob("*.png")) - before)
-    return {"exported": made}
+    before = set(LOCAL.glob("*.png"))
+    page.export_to(str(LOCAL))
+    return {"exported": len(set(LOCAL.glob("*.png")) - before)}
 
 
-@step("search: text inside a zip, a scanned-looking PDF, and many copies")
+@step("search: text inside a zip, a scanned-looking PDF, and many copies", ("高斯定理", "页表", "六级"))
 def _():
     core = window.core
     found = {word: [row["name"] for row in core.search_page(word, limit=10)["rows"]] for word in ("高斯定理", "页表", "六级")}
     assert "往年卷.zip" in found["高斯定理"], found
+    assert any("王道" in name for name in found["页表"]), found
     return found
 
 
-@step("words read from demo pictures (Windows text recognition)")
+@step("words read from demo pictures (Windows text recognition)", ("skipped", "id_card_ok", "offer_date_ok"))
 def _():
     import ocr
     import study_timeline
@@ -175,13 +215,13 @@ def _():
     return found
 
 
-@step("busy detection runs")
+@step("busy detection runs", ("user_is_busy",))
 def _():
     from background import user_is_busy
     return {"user_is_busy": user_is_busy()}
 
 
-@step("connected tools (MCP) answer over stdio")
+@step("connected tools (MCP) answer over stdio", ("tools", "search_total"))
 def _():
     data = window.core.data_dir
     (data / "ui-state.json").write_text(json.dumps({"mcp": True}), encoding="utf-8")
@@ -200,7 +240,7 @@ def _():
     return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"]}
 
 
-@step("real start: demo-study launched as people do, still running 15 s later")
+@step("real start: demo-study launched as people do, still running 15 s later", ("still_running_after_15s",))
 def _():
     if window is not None:
         window.hide()
@@ -221,13 +261,22 @@ def _():
 
 
 def report():
-    (OUT / "report.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    lines = ["# Roostfile Windows check", "", f"{sum(r['ok'] for r in results)} of {len(results)} steps passed.", ""]
+    passed = f"{sum(r['ok'] for r in results)} of {len(results)} steps passed."
+    # Everything, for the person at this computer.
+    (LOCAL / "report.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    lines = ["# Roostfile Windows check (stays on this computer)", "", passed, ""]
     for result in results:
         lines += [f"## {'OK' if result['ok'] else 'FAILED'} · {result['step']} ({result['seconds']} s)", "", "```",
                   json.dumps(result["detail"], ensure_ascii=False, indent=2, default=str) if not isinstance(result["detail"], str) else result["detail"], "```", ""]
-    (OUT / "report.md").write_text("\n".join(lines), encoding="utf-8")
-    print(f"{sum(r['ok'] for r in results)} of {len(results)} steps passed. Report: {OUT / 'report.md'}")
+    (LOCAL / "report.md").write_text("\n".join(lines), encoding="utf-8")
+    # Only results about the made-up demo and masked errors, safe to send.
+    shared = [passed, ""]
+    for result in results:
+        shared.append(f"{'OK    ' if result['ok'] else 'FAILED'} {result['step']} ({result['seconds']} s)")
+        if result["shared"]:
+            shared.append("       " + mask(json.dumps(result["shared"], ensure_ascii=False, default=str)).replace("\\n", "\n       "))
+    (OUT / "check.log").write_text("\n".join(shared) + "\n", encoding="utf-8")
+    print(f"{passed} Shareable log: {OUT / 'check.log'}  Local details: {LOCAL}")
 
 
 report()
