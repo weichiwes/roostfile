@@ -75,6 +75,22 @@ class Server:
             self.core = ArchiveCore(self.data_dir)
         return self.core
 
+    def hidden_sources(self, core):
+        """Folders the person keeps from connected tools, read for every request like the switches."""
+        try:
+            paths = set(json.loads((self.data_dir / "ui-state.json").read_text(encoding="utf-8")).get("mcp_hidden_sources") or [])
+        except (OSError, ValueError, AttributeError, TypeError):
+            paths = set()
+        return {source["id"] for source in core.sources() if source["path"] in paths}
+
+    def visible(self, core, rows):
+        hidden = self.hidden_sources(core)
+        return [row for row in rows if row["source_id"] not in hidden]
+
+    def visible_file(self, core, file_id):
+        row = core.get_file(int(file_id))
+        return row if row is not None and self.visible(core, [row]) else None
+
     @staticmethod
     def summary(row):
         try:
@@ -93,11 +109,14 @@ class Server:
 
     def search_files(self, query, limit=10):
         core = self.archive()
-        page = core.search_page(str(query), limit=max(1, min(int(limit), MAX_RESULTS)))
-        return {"total": page["total"], "files": [self.summary(row) for row in page["rows"]]}
+        limit = max(1, min(int(limit), MAX_RESULTS))
+        hidden = self.hidden_sources(core)
+        page = core.search_page(str(query), limit=limit + (MAX_RESULTS if hidden else 0))
+        total = page["total"] - sum(core.search_page(str(query), source_id=source, limit=1)["total"] for source in hidden)
+        return {"total": total, "files": [self.summary(row) for row in self.visible(core, page["rows"])][:limit]}
 
     def read_file_text(self, file_id, offset=0):
-        row = self.archive().get_file(int(file_id))
+        row = self.visible_file(self.archive(), file_id)
         if row is None:
             raise ToolError(f"There is no file with id {file_id}.")
         text = row.get("text") or ""
@@ -110,13 +129,14 @@ class Server:
     def list_collection_files(self, collection):
         core = self.archive()
         page = core.search_page(collection=self.collection_named(core, collection)["id"], limit=MAX_RESULTS)
-        return {"total": page["total"], "files": [self.summary(row) for row in page["rows"]]}
+        files = self.visible(core, page["rows"])
+        return {"total": page["total"] - (len(page["rows"]) - len(files)), "files": [self.summary(row) for row in files]}
 
     def known_ids(self, core, file_ids):
         if not isinstance(file_ids, list):
             raise ToolError("file_ids must be a list of numbers.")
         ids = [int(file_id) for file_id in file_ids]
-        missing = [file_id for file_id in ids if core.get_file(file_id) is None]
+        missing = [file_id for file_id in ids if self.visible_file(core, file_id) is None]
         if missing:
             raise ToolError(f"There are no files with ids {missing}.")
         return ids
@@ -124,7 +144,7 @@ class Server:
     def list_linked_files(self, file_id):
         core = self.archive()
         file_id = self.known_ids(core, [file_id])[0]
-        return {"files": [self.summary(row) for row in core.bundle(file_id) if row["id"] != file_id][:MAX_RESULTS]}
+        return {"files": [self.summary(row) for row in self.visible(core, core.bundle(file_id)) if row["id"] != file_id][:MAX_RESULTS]}
 
     def link_files(self, file_ids):
         core = self.archive()

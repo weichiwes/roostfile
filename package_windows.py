@@ -16,6 +16,16 @@ APP_FILES = (
     "i18n.py", "theme.py", "demo.py", "offline.py", "launch.ps1", "start.cmd", "demo.cmd", "README.md", "README.zh-CN.md",
     "LICENSE", "THIRD_PARTY_NOTICES.md",
 )
+
+
+def STUDY_FILES():
+    """The study kit: its pages, their logic and their wording, however many there are."""
+    names = ["fun.py", "study_kit.py"]
+    for pattern in ("study_*.py", "page_*.py", "words_*.py"):
+        names += sorted(path.name for path in BASE.glob(pattern) if path.name not in names)
+    return tuple(names)
+
+
 SKIPPED = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyi", "*.h", "*.lib", "examples", "include", "typesystems", "glue", "doc")
 
 
@@ -28,7 +38,7 @@ def build(python: Path, vendor: Path, out: Path, name: str) -> Path:
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    for file in APP_FILES:
+    for file in APP_FILES + STUDY_FILES():
         shutil.copy2(BASE / file, folder / file)
     shutil.copytree(BASE / "assets", folder / "assets")
     shutil.copytree(python, folder / "runtime")

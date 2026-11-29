@@ -19,3 +19,12 @@ WARNING = "#D9B98A"
 
 FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"]
 MONO_FAMILIES = ["Cascadia Code", "Consolas", "SF Mono", "Menlo", "Noto Sans Mono"]
+
+# The study kit's playful layer: stamps, confetti and progress. These belong to
+# moments of progress (a list complete, an exam passed), never to browsing chrome.
+FUN_RED = "#E5675E"
+FUN_GOLD = "#E9C46A"
+FUN_SKY = "#8EC5E8"
+FUN_PINK = "#F2A7C3"
+FUN_VIOLET = "#B9A3F0"
+FUN_COLORS = (ACCENT, FUN_GOLD, FUN_RED, FUN_SKY, FUN_PINK, FUN_VIOLET)

@@ -1,0 +1,755 @@
+"""Version trees: one document saved under many names, in many folders.
+
+The archive already groups saves that share a name inside one folder
+(``core.version_key``). Students scatter theirs: 论文终稿 in 论文/, 导师改3 in the
+chat app's download folder, 简历-字节 next to 简历终版(2). This module finds those
+families from two clues, the name with its version tails taken off and the text
+itself, and lays each family out as a branch graph: every version hangs from the
+earlier version it most resembles, so two drafts grown from one show as a fork.
+
+It also keeps the marks a person puts on a version (sent for review, submitted,
+current) with the SHA-256 of the file at that moment, so they can show later that
+the file was not changed, and writes a version timeline as CSV for an AI-use
+statement. No Qt here, so it can be tested alone and reused on other platforms.
+Nothing here moves, renames or changes a person's files.
+"""
+from __future__ import annotations
+
+import csv
+import difflib
+import hashlib
+import heapq
+import os
+import re
+import threading
+import time
+import unicodedata
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from core import VERSIONED_EXTS
+
+# Thresholds were tuned on the study demo (study_demo.py) and on the cases below:
+# 简历终版 / 简历终版(2) / 简历-字节 belong together, 简历_英文 does not (different
+# text), and two different 六级 papers that share their section headings do not.
+SHINGLE = 3
+SKETCH = 256  # Bottom-k sketch size: exact Jaccard below this many shingles, an estimate above.
+MIN_TEXT = 20  # Fewer characters than this and the text says nothing about kinship.
+TEXT_ONLY_MIN = 40
+STRONG_SIM = .10  # Same name once version tails are off, in different folders.
+LOOSE_SIM = .20  # Same name once a -公司 / _岗位 tag is off too.
+TEXT_SIM = .70  # Different names, text alone.
+BOILERPLATE_BASES = 4  # A line found in this many unrelated documents is a header or footer, not content.
+MAX_TEXT = 20_000  # The opening 20,000 characters say enough about kinship.
+MAX_HASH_BYTES = 512 * 1024 * 1024
+LABELS = ("review", "submitted", "current")
+
+_CN_NUM = "0-9一二三四五六七八九十"
+_SEP = r"[\s_\-–—.·、,，+]*"
+_HARD_SEP = r"[\s_\-–—.·]+"
+_PEOPLE = "导师|老师|师兄|师姐|老板|领导|组长|同学|自己|学长|学姐"
+_WORDS_CN = (
+    "副本|拷贝|复件|最新版?|最终版?|终极版|终稿|终版|定稿|初稿|草稿|二稿|三稿|修改稿|修改版?|修订版?|改稿|"
+    "完整版|正式版|提交版|送审版|投递版|新版|旧版|备份|"
+    f"第[{_CN_NUM}]+稿|"
+    f"(?:{_PEOPLE})(?:再|又)?(?:修|批)?改[{_CN_NUM}]*(?:版|稿)?|"
+    f"(?:再|又)?修?改[{_CN_NUM}]+(?:版|稿)?"
+)
+_WORDS_LATIN = (
+    r"v\d+(?:\.\d+)*|ver\.?\s*\d+|version\s*\d+|rev\.?\s*\d*|final(?:\s*final)*|latest|draft|old|new|"
+    r"copy(?:\s*\d+)?|edited|revised|updated?|backup|bak|改|"
+    r"(?:advisor|supervisor|teacher|prof|tutor)?\s*(?:edits?|comments?|review(?:ed)?|changes|feedback)"
+)
+_EDITION_TEXT = rf"(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版|\d{{8}}|\d{{4}}[-.]\d{{1,2}}[-.]\d{{1,2}}"
+_TAIL = re.compile(
+    rf"(?:{_SEP}[(（\[【]\s*\d+\s*[)）\]】]"
+    rf"|{_SEP}(?:{_WORDS_CN})"
+    rf"|{_HARD_SEP}(?:{_WORDS_LATIN})"
+    rf"|{_SEP}(?:{_EDITION_TEXT})"
+    rf"|{_HARD_SEP}\d{{1,2}})$", re.IGNORECASE)
+_EDITION_ANYWHERE = re.compile(rf"{_SEP}(?:(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版)", re.IGNORECASE)
+# A year on its own in a name, as in 2027国考职位表, but not the start of a date such as 2023年12月.
+_BARE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)(?!\s*[年\-./]\s*\d{1,2}\s*[月\-./])")
+_LOOSE_TAG = re.compile(r"[\s_\-–—]+[^\s_\-–—]{1,8}$")
+_FINAL = re.compile(r"终稿|终版|定稿|最终|终极|final", re.IGNORECASE)
+_UNNAMED = ("新建", "未命名", "untitled", "document", "文档", "工作簿", "微信图片", "img", "scan")
+_STRIP = " _-.–—·、,，+()（）"
+
+_EDITION_PATTERNS = (
+    (re.compile(r"((?:19|20)\d\d)\s*(?:年\s*)?(?:版|edition|ed\.)", re.IGNORECASE), "year"),
+    (re.compile(rf"第\s*([{_CN_NUM}]+)\s*版"), "ord"),
+    (re.compile(r"(\d+)(?:st|nd|rd|th)\s+edition", re.IGNORECASE), "ord"),
+)
+
+
+def _nfkc(text) -> str:
+    return unicodedata.normalize("NFKC", str(text or ""))
+
+
+def _cn_number(text: str) -> int:
+    if text.isdigit():
+        return int(text)
+    digits = "零一二三四五六七八九"
+    if text == "十":
+        return 10
+    if text.startswith("十"):
+        return 10 + digits.index(text[1]) if len(text) > 1 else 10
+    if "十" in text:
+        tens, _, ones = text.partition("十")
+        return digits.index(tens) * 10 + (digits.index(ones) if ones else 0)
+    return digits.index(text) if text in digits else 0
+
+
+def strong_base(name: str) -> str:
+    """The name with version tails, copy numbers and editions taken off, keeping its case for display.
+
+    论文-终稿-导师改2.docx, 论文终稿-最新.docx and 论文初稿.docx are all 论文.
+    """
+    stem = _nfkc(os.path.splitext(name)[0]).strip()
+    base = stem
+    for _ in range(12):
+        shorter = _TAIL.sub("", base).rstrip(_STRIP)
+        if shorter == base or not shorter:
+            break
+        base = shorter
+    base = _EDITION_ANYWHERE.sub("", base)
+    base = _BARE_YEAR.sub("", base).strip(_STRIP)
+    base = re.sub(r"\s{2,}", " ", base)
+    return base or stem
+
+
+def loose_base(name: str) -> str:
+    """The strong base with a trailing -公司 or _岗位 tag taken off too: 简历-字节 is 简历."""
+    base = strong_base(name)
+    for _ in range(2):
+        shorter = _LOOSE_TAG.sub("", base).rstrip(_STRIP)
+        if len(shorter) < 2 or shorter == base:
+            break
+        base = shorter
+    return base
+
+
+def name_key(base: str) -> str:
+    """A base as a key, or "" when it is too generic to say two files are related."""
+    key = _nfkc(base).casefold().strip()
+    if len(key) < 2 or (key.isascii() and len(key) < 3) or key.startswith(_UNNAMED) or key.isdigit():
+        return ""
+    return key
+
+
+def edition_of(name: str, text: str = ""):
+    """(kind, number) for 2026版, 2027, 第3版 or 2nd edition, from the name or else the first lines."""
+    stem = _nfkc(os.path.splitext(name)[0])
+    for pattern, kind in _EDITION_PATTERNS:
+        found = pattern.search(stem)
+        if found:
+            return kind, _cn_number(found.group(1))
+    year = _BARE_YEAR.search(stem)
+    if year:
+        return "year", int(year.group(1))
+    head = [line for line in _nfkc(text).splitlines() if line.strip()][:3]
+    for line in head:
+        for pattern, kind in _EDITION_PATTERNS:
+            found = pattern.search(line)
+            if found:
+                return kind, _cn_number(found.group(1))
+    return None
+
+
+def is_final_name(name: str) -> bool:
+    return bool(_FINAL.search(_nfkc(name)))
+
+
+_RADICALS = re.compile("[\u2e80-\u2fdf]")
+
+
+def readable(text) -> str:
+    """Text as written, except the radical look-alikes some PDFs use for 大, 文 and the like."""
+    return _RADICALS.sub(lambda found: unicodedata.normalize("NFKC", found.group()), str(text or ""))
+
+
+def paragraphs(text: str) -> list:
+    return [line.strip() for line in readable(text).splitlines() if line.strip()]
+
+
+def clean_text(text: str, boilerplate=frozenset()) -> str:
+    """Letters and digits only, without lines every other document carries too."""
+    kept = [line for line in paragraphs(text) if line not in boilerplate]
+    return re.sub(r"[\W_]+", "", _nfkc("".join(kept)).casefold())[:MAX_TEXT]
+
+
+def shingles(clean: str) -> set:
+    if len(clean) < SHINGLE:
+        return set()
+    # Python's own string hash: fast, and stable for the life of the process, which is all a cache needs.
+    return {hash(clean[i:i + SHINGLE]) for i in range(len(clean) - SHINGLE + 1)}
+
+
+def jaccard(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    shared = len(a & b)
+    return shared / (len(a) + len(b) - shared)
+
+
+def sketch(values: set):
+    """The SKETCH smallest shingle hashes: the whole set for a short text."""
+    if len(values) <= SKETCH:
+        return frozenset(values), True
+    return frozenset(heapq.nsmallest(SKETCH, values)), False
+
+
+def sketch_similarity(one, other) -> float:
+    (a, a_full), (b, b_full) = one, other
+    if not a or not b:
+        return 0.0
+    if a_full and b_full:
+        return jaccard(a, b)
+    union = heapq.nsmallest(SKETCH, a | b)
+    return sum(1 for value in union if value in a and value in b) / len(union)
+
+
+def changed_chars(old: str, new: str) -> int:
+    """How many characters were typed or deleted between two texts, paragraph by paragraph."""
+    return diff(old, new)["summary"]["chars"]
+
+
+def _inline(old: str, new: str):
+    """Changed stretches inside a paragraph that was edited rather than replaced."""
+    if len(old) + len(new) > 12_000:
+        return None
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    if matcher.ratio() < .4:
+        return None
+    removed, added = [], []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            removed.append((old[i1:i2], False))
+            added.append((new[j1:j2], False))
+            continue
+        if i2 > i1:
+            removed.append((old[i1:i2], True))
+        if j2 > j1:
+            added.append((new[j1:j2], True))
+    return removed, added
+
+
+def diff(old: str, new: str) -> dict:
+    """Paragraphs added and removed between two versions, with a summary.
+
+    An edited paragraph shows as removed then added, with the changed stretches
+    marked in ``segments`` so the panel can show exactly what moved.
+    """
+    a, b = paragraphs(old), paragraphs(new)
+    entries = []
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            entries.extend({"kind": "same", "text": text} for text in a[i1:i2])
+            continue
+        olds, news = a[i1:i2], b[j1:j2]
+        paired = []
+        if tag == "replace" and len(olds) == len(news):
+            paired = [_inline(one, other) for one, other in zip(olds, news)]
+        if paired and all(paired):
+            for one, other, (removed, added) in zip(olds, news, paired):
+                entries.append({"kind": "removed", "text": one, "segments": removed})
+                entries.append({"kind": "added", "text": other, "segments": added})
+        else:
+            entries.extend({"kind": "removed", "text": text} for text in olds)
+            entries.extend({"kind": "added", "text": text} for text in news)
+    summary = {"added": sum(entry["kind"] == "added" for entry in entries),
+               "removed": sum(entry["kind"] == "removed" for entry in entries),
+               "same": sum(entry["kind"] == "same" for entry in entries)}
+    result = {"entries": entries, "summary": summary}
+    chars = 0
+    for entry in entries:
+        if entry["kind"] == "same":
+            continue
+        if entry.get("segments"):
+            chars += sum(len(re.sub(r"\s+", "", text)) for text, changed in entry["segments"] if changed)
+        else:
+            chars += len(re.sub(r"\s+", "", entry["text"]))
+    summary["chars"] = chars
+    return result
+
+
+def file_sha256(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+@dataclass
+class Version:
+    id: int
+    name: str
+    folder: str
+    path: str
+    ext: str
+    size: int
+    mtime: float
+    last_used: float = 0.0
+    parent: int | None = None
+    changed: int | None = None  # Characters changed against the parent.
+    similarity: float = 0.0
+    edition: tuple | None = None
+    old: bool = False  # An earlier edition than another in the family.
+    copies: int = 1  # Identical copies in the archive, this one included.
+    copy_of: int | None = None  # The earliest identical copy, when this is a repeat.
+    final: bool = False  # 终稿 / final in the name.
+    lane: int = 0
+    row: int = 0
+
+
+@dataclass
+class Family:
+    key: str
+    title: str
+    versions: list = field(default_factory=list)  # Oldest first.
+
+    @property
+    def ids(self):
+        return [version.id for version in self.versions]
+
+    @property
+    def newest(self) -> float:
+        return max(version.mtime for version in self.versions)
+
+    @property
+    def folders(self) -> int:
+        return len({version.folder for version in self.versions})
+
+    @property
+    def finals(self) -> int:
+        return sum(version.final for version in self.versions)
+
+    @property
+    def copies(self) -> int:
+        """Files that are byte-for-byte repeats of an earlier one."""
+        return sum(version.copy_of is not None for version in self.versions)
+
+    @property
+    def lanes(self) -> int:
+        return max(version.lane for version in self.versions) + 1
+
+    def version(self, file_id):
+        return next((version for version in self.versions if version.id == file_id), None)
+
+
+class _Union:
+    def __init__(self, items):
+        self.up = {item: item for item in items}
+
+    def find(self, item):
+        while self.up[item] != item:
+            self.up[item] = self.up[self.up[item]]
+            item = self.up[item]
+        return item
+
+    def join(self, one, other):
+        one, other = self.find(one), self.find(other)
+        if one != other:
+            self.up[max(one, other)] = min(one, other)
+
+
+def _rows(core):
+    marks = ",".join("?" * len(VERSIONED_EXTS))
+    with core._connect() as db:
+        return [dict(row) for row in db.execute(
+            f"SELECT id,name,relative_path,path,ext,size,mtime,content_hash,last_used FROM files "
+            f"WHERE missing=0 AND lower(ext) IN ({marks}) ORDER BY mtime,id", sorted(VERSIONED_EXTS))]
+
+
+def signature(core):
+    """Changes whenever a document is added, removed, rescanned or saved again."""
+    marks = ",".join("?" * len(VERSIONED_EXTS))
+    with core._connect() as db:
+        row = db.execute(f"SELECT COUNT(*),COALESCE(MAX(indexed_at),0),COALESCE(SUM(mtime),0),COALESCE(SUM(id),0),COALESCE(SUM(size),0) "
+                         f"FROM files WHERE missing=0 AND lower(ext) IN ({marks})", sorted(VERSIONED_EXTS)).fetchone()
+    return tuple(row)
+
+
+def _boilerplate(texts: dict, bases: dict) -> frozenset:
+    """Lines that turn up across many unrelated documents: a footer, a school's header."""
+    seen = defaultdict(set)
+    for file_id, text in texts.items():
+        for line in set(paragraphs(text)):
+            seen[line].add(bases[file_id] or f"#{file_id}")
+    return frozenset(line for line, where in seen.items() if len(where) >= BOILERPLATE_BASES)
+
+
+def _identities(rows, texts):
+    """file id -> identity of its bytes, for files that share a size with another."""
+    by_size = defaultdict(list)
+    for row in rows:
+        if row["size"] > 0:
+            by_size[row["size"]].append(row)
+    found = {}
+    for same_size in by_size.values():
+        if len(same_size) < 2:
+            continue
+        for row in same_size:
+            identity = row["content_hash"]
+            if not identity and row["size"] <= MAX_HASH_BYTES:
+                try:
+                    identity = file_sha256(row["path"])
+                except OSError:
+                    identity = ""
+            if not identity and texts.get(row["id"], "").strip():
+                identity = "text:" + hashlib.sha256(_nfkc(texts[row["id"]]).encode("utf-8")).hexdigest()
+            if identity:
+                found[row["id"]] = (row["size"], identity)
+    return found
+
+
+def _folder(relative_path: str) -> str:
+    folder = os.path.dirname(str(relative_path).replace("\\", "/"))
+    return folder
+
+
+def group(core, rows=None, texts=None):
+    """Families of two or more versions, as lists of file ids, with the evidence used.
+
+    Returns (families, info) where info holds per-file text features for building trees.
+    """
+    rows = _rows(core) if rows is None else rows
+    ids = [row["id"] for row in rows]
+    texts = core.bodies(ids) if texts is None else texts
+    by_id = {row["id"]: row for row in rows}
+    strong = {row["id"]: name_key(strong_base(row["name"])) for row in rows}
+    loose = {row["id"]: name_key(loose_base(row["name"])) for row in rows}
+    boiler = _boilerplate(texts, loose)
+    cleaned = {file_id: clean_text(texts.get(file_id, ""), boiler) for file_id in ids}
+    sketches = {file_id: sketch(shingles(cleaned[file_id])) for file_id in ids}
+    has_text = {file_id: len(cleaned[file_id]) >= MIN_TEXT for file_id in ids}
+    union = _Union(ids)
+
+    identities = _identities(rows, texts)
+    by_identity = defaultdict(list)
+    for file_id, identity in identities.items():
+        by_identity[identity].append(file_id)
+    for same in by_identity.values():
+        for other in same[1:]:
+            union.join(same[0], other)
+
+    def similar(one, other):
+        return sketch_similarity(sketches[one], sketches[other])
+
+    def same_folder(one, other):
+        return _folder(by_id[one]["relative_path"]) == _folder(by_id[other]["relative_path"])
+
+    for keys, rule in ((strong, "strong"), (loose, "loose")):
+        buckets = defaultdict(list)
+        for file_id in ids:
+            if keys[file_id]:
+                buckets[keys[file_id]].append(file_id)
+        for members in buckets.values():
+            if len(members) < 2 or len(members) > 400:
+                continue
+            for index, one in enumerate(members):
+                for other in members[index + 1:]:
+                    if union.find(one) == union.find(other):
+                        continue
+                    both = has_text[one] and has_text[other]
+                    if rule == "strong" and strong[one] == strong[other]:
+                        ok = same_folder(one, other) or not both or similar(one, other) >= STRONG_SIM
+                    else:
+                        ok = similar(one, other) >= LOOSE_SIM if both else same_folder(one, other)
+                    if ok:
+                        union.join(one, other)
+
+    # Text alone, for versions saved under unrelated names. Candidates share a rare sketch value.
+    postings = defaultdict(list)
+    for file_id in ids:
+        if len(cleaned[file_id]) >= TEXT_ONLY_MIN:
+            for value in sketches[file_id][0]:
+                postings[value].append(file_id)
+    shared = Counter()
+    for members in postings.values():
+        if 2 <= len(members) <= 60:
+            for index, one in enumerate(members):
+                for other in members[index + 1:]:
+                    shared[(one, other)] += 1
+    for (one, other), count in shared.items():
+        if count >= 3 and union.find(one) != union.find(other) and similar(one, other) >= TEXT_SIM:
+            union.join(one, other)
+
+    clusters = defaultdict(list)
+    for file_id in ids:
+        clusters[union.find(file_id)].append(file_id)
+    families = [members for members in clusters.values() if len(members) > 1]
+    info = {"sketches": sketches, "identities": identities, "texts": texts, "rows": by_id}
+    return families, info
+
+
+def _title(members, by_id):
+    counts = Counter(strong_base(by_id[file_id]["name"]) for file_id in members)
+    best = max(counts.items(), key=lambda item: (item[1], -len(item[0])))[0]
+    return best
+
+
+def build_family(members, info) -> Family:
+    """Orders a family by saved time and hangs each version from its most similar elder."""
+    by_id = info["rows"]
+    members = sorted(members, key=lambda file_id: (by_id[file_id]["mtime"], file_id))
+    texts, sketches, identities = info["texts"], info["sketches"], info["identities"]
+
+    def alike(one, other):
+        return sketch_similarity(sketches[one], sketches[other])
+    versions = []
+    for file_id in members:
+        row = by_id[file_id]
+        versions.append(Version(
+            id=file_id, name=row["name"], folder=_folder(row["relative_path"]), path=row["path"],
+            ext=row["ext"], size=row["size"], mtime=row["mtime"], last_used=row.get("last_used") or 0.0,
+            edition=edition_of(row["name"], texts.get(file_id, "")), final=is_final_name(row["name"])))
+    stems = {version.id: _nfkc(os.path.splitext(version.name)[0]).casefold() for version in versions}
+    for index, version in enumerate(versions):
+        same = identities.get(version.id)
+        twins = [other for other in versions if same and identities.get(other.id) == same]
+        version.copies = max(1, len(twins))
+        if index == 0:
+            continue
+        elders = versions[:index]
+        earlier_twin = next((other for other in elders if same and identities.get(other.id) == same), None)
+        if earlier_twin is not None:
+            version.parent, version.copy_of, version.similarity, version.changed = earlier_twin.id, earlier_twin.id, 1.0, 0
+            continue
+        # Most similar text first, then the closer name, then the later save.
+        def score(other):
+            name = difflib.SequenceMatcher(None, stems[version.id], stems[other.id]).ratio()
+            return (round(alike(version.id, other.id), 6), name, other.mtime, other.id)
+        parent = max((other for other in elders if other.copy_of is None), key=score, default=None) or max(elders, key=score)
+        version.parent = parent.id
+        version.similarity = alike(version.id, parent.id)
+        version.changed = changed_chars(texts.get(parent.id, ""), texts.get(version.id, ""))
+    _mark_editions(versions)
+    family = Family(key=f"f{min(members)}", title=_title(members, by_id), versions=versions)
+    layout(family)
+    return family
+
+
+def _mark_editions(versions):
+    for kind in ("year", "ord"):
+        numbers = {version.edition[1] for version in versions if version.edition and version.edition[0] == kind}
+        if len(numbers) >= 2:
+            newest = max(numbers)
+            for version in versions:
+                version.old = bool(version.edition and version.edition[0] == kind and version.edition[1] < newest)
+            return
+
+
+def layout(family: Family):
+    """Rows by saved time; lanes like a git graph, so a fork takes a new lane.
+
+    Each version continues the lane of its parent when it is that parent's main
+    child (the one with the most descendants, a repeat copy never), otherwise it
+    starts a branch in the lowest lane free for the rows the branch spans.
+    """
+    versions = family.versions
+    index = {version.id: number for number, version in enumerate(versions)}
+    children = defaultdict(list)
+    for version in versions:
+        version.row = index[version.id]
+        if version.parent is not None:
+            children[version.parent].append(version)
+    size = {}
+    for version in reversed(versions):
+        size[version.id] = 1 + sum(size[child.id] for child in children[version.id])
+    main = {}
+    for parent, kids in children.items():
+        if kids:
+            main[parent] = max(kids, key=lambda kid: (kid.copy_of is None, size[kid.id], -kid.row)).id
+    # A chain is a run of main children: it takes one lane from its first row to its last.
+    chains = []
+    for version in versions:
+        if version.parent is not None and main.get(version.parent) == version.id:
+            continue
+        chain, current = [version], version
+        while current.id in main:
+            current = next(item for item in versions if item.id == main[current.id])
+            chain.append(current)
+        start = index[version.parent] + .5 if version.parent is not None else chain[0].row
+        chains.append((start, chain[-1].row, chain))
+    busy = defaultdict(list)
+    for start, end, chain in sorted(chains, key=lambda item: item[0]):
+        lane = 0
+        while any(not (end < low or start > high) for low, high in busy[lane]):
+            lane += 1
+        busy[lane].append((start, end))
+        for version in chain:
+            version.lane = lane
+    return family
+
+
+_cache = {}
+_cache_lock = threading.Lock()
+
+
+def families(core, use_cache=True) -> list:
+    """Every family of two or more versions, most versions first. Cached until a document changes."""
+    key = str(core.db_path)
+    stamp = signature(core)
+    with _cache_lock:
+        cached = _cache.get(key)
+    if use_cache and cached and cached[0] == stamp:
+        return cached[1]
+    rows = _rows(core)
+    clusters, info = group(core, rows)
+    found = [build_family(members, info) for members in clusters]
+    found.sort(key=lambda family: (-len(family.versions), -family.newest, family.title))
+    with _cache_lock:
+        _cache[key] = (stamp, found)
+    return found
+
+
+def sort_families(found, order="versions"):
+    if order == "recent":
+        return sorted(found, key=lambda family: (-family.newest, -len(family.versions), family.title))
+    return sorted(found, key=lambda family: (-len(family.versions), -family.newest, family.title))
+
+
+def filter_families(found, query):
+    """Families whose title, a version's name or a folder holds every word of the query."""
+    words = [_nfkc(word).casefold() for word in str(query or "").split()]
+    if not words:
+        return list(found)
+    kept = []
+    for family in found:
+        haystack = " ".join([family.title, *(version.name for version in family.versions),
+                             *(version.folder for version in family.versions)])
+        haystack = _nfkc(haystack).casefold()
+        if all(word in haystack for word in words):
+            kept.append(family)
+    return kept
+
+
+# Marks ---------------------------------------------------------------------
+
+def ensure_schema(core):
+    with core._write_lock, core._connect() as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS study_versions_marks (
+                file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                label TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime REAL NOT NULL,
+                marked_at REAL NOT NULL,
+                path TEXT NOT NULL DEFAULT ''
+            )""")
+
+
+def marks(core) -> dict:
+    ensure_schema(core)
+    with core._connect() as db:
+        return {row["file_id"]: dict(row) for row in db.execute("SELECT * FROM study_versions_marks")}
+
+
+def mark(core, file_id, label, family_ids=(), now=None) -> dict:
+    """Marks a version and records the SHA-256 of its bytes and the time.
+
+    One version per label in a family: marking another as current takes the label off the last.
+    """
+    if label not in LABELS:
+        raise ValueError(label)
+    ensure_schema(core)
+    row = core.get_file(file_id)
+    if not row:
+        raise ValueError(file_id)
+    digest = file_sha256(row["path"])
+    stat = os.stat(row["path"])
+    record = {"file_id": int(file_id), "label": label, "sha256": digest, "size": stat.st_size,
+              "mtime": stat.st_mtime, "marked_at": time.time() if now is None else now, "path": row["path"]}
+    others = [int(other) for other in family_ids if int(other) != int(file_id)]
+    with core._write_lock, core._connect() as db:
+        if others:
+            db.execute(f"DELETE FROM study_versions_marks WHERE label=? AND file_id IN ({','.join('?' * len(others))})", [label, *others])
+        db.execute("INSERT OR REPLACE INTO study_versions_marks(file_id,label,sha256,size,mtime,marked_at,path) VALUES(?,?,?,?,?,?,?)",
+                   tuple(record.values()))
+    return record
+
+
+def unmark(core, file_id):
+    ensure_schema(core)
+    with core._write_lock, core._connect() as db:
+        db.execute("DELETE FROM study_versions_marks WHERE file_id=?", (int(file_id),))
+
+
+def check(record: dict, path=None) -> str:
+    """"same" when the bytes still hash to what was recorded, "changed" or "missing" otherwise."""
+    path = path or record["path"]
+    try:
+        return "same" if file_sha256(path) == record["sha256"] else "changed"
+    except OSError:
+        return "missing"
+
+
+def mark_states(core) -> dict:
+    """Each mark with its check, read again from disk. Run off the interface thread."""
+    found = marks(core)
+    paths = {}
+    if found:
+        with core._connect() as db:
+            ids = list(found)
+            paths = {row["id"]: row["path"] for row in db.execute(
+                f"SELECT id,path FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    for file_id, record in found.items():
+        record["state"] = check(record, paths.get(file_id))
+    return found
+
+
+# Timeline export -----------------------------------------------------------
+
+HEADERS = ("File name", "Folder path", "Saved at", "Size in bytes", "SHA-256", "Version mark", "Characters changed vs parent", "Parent version")
+
+
+def timeline_rows(family: Family, marked=None, mark_names=None, hashes=None):
+    """One row per version, oldest first: what a person attaches to an AI-use statement."""
+    marked = marked or {}
+    mark_names = mark_names or {}
+    by_id = {version.id: version for version in family.versions}
+    rows = []
+    for version in family.versions:
+        digest = (hashes or {}).get(version.id)
+        if digest is None:
+            try:
+                digest = file_sha256(version.path)
+            except OSError:
+                digest = ""
+        record = marked.get(version.id)
+        label = mark_names.get(record["label"], record["label"]) if record else ""
+        rows.append([
+            version.name, version.folder or "/", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(version.mtime)),
+            version.size, digest, label, "" if version.changed is None else version.changed,
+            by_id[version.parent].name if version.parent in by_id else "",
+        ])
+    return rows
+
+
+def _free_path(folder: Path, filename: str) -> Path:
+    target = folder / filename
+    stem, suffix = os.path.splitext(filename)
+    number = 2
+    while target.exists():
+        target = folder / f"{stem} ({number}){suffix}"
+        number += 1
+    return target
+
+
+def export_timeline(family: Family, folder, filename=None, headers=HEADERS, marked=None, mark_names=None) -> Path:
+    """Writes the timeline as CSV into a folder the person picked. Never overwrites a file."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r'[\\/:*?"<>|]+', "_", family.title).strip() or "versions"
+    filename = filename or f"{safe} timeline {time.strftime('%Y-%m-%d')}.csv"
+    target = _free_path(folder, re.sub(r'[\\/:*?"<>|]+', "_", filename))
+    with open(target, "w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(list(headers))
+        writer.writerows(timeline_rows(family, marked, mark_names))
+    return target

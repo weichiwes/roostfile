@@ -8,6 +8,7 @@ A file is moved only when someone has chosen that, and it can be put back.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import importlib
 import csv
 import hashlib
 from contextlib import closing, contextmanager
@@ -39,10 +40,14 @@ MAX_TEXT_CHARS = 200_000
 MAX_XML_BYTES = 16 * 1024 * 1024
 MAX_XML_TOTAL = 48 * 1024 * 1024
 MAX_BUNDLE = 500
+MAX_ZIP_MEMBERS = 5000
+MAX_ZIP_MEMBER = 8 * 1024 * 1024
+MAX_ZIP_READ = 32 * 1024 * 1024
 MAX_GRAPH_LINKS = 2000
 NEARBY_SECONDS = 3600
 ARCHIVE_FILE = "archive.sqlite3"
 LOCATION_FILE = "data-location.txt"
+STUDY_MODULES = ("study_checklist", "study_versions", "study_timeline", "study_report")
 
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".rst", ".tex",
@@ -394,7 +399,7 @@ def _paragraphs(root):
     return "\n".join(line for line in lines if line) or " ".join(root.itertext())
 
 
-def _office_text(path: Path, ext: str) -> str:
+def _office_text(path, ext: str) -> str:
     output = []
     chars = total_bytes = 0
     with zipfile.ZipFile(path) as archive:
@@ -538,9 +543,91 @@ def _walk(root, targets, onerror):
             yield from os.walk(root / tree, followlinks=False, onerror=onerror)
 
 
+def _zip_name(info):
+    """Zip files made on Chinese Windows store names in GBK without saying so; Python reads them as cp437."""
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        return info.filename.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
+
+
+def _zip_text(source, depth=0, budget=None) -> str:
+    """The names inside an archive, and the text of the documents in it, without unpacking anything to disk.
+
+    Only the stored bytes of small members are read, a total is kept across nested
+    archives, and a member that would inflate far beyond its packed size is skipped.
+    """
+    budget = budget if budget is not None else {"bytes": MAX_ZIP_READ, "chars": MAX_TEXT_CHARS}
+    names, texts = [], []
+    with zipfile.ZipFile(source) as archive:
+        members = [info for info in archive.infolist()[:MAX_ZIP_MEMBERS] if not info.is_dir()]
+        for info in members:
+            name = _zip_name(info)
+            names.append(name)
+            ext = Path(name).suffix.lower()
+            readable = ext in TEXT_EXTS or ext in {".docx", ".xlsx", ".pptx", ".pdf"} or (ext == ".zip" and depth < 1)
+            if (not readable or info.file_size > MAX_ZIP_MEMBER or info.file_size > budget["bytes"] or budget["chars"] <= 0
+                    or info.file_size > 200 * max(1, info.compress_size) or info.flag_bits & 0x1):
+                continue
+            raw = archive.read(info)
+            budget["bytes"] -= len(raw)
+            try:
+                if ext == ".zip":
+                    text = _zip_text(io.BytesIO(raw), depth + 1, budget)
+                elif ext == ".pdf":
+                    text = _pdf_text(io.BytesIO(raw))[0]
+                elif ext in {".docx", ".xlsx", ".pptx"}:
+                    text = _office_text(io.BytesIO(raw), ext)
+                else:
+                    text = _clean_text(_decode_text(raw))
+            except Exception:
+                continue  # One damaged member does not hide the others.
+            if text:
+                text = text[:budget["chars"]]
+                budget["chars"] -= len(text)
+                texts.append(text)
+    return _clean_text("\n".join([*names, *texts]))
+
+
+def _pdf_text(source):
+    """(text, status, error) for a PDF path or stream."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return "", "metadata", NO_PDF_PARSER
+    reader = PdfReader(source if isinstance(source, io.BytesIO) else str(source), strict=False)
+    if reader.is_encrypted:
+        try:
+            unlocked = reader.decrypt("")
+        except Exception:
+            unlocked = False
+        if not unlocked:
+            return "", "encrypted", "Encrypted PDF. Indexed file details only."
+    parts, chars = [], 0
+    for page in reader.pages[:100]:
+        part = page.extract_text() or ""
+        parts.append(part)
+        chars += len(part)
+        if chars >= MAX_TEXT_CHARS:
+            break
+    text = _clean_text("\n".join(parts))
+    return text, "ok" if text else "metadata", "" if text else NO_TEXT_LAYER
+
+
 def extract_text(path: Path, size: int) -> tuple[str, str, str]:
     """Return text, status, readable error. Never execute document content."""
     ext = path.suffix.lower()
+    if ext == ".zip":
+        # Only the directory and a few small members are read, so a large archive is fine.
+        try:
+            text = _zip_text(path)
+        except (PermissionError, OSError) as exc:
+            return "", "unreadable", str(exc)[:240]
+        except Exception:
+            return "", "error", "Could not read the text of this file."
+        return text, "ok" if text else "metadata", "" if text else "No searchable text found."
     if size > MAX_EXTRACT_BYTES:
         return "", "too_large", TOO_LARGE
     try:
@@ -558,27 +645,7 @@ def extract_text(path: Path, size: int) -> tuple[str, str, str]:
             text = _office_text(path, ext)
             return text, "ok" if text else "metadata", "" if text else "No searchable text found."
         if ext == ".pdf":
-            try:
-                from pypdf import PdfReader
-            except ImportError:
-                return "", "metadata", NO_PDF_PARSER
-            reader = PdfReader(str(path), strict=False)
-            if reader.is_encrypted:
-                try:
-                    unlocked = reader.decrypt("")
-                except Exception:
-                    unlocked = False
-                if not unlocked:
-                    return "", "encrypted", "Encrypted PDF. Indexed file details only."
-            parts, chars = [], 0
-            for page in reader.pages[:100]:
-                part = page.extract_text() or ""
-                parts.append(part)
-                chars += len(part)
-                if chars >= MAX_TEXT_CHARS:
-                    break
-            text = _clean_text("\n".join(parts))
-            return text, "ok" if text else "metadata", "" if text else NO_TEXT_LAYER
+            return _pdf_text(path)
         return "", "metadata", "Indexed name, path and file details only."
     except (PermissionError, OSError) as exc:
         return "", "unreadable", str(exc)[:240]
@@ -723,6 +790,17 @@ class ArchiveCore:
             except sqlite3.OperationalError:
                 pass  # A build without FTS5 still searches, by reading the text.
             self._follow_move(db)
+        self._prepare_study_tables()
+
+    def _prepare_study_tables(self):
+        """The study kit keeps its own tables, made when the archive opens like the rest of the schema."""
+        for name in STUDY_MODULES:
+            try:
+                module = importlib.import_module(name)
+            except ImportError:
+                continue  # A copy without the study kit still opens.
+            if hasattr(module, "ensure_schema"):
+                module.ensure_schema(self)
 
     def _follow_move(self, db):
         """The archive folder can move, and the saved copies inside it go too."""
@@ -1041,6 +1119,15 @@ class ArchiveCore:
         pending.clear()
         return written
 
+    @staticmethod
+    def _study_refs(db):
+        """(table, column) for each study kit column that points at a file, so its notes follow a move too."""
+        refs = []
+        for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'study\\_%' ESCAPE '\\'"):
+            for column in db.execute(f'SELECT "from" FROM pragma_foreign_key_list(?) WHERE "table"=\'files\'', (table,)):
+                refs.append((table, column[0]))
+        return refs
+
     def _carry_moved(self, created, vanished=()):
         """A renamed or moved file looks like one gone and one new.
 
@@ -1054,11 +1141,13 @@ class ArchiveCore:
                 gone.setdefault((row["size"], row["mtime_ns"]), []).append(row)
             if not gone:
                 return set()
+            refs = self._study_refs(db)
+            noted = "".join(f' OR id IN (SELECT "{column}" FROM "{table}")' for table, column in refs)
             candidates = list(created)
             for file_id in vanished:
                 # Only labels are worth this, since a twin that was always there could look the same.
                 old = db.execute("SELECT size,mtime_ns,indexed_at FROM files WHERE id=? AND (tags<>'[]' OR favorite=1 OR last_used>0"
-                                 " OR id IN (SELECT file_id FROM collection_files))", (file_id,)).fetchone()
+                                 f" OR id IN (SELECT file_id FROM collection_files){noted})", (file_id,)).fetchone()
                 if old:
                     candidates += [row["id"] for row in db.execute(
                         "SELECT id FROM files WHERE missing=0 AND size=? AND mtime_ns=? AND indexed_at>? AND tags='[]' AND favorite=0 AND last_used=0"
@@ -1083,6 +1172,8 @@ class ArchiveCore:
                 self._write_search_index(db, new["id"], search_text)
                 db.execute("UPDATE OR IGNORE collection_files SET file_id=? WHERE file_id=?", (new["id"], old["id"]))
                 db.execute("UPDATE OR IGNORE moved_files SET file_id=? WHERE file_id=?", (new["id"], old["id"]))
+                for table, column in refs:
+                    db.execute(f'UPDATE OR IGNORE "{table}" SET "{column}"=? WHERE "{column}"=?', (new["id"], old["id"]))
                 for link in db.execute("SELECT low,high FROM file_links WHERE low=? OR high=?", (old["id"], old["id"])).fetchall():
                     other = link["high"] if link["low"] == old["id"] else link["low"]
                     if other != new["id"]:
@@ -1126,7 +1217,9 @@ class ArchiveCore:
             # was installed, and a file another program held open during a scan.
             retry = bool(existing) and not changed and not placeholder and (
                 existing["extraction_status"] == "unreadable"
-                or (pdf_available and existing["extraction_error"] == NO_PDF_PARSER))
+                or (pdf_available and existing["extraction_error"] == NO_PDF_PARSER)
+                # Archives indexed before their contents could be read.
+                or (path.suffix.lower() == ".zip" and existing["extraction_error"] in (TOO_LARGE, "Indexed name, path and file details only.")))
             text, status, error = None, "", ""
             if placeholder and changed:
                 text, status, error = "", "cloud_placeholder", CLOUD_PLACEHOLDER
