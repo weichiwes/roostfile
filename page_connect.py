@@ -26,13 +26,12 @@ import study_connect as sc
 from i18n import app_name, t
 from study_kit import StudyPage
 import theme
-from theme import ACCENT, BG, HAIRLINE, HAIRLINE_STRONG, ON_ACCENT, RAISED, RAISED_HOVER, TEXT, TEXT_2, TEXT_3
 
 # The shared card style, with the older tokens where a theme does not have them yet.
-CARD = getattr(theme, "CARD", RAISED)
-CARD_HOVER = getattr(theme, "CARD_HOVER", RAISED_HOVER)
-PRESSED = getattr(theme, "PRESSED", BG)
-FOCUS_RING = getattr(theme, "FOCUS_RING", HAIRLINE_STRONG)
+CARD = getattr(theme, "CARD", theme.RAISED)
+CARD_HOVER = getattr(theme, "CARD_HOVER", theme.RAISED_HOVER)
+PRESSED = getattr(theme, "PRESSED", theme.BG)
+FOCUS_RING = getattr(theme, "FOCUS_RING", theme.HAIRLINE_STRONG)
 RADIUS = getattr(theme, "RADIUS", 12)
 
 COLUMN = 1080
@@ -254,52 +253,52 @@ class AppCard(QWidget):
         if self.pressed:
             fill = mix(fill, PRESSED, .7)
         if self.glow > 0:
-            fill = mix(fill, ACCENT, .10 * self.glow)
+            fill = mix(fill, theme.ACCENT, .10 * self.glow)
         p.setBrush(fill)
         edge = FOCUS_RING if self.hasFocus() else None
         if self.glow > 0:
-            edge = with_alpha(ACCENT, .25 + .5 * self.glow)
+            edge = with_alpha(theme.ACCENT, .25 + .5 * self.glow)
         p.setPen(QPen(QColor(edge), 1) if edge is not None else Qt.NoPen)
         p.drawRoundedRect(box, RADIUS, RADIUS)
 
         added = self.tone == "added"
         tile = QRectF(box.left() + PAD, box.top() + PAD, 32, 32)
         p.setPen(Qt.NoPen)
-        p.setBrush(with_alpha(ACCENT, .16) if added else QColor(BG))
+        p.setBrush(with_alpha(theme.ACCENT, .16) if added else QColor(theme.BG))
         p.drawRoundedRect(tile, 9, 9)
         if added and self.check > 0:
             self.draw_check(p, tile, self.check)
         else:
-            color = TEXT_3 if dim or self.tone == "blocked" else TEXT_2
+            color = theme.TEXT_3 if dim or self.tone == "blocked" else theme.TEXT_2
             p.drawPixmap(tile.adjusted(7, 7, -7, -7).toRect(), glyph(self.glyph_name, color, 18))
         name_rect = QRectF(tile.right() + 12, tile.top(), box.width() - tile.width() - PAD * 2 - 12, tile.height())
         p.setFont(fun.font(15))
-        p.setPen(QColor(TEXT_2 if dim else TEXT))
+        p.setPen(QColor(theme.TEXT_2 if dim else theme.TEXT))
         p.drawText(name_rect, Qt.AlignVCenter | Qt.AlignLeft, QFontMetrics(fun.font(15)).elidedText(self.name, Qt.ElideRight, int(name_rect.width())))
 
         status_rect = QRectF(box.left() + PAD, tile.bottom() + 10, box.width() - PAD * 2, 54)
         lines = max(1, int((box.bottom() - PAD - 26 - 4 - status_rect.top()) // QFontMetrics(fun.font(12)).lineSpacing()))
-        wrapped(p, status_rect, self.status, fun.font(12), TEXT_3 if dim else TEXT_2, min(3, lines))
+        wrapped(p, status_rect, self.status, fun.font(12), theme.TEXT_3 if dim else theme.TEXT_2, min(3, lines))
 
         action = self.action_rect().translated(0, box.top() - 3) if self.action else QRectF()
         if self.detail:
             right = action.left() - 10 if self.action else box.right() - PAD
             detail_rect = QRectF(box.left() + PAD, box.bottom() - PAD - 26, max(10, right - box.left() - PAD), 26)
             p.setFont(fun.font(11))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(detail_rect, Qt.AlignVCenter | Qt.AlignLeft,
                        QFontMetrics(fun.font(11)).elidedText(self.detail, Qt.ElideLeft, int(detail_rect.width())))
         if self.action:
             strong = self.tone in ("found", "client")
             p.setFont(fun.font(12))
             if strong:
-                p.setBrush(mix(with_alpha(ACCENT, 0), ACCENT, self.hover))
-                p.setPen(QPen(QColor(ACCENT), 1))
-                text_color = mix(ACCENT, ON_ACCENT, self.hover)
+                p.setBrush(mix(with_alpha(theme.ACCENT, 0), theme.ACCENT, self.hover))
+                p.setPen(QPen(QColor(theme.ACCENT), 1))
+                text_color = mix(theme.ACCENT, theme.ON_ACCENT, self.hover)
             else:
-                p.setBrush(with_alpha(TEXT, .06 * self.hover))
-                p.setPen(QPen(mix(HAIRLINE_STRONG, TEXT_3, self.hover), 1))
-                text_color = mix(TEXT_2, TEXT, self.hover)
+                p.setBrush(with_alpha(theme.TEXT, .06 * self.hover))
+                p.setPen(QPen(mix(theme.HAIRLINE_STRONG, theme.TEXT_3, self.hover), 1))
+                text_color = mix(theme.TEXT_2, theme.TEXT, self.hover)
             p.drawRoundedRect(action, 13, 13)
             p.setPen(text_color)
             p.drawText(action, Qt.AlignCenter, self.action)
@@ -310,7 +309,7 @@ class AppCard(QWidget):
         path.moveTo(tile.left() + 9.5, tile.center().y() + .5)
         path.lineTo(tile.left() + 14, tile.center().y() + 5)
         path.lineTo(tile.right() - 8.5, tile.top() + 10.5)
-        pen = QPen(QColor(ACCENT), 2.2)
+        pen = QPen(QColor(theme.ACCENT), 2.2)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         length = path.length()
@@ -489,7 +488,7 @@ class Page(StudyPage):
     def section(self, title, note="", card_h=136):
         self.story.addSpacing(24)
         heading = QLabel(t(title))
-        heading.setStyleSheet(f"color:{TEXT}; font-size:16px; font-weight:400; background:transparent;")
+        heading.setStyleSheet(f"color:{theme.TEXT}; font-size:16px; font-weight:400; background:transparent;")
         self.story.addWidget(heading)
         if note:
             line = QLabel(note)
@@ -506,7 +505,7 @@ class Page(StudyPage):
     def build_assistants(self):
         self.story.addSpacing(24)
         heading = QLabel(t("Connect an AI assistant"))
-        heading.setStyleSheet(f"color:{TEXT}; font-size:16px; font-weight:400; background:transparent;")
+        heading.setStyleSheet(f"color:{theme.TEXT}; font-size:16px; font-weight:400; background:transparent;")
         self.story.addWidget(heading)
         note = QLabel(t("An assistant that supports local MCP can search your archive, see upcoming deadlines and checklists, "
                         "find the newest draft and name Zotero PDFs. Changing anything needs the second switch."))
@@ -556,8 +555,8 @@ class Page(StudyPage):
         for pill, on, text in ((self.read_pill, reading, t("Reading: on") if reading else t("Reading: off")),
                                (self.write_pill, writing, t("Changes: on") if writing else t("Changes: off"))):
             pill.setText(text)
-            color = ACCENT if on else TEXT_3
-            pill.setStyleSheet(f"color:{color}; border:1px solid {HAIRLINE_STRONG if on else HAIRLINE}; border-radius:12px;"
+            color = theme.ACCENT if on else theme.TEXT_3
+            pill.setStyleSheet(f"color:{color}; border:1px solid {theme.HAIRLINE_STRONG if on else theme.HAIRLINE}; border-radius:12px;"
                                f" padding:3px 10px; font-size:12px; background:transparent;")
         self.switch_hint.setText("" if reading else t("Turn on reading in Settings first, or assistants get only a refusal."))
 
@@ -570,7 +569,7 @@ class Page(StudyPage):
     def copy_setup(self, key, card):
         text = sc.config_text(key, self.server())
         QApplication.clipboard().setText(text)
-        fun.float_text(card, t("Copied"), QPointF(card.action_rect().center().x(), card.action_rect().top()), color=ACCENT, size=15)
+        fun.float_text(card, t("Copied"), QPointF(card.action_rect().center().x(), card.action_rect().top()), color=theme.ACCENT, size=15)
         self.host.show_status(t("Setup for {app} copied. Paste it where the card says.", app=card.name), 6)
         if self.host.setting("mcp", False) is not True:
             self.host.roo_say(t("Copied. Remember to turn on reading in Settings."), "happy", 4)
@@ -628,7 +627,7 @@ class Page(StudyPage):
         self.result = result
         self.fill()
         if fresh:
-            fun.float_text(self.again, t("Looked again"), color=TEXT_2, size=13)
+            fun.float_text(self.again, t("Looked again"), color=theme.TEXT_2, size=13)
 
     def states(self):
         sources = self.host.core.sources()
@@ -722,7 +721,7 @@ class Page(StudyPage):
         self.fill()
         if not quiet:
             card.celebrate()
-            fun.stamp(card, t("In the archive"), QPointF(card.width() - 78, 44), color=ACCENT, size=16, angle=-8)
+            fun.stamp(card, t("In the archive"), QPointF(card.width() - 78, 44), color=theme.ACCENT, size=16, angle=-8)
             self.host.show_status(t("{app} added. Its files are being read now.", app=card.name), 6)
             self.host.roo_say(t("{app} is in. I'll read it in the background.", app=card.name), "happy", 4)
 
@@ -736,7 +735,7 @@ class Page(StudyPage):
                     self.result["found"].append(item)
                 self.fill()
                 card.celebrate()
-                fun.stamp(card, t("In the archive"), QPointF(card.width() - 78, 44), color=ACCENT, size=16, angle=-8)
+                fun.stamp(card, t("In the archive"), QPointF(card.width() - 78, 44), color=theme.ACCENT, size=16, angle=-8)
             else:
                 fun.shake(card)
 

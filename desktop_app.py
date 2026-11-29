@@ -18,6 +18,7 @@ import stat
 import subprocess
 import threading
 import time
+import weakref
 
 from PySide6.QtCore import Qt, QEasingCurve, QEvent, QLibraryInfo, QPropertyAnimation, QSize, QPoint, QPointF, QRect, QRectF, QObject, QStandardPaths, QTranslator, Signal, QTimer, QAbstractListModel, QMimeData, QModelIndex, QUrl, QVariantAnimation
 from PySide6.QtGui import QColor, QCursor, QDrag, QFont, QFontDatabase, QGuiApplication, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap, QKeySequence, QShortcut, QTextCursor, QTextCharFormat
@@ -51,10 +52,7 @@ from study_kit import MODULES, available_pages, clean_enabled
 from chat_inbox import chat_folders
 from pages import page_count, render_page
 from search_ux import KIND_EXTS, example_word, explain_matches, file_group, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
-from theme import (
-    ACCENT, ACCENT_HOVER, BG, CARD, CARD_HOVER, FOCUS_RING, FONT_FAMILIES, HAIRLINE, HAIRLINE_STRONG, NAV_HOVER, ON_ACCENT, PRESSED,
-    RADIUS, RADIUS_SMALL, RAISED, RAISED_HOVER, SELECTED, SHADOW, SHADOW_ALPHA, TEXT, TEXT_2, TEXT_3, WARNING,
-)
+import theme
 from visual_widgets import COVER_SIZE, ArchiveDeck, CoverLoader, as_plain, kind_text, preview_pixmap
 
 PAGE_SIZE = 120
@@ -110,7 +108,7 @@ def load_local_fonts():
 
 def ui_font(size, weight=QFont.Weight.Normal):
     font = QFont()
-    font.setFamilies(FONT_FAMILIES)
+    font.setFamilies(theme.FONT_FAMILIES)
     font.setPixelSize(size)
     font.setWeight(weight)
     return font
@@ -153,7 +151,29 @@ SECTIONS = (("modules", "My modules"), ("collections", "Collections"), ("types",
 RAIL_SECTIONS = {"modules", "types"}  # Collections and folders are all one glyph, so the rail leaves them out.
 
 
-def icon(name, color=TEXT_2, size=20):
+# Widgets whose look was rendered from the palette once (an icon, a pixmap), with how to redo it.
+_THEMED = weakref.WeakKeyDictionary()
+
+
+def themed(widget, apply):
+    """Applies a palette-dependent look now, and again whenever the palette changes."""
+    apply()
+    _THEMED.setdefault(widget, []).append(apply)
+    return widget
+
+
+def rethemed():
+    """Redoes every registered look in the current palette."""
+    for widget, applies in list(_THEMED.items()):
+        for apply in applies:
+            try:
+                apply()
+            except RuntimeError:
+                break  # The widget has gone.
+
+
+def icon(name, color=None, size=20):
+    color = color or theme.TEXT_2
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{STROKES.get(name, STROKES["file"])}</svg>'
     pix = QPixmap(size * 2, size * 2)
     pix.fill(Qt.transparent)
@@ -170,10 +190,10 @@ def app_icon():
     pix.fill(Qt.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setBrush(QColor(BG))
-    painter.setPen(QPen(QColor(HAIRLINE_STRONG), 6))
+    painter.setBrush(QColor(theme.BG))
+    painter.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 6))
     painter.drawRoundedRect(QRectF(3, 3, 250, 250), 56, 56)
-    icon("book", ACCENT, 80).paint(painter, QRect(48, 48, 160, 160))
+    icon("book", theme.ACCENT, 80).paint(painter, QRect(48, 48, 160, 160))
     painter.end()
     return QIcon(pix)
 
@@ -225,7 +245,7 @@ def button(text, callback=None, glyph=None, name="", checkable=False):
     b.setCursor(Qt.PointingHandCursor)
     b.setCheckable(checkable)
     if glyph:
-        b.setIcon(icon(glyph, ON_ACCENT if name == "primary" else TEXT_2, 16))
+        themed(b, lambda: b.setIcon(icon(glyph, theme.ON_ACCENT if name == "primary" else theme.TEXT_2, 16)))
         b.setIconSize(QSize(16, 16))
     if callback:
         b.clicked.connect(callback)
@@ -432,8 +452,8 @@ class FileDelegate(QStyledItemDelegate):
             # A gentle lift: the cover rises a little over a soft shadow.
             painter.setPen(Qt.NoPen)
             for ring in range(3):
-                shadow = QColor(SHADOW)
-                shadow.setAlphaF(SHADOW_ALPHA * (.3 - ring * .08))
+                shadow = QColor(theme.SHADOW)
+                shadow.setAlphaF(theme.SHADOW_ALPHA * (.3 - ring * .08))
                 painter.setBrush(shadow)
                 spread = 2 + ring * 2
                 painter.drawRoundedRect(target.adjusted(-spread + 2, spread, spread - 2, spread + 2), 9 + spread, 9 + spread)
@@ -441,70 +461,70 @@ class FileDelegate(QStyledItemDelegate):
         cover = self.covers.cover(row, COVER_SIZE.width(), COVER_SIZE.height())
         if cover is None:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(RAISED))
+            painter.setBrush(QColor(theme.RAISED))
             painter.drawRoundedRect(target, 9, 9)
         else:
             painter.drawPixmap(target, cover, QRectF(0, 0, COVER_SIZE.width(), COVER_SIZE.height()))
         if selected or hover:
             painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QColor(ACCENT if selected else HAIRLINE_STRONG), 1.4))
+            painter.setPen(QPen(QColor(theme.ACCENT if selected else theme.HAIRLINE_STRONG), 1.4))
             painter.drawRoundedRect(target.adjusted(.5, .5, -.5, -.5), 9, 9)
         painter.setFont(ui_font(13))
-        painter.setPen(QColor(TEXT_3 if row.get("missing") else TEXT))
+        painter.setPen(QColor(theme.TEXT_3 if row.get("missing") else theme.TEXT))
         name = painter.fontMetrics().elidedText(row["name"], Qt.ElideMiddle, int(r.width() - 4))
         painter.drawText(QRectF(r.x() + 2, target.bottom() + 6, r.width() - 4, 20), Qt.AlignVCenter, name)
         painter.setFont(ui_font(12))
-        painter.setPen(QColor(TEXT_3))
+        painter.setPen(QColor(theme.TEXT_3))
         painter.drawText(QRectF(r.x() + 2, target.bottom() + 25, r.width() - 4, 18), Qt.AlignVCenter,
                          f"{kind_text(row)}   {date_text(row.get('mtime'))}")
         if row.get("favorite"):
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(BG))
+            painter.setBrush(QColor(theme.BG))
             painter.drawEllipse(QRectF(target.right() - 30, target.y() + 8, 22, 22))
-            icon("star", ACCENT, 14).paint(painter, QRect(int(target.right() - 26), int(target.y() + 12), 14, 14))
+            icon("star", theme.ACCENT, 14).paint(painter, QRect(int(target.right() - 26), int(target.y() + 12), 14, 14))
 
     def paint_row(self, painter, rect, row, selected, hover):
         r = rect.adjusted(2, 2, -6, -2)
         if selected or hover:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(SELECTED if selected else RAISED))
+            painter.setBrush(QColor(theme.SELECTED if selected else theme.RAISED))
             painter.drawRoundedRect(r, 8, 8)
         else:
-            painter.setPen(QPen(QColor(HAIRLINE), 1))
+            painter.setPen(QPen(QColor(theme.HAIRLINE), 1))
             painter.drawLine(int(r.x() + 12), int(r.bottom() + 1), int(r.right() - 12), int(r.bottom() + 1))
-        icon(file_glyph(row), ACCENT if selected else TEXT_3, 20).paint(painter, QRect(int(r.x() + 13), int(r.y() + 19), 20, 20))
+        icon(file_glyph(row), theme.ACCENT if selected else theme.TEXT_3, 20).paint(painter, QRect(int(r.x() + 13), int(r.y() + 19), 20, 20))
         text_x = r.x() + 46
         meta_w = 150 if r.width() > 620 else 0
         text_w = max(120, r.width() - 60 - meta_w)
         painter.setFont(ui_font(14))
-        painter.setPen(QColor(TEXT_3 if row.get("missing") else TEXT))
+        painter.setPen(QColor(theme.TEXT_3 if row.get("missing") else theme.TEXT))
         name_rect = QRectF(text_x, r.y() + 8, text_w, 22)
         terms = row.get("match_terms", [])
         version = version_tag(row)
         reserved = (20 if row.get("favorite") else 0) + (100 if version else 0)
         name = painter.fontMetrics().elidedText(row["name"], Qt.ElideMiddle, int(text_w) - reserved)
         name_end = text_x + painter.fontMetrics().horizontalAdvance(name)
-        draw_marked(painter, name_rect, name, terms, QColor(TEXT_3 if row.get("missing") else TEXT))
+        draw_marked(painter, name_rect, name, terms, QColor(theme.TEXT_3 if row.get("missing") else theme.TEXT))
         painter.setFont(ui_font(12))
         if version:
-            painter.setPen(QColor(ACCENT if row.get("is_newest") else TEXT_3))
+            painter.setPen(QColor(theme.ACCENT if row.get("is_newest") else theme.TEXT_3))
             painter.drawText(QRectF(name_end + 8, r.y() + 8, 92, 22), Qt.AlignVCenter, version)
             name_end += 8 + painter.fontMetrics().horizontalAdvance(version)
         snippet = t("Not at its original location") if row.get("missing") else (row.get("snippet") or t(row.get("summary") or "") or kind_text(row))
         snippet = " ".join(snippet.split())
-        color = QColor(WARNING if row.get("missing") else TEXT_3)
+        color = QColor(theme.WARNING if row.get("missing") else theme.TEXT_3)
         draw_marked(painter, QRectF(text_x, r.y() + 32, text_w, 19), painter.fontMetrics().elidedText(snippet, Qt.ElideRight, int(text_w)), terms, color)
-        painter.setPen(QColor(TEXT_3))
+        painter.setPen(QColor(theme.TEXT_3))
         if meta_w:
             source = t(MATCH_LABELS[row["match_source"]]) if row.get("match_terms") and row.get("match_source") in MATCH_LABELS else kind_text(row)
             painter.drawText(QRectF(r.right() - 150, r.y() + 8, 138, 22), Qt.AlignRight | Qt.AlignVCenter, source)
             painter.drawText(QRectF(r.right() - 150, r.y() + 32, 138, 19), Qt.AlignRight | Qt.AlignVCenter, date_text(row.get("mtime")))
         if row.get("favorite"):
-            icon("star", ACCENT, 14).paint(painter, QRect(int(name_end + 6), int(r.y() + 12), 13, 13))
+            icon("star", theme.ACCENT, 14).paint(painter, QRect(int(name_end + 6), int(r.y() + 12), 13, 13))
             name_end += 22
         if row.get("links"):
-            icon("link", ACCENT, 14).paint(painter, QRect(int(name_end + 8), int(r.y() + 12), 13, 13))
-            painter.setPen(QColor(TEXT_3))
+            icon("link", theme.ACCENT, 14).paint(painter, QRect(int(name_end + 8), int(r.y() + 12), 13, 13))
+            painter.setPen(QColor(theme.TEXT_3))
             painter.drawText(QRectF(name_end + 24, r.y() + 8, 30, 22), Qt.AlignVCenter, str(row["links"]))
 
 
@@ -540,8 +560,8 @@ def fill_table(widget, rows, terms=()):
             item = QTableWidgetItem(value)
             widget.setItem(y, x, item)
             if value and any(term in value.casefold() for term in wanted):
-                item.setBackground(QColor("#2F4436"))
-                item.setForeground(QColor(ACCENT))
+                item.setBackground(QColor(theme.MARK_BG))
+                item.setForeground(QColor(theme.ACCENT))
                 first = first or item
     widget.resizeColumnsToContents()
     if first:
@@ -560,7 +580,7 @@ def draw_marked(painter, rect, text, terms, color):
     metrics = painter.fontMetrics()
     x = rect.x()
     for part, hit in highlight_spans(text, terms):
-        painter.setPen(QColor(ACCENT) if hit else color)
+        painter.setPen(QColor(theme.ACCENT) if hit else color)
         painter.drawText(QRectF(x, rect.y(), rect.right() - x, rect.height()), Qt.AlignVCenter, part)
         x += metrics.horizontalAdvance(part)
 
@@ -608,7 +628,7 @@ class QuickSearch(QFrame):
         row = QHBoxLayout(box)
         row.setContentsMargins(12, 4, 12, 4)
         magnify = QLabel()
-        magnify.setPixmap(icon("search", TEXT_3, 18).pixmap(18, 18))
+        themed(magnify, lambda magnify=magnify: magnify.setPixmap(icon("search", theme.TEXT_3, 18).pixmap(18, 18)))
         row.addWidget(magnify)
         self.search = QLineEdit()
         self.search.setObjectName("search")
@@ -695,8 +715,8 @@ class QuickSearch(QFrame):
         # Painted here: a stylesheet background does not fill a translucent window.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor(BG))
-        painter.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        painter.setBrush(QColor(theme.BG))
+        painter.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 14, 14)
 
     def step(self, by):
@@ -888,7 +908,7 @@ class Island(QFrame):
         self.file_id = file_id
         self.title.setText(self.title.fontMetrics().elidedText(title, Qt.ElideMiddle, 250))
         self.detail.setText(detail)
-        self.glyph.setPixmap(icon("book", ACCENT, 20).pixmap(20, 20))
+        self.glyph.setPixmap(icon("book", theme.ACCENT, 20).pixmap(20, 20))
         self.copy_button.setText(t("Copy file"))
         self.open_button.setText(t("Open"))
         self.copy_button.setVisible(file_id is not None)
@@ -913,8 +933,8 @@ class Island(QFrame):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor(BG))
-        painter.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        painter.setBrush(QColor(theme.BG))
+        painter.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), self.HEIGHT / 2, self.HEIGHT / 2)
 
     def enterEvent(self, event):
@@ -951,7 +971,7 @@ class NavButton(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
         self.setProperty("squash", .97)  # A row gives a little under the finger; a button gives more.
-        self.setIcon(icon(glyph, TEXT_2, 16))
+        themed(self, lambda: self.setIcon(icon(glyph, theme.TEXT_2, 16)))
         self.setIconSize(QSize(16, 16))
         self.clicked.connect(callback)
         self.count = label("", "navCount", self)
@@ -1016,11 +1036,11 @@ class SectionHeader(QPushButton):
         p.setRenderHint(QPainter.Antialiasing)
         hover = self.underMouse()
         if self.hasFocus():
-            p.setPen(QPen(QColor(FOCUS_RING), 1))
+            p.setPen(QPen(QColor(theme.FOCUS_RING), 1))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), RADIUS_SMALL, RADIUS_SMALL)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), theme.RADIUS_SMALL, theme.RADIUS_SMALL)
         p.setFont(ui_font(12))
-        p.setPen(QColor(TEXT_2 if hover else TEXT_3))
+        p.setPen(QColor(theme.TEXT_2 if hover else theme.TEXT_3))
         text_rect = QRectF(9, 0, self.width() - 36, self.height())
         p.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, p.fontMetrics().elidedText(self.caption(), Qt.ElideRight, int(text_rect.width())))
         # The chevron sits at the right and turns as the rows fold.
@@ -1030,7 +1050,7 @@ class SectionHeader(QPushButton):
         chevron.moveTo(-2, -4)
         chevron.lineTo(2, 0)
         chevron.lineTo(-2, 4)
-        p.setPen(QPen(QColor(TEXT_2 if hover else TEXT_3), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setPen(QPen(QColor(theme.TEXT_2 if hover else theme.TEXT_3), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
         p.drawPath(chevron)
 
@@ -1256,11 +1276,11 @@ class NavIndicator(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(RAISED_HOVER))
-        p.drawRoundedRect(QRectF(self.rect()), RADIUS_SMALL, RADIUS_SMALL)
+        p.setBrush(QColor(theme.RAISED_HOVER))
+        p.drawRoundedRect(QRectF(self.rect()), theme.RADIUS_SMALL, theme.RADIUS_SMALL)
         bar = min(14.0, self.height() - 12.0)
         if bar > 4:
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor(theme.ACCENT))
             p.drawRoundedRect(QRectF(0, (self.height() - bar) / 2, 3, bar), 1.5, 1.5)
 
 
@@ -1293,10 +1313,10 @@ class GhostDeck(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        pen = QPen(QColor(HAIRLINE_STRONG), 1, Qt.CustomDashLine)
+        pen = QPen(QColor(theme.HAIRLINE_STRONG), 1, Qt.CustomDashLine)
         pen.setDashPattern([3, 4])
         painter.setPen(pen)
-        painter.setBrush(QColor(BG))
+        painter.setBrush(QColor(theme.BG))
         center = self.width() / 2
         for offset in (-2, 2, -1, 1, 0):
             painter.save()
@@ -1344,7 +1364,7 @@ QPushButton:focus { border-color:@focus; }
 QPushButton:disabled { color:@text3; background:@card; }
 QPushButton#primary { background:@accent; color:@onAccent; padding:6px 14px; }
 QPushButton#primary:hover { background:@accentHover; }
-QPushButton#primary:pressed { background:#AFCDB6; }
+QPushButton#primary:pressed { background:@accentPressed; }
 QPushButton#primary:focus { border-color:@text; }
 QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:7px 7px; }
 QPushButton#nav:hover { background:@navHover; color:@text; }
@@ -1367,7 +1387,7 @@ QPushButton#view:checked { background:@raisedHover; color:@text; }
 QPushButton#recentQuery { background:@raised; border-radius:8px; padding:4px 8px; font-size:12px; color:@text2; }
 QPushButton#recentQuery:hover { background:@raisedHover; color:@text; }
 QFrame#viewSwitch { background:@card; border:none; border-radius:8px; }
-QLineEdit { background:@raised; border:1px solid transparent; border-radius:8px; padding:7px 10px; selection-background-color:#3E5543; }
+QLineEdit { background:@raised; border:1px solid transparent; border-radius:8px; padding:7px 10px; selection-background-color:@selection; }
 QLineEdit:hover { background:@raisedHover; }
 QLineEdit:focus { border-color:@focus; background:@raised; }
 QFrame#tip { background:@selected; border:none; border-radius:12px; }
@@ -1387,7 +1407,7 @@ QTableWidget { background:transparent; border:none; gridline-color:@hairline; co
 QHeaderView { background:@bg; border:none; }
 QTableCornerButton::section { background:@bg; border:none; }
 QHeaderView::section { background:@card; color:@text2; border:none; border-bottom:1px solid @hairline; padding:4px 8px; }
-QTextEdit { background:transparent; border:none; padding:0; selection-background-color:#3E5543; color:@text2; }
+QTextEdit { background:transparent; border:none; padding:0; selection-background-color:@selection; color:@text2; }
 QScrollArea { border:none; }
 QScrollBar:vertical { background:transparent; width:8px; margin:0; }
 QScrollBar::handle:vertical { background:@hairline; border-radius:3px; min-height:28px; margin:0 1px; }
@@ -1414,12 +1434,19 @@ QMenu::item:selected { background:@raisedHover; }
 QMenu::separator { height:1px; background:@hairline; margin:4px 8px; }
 QToolTip { background:@raised; border:1px solid @hairlineStrong; padding:6px 8px; color:@text; }
 """
-STYLE = _QSS
-for _token, _value in (("@fonts", ",".join(f"'{family}'" for family in FONT_FAMILIES)), ("@bg", BG), ("@raisedHover", RAISED_HOVER), ("@raised", RAISED), ("@selected", SELECTED),
-                       ("@cardHover", CARD_HOVER), ("@card", CARD), ("@pressed", PRESSED), ("@navHover", NAV_HOVER), ("@focus", FOCUS_RING), ("@accentHover", ACCENT_HOVER),
-                       ("@hairlineStrong", HAIRLINE_STRONG), ("@hairline", HAIRLINE), ("@text2", TEXT_2), ("@text3", TEXT_3),
-                       ("@text", TEXT), ("@accent", ACCENT), ("@onAccent", ON_ACCENT), ("@warning", WARNING)):
-    STYLE = STYLE.replace(_token, _value)
+def build_style():
+    """The stylesheet in the current palette. Rebuilt and reapplied whenever the palette changes."""
+    style = _QSS
+    for token, value in (("@fonts", ",".join(f"'{family}'" for family in theme.FONT_FAMILIES)), ("@bg", theme.BG), ("@raisedHover", theme.RAISED_HOVER), ("@raised", theme.RAISED), ("@selected", theme.SELECTED),
+                         ("@cardHover", theme.CARD_HOVER), ("@card", theme.CARD), ("@pressed", theme.PRESSED), ("@navHover", theme.NAV_HOVER), ("@focus", theme.FOCUS_RING),
+                         ("@accentPressed", theme.ACCENT_PRESSED), ("@accentHover", theme.ACCENT_HOVER), ("@selection", theme.SELECTION),
+                         ("@hairlineStrong", theme.HAIRLINE_STRONG), ("@hairline", theme.HAIRLINE), ("@text2", theme.TEXT_2), ("@text3", theme.TEXT_3),
+                         ("@text", theme.TEXT), ("@accent", theme.ACCENT), ("@onAccent", theme.ON_ACCENT), ("@warning", theme.WARNING)):
+        style = style.replace(token, value)
+    return style
+
+
+STYLE = build_style()  # The dark palette, as the app starts; tests and tools use it directly.
 
 
 class _ModulePages(dict):
@@ -1503,6 +1530,8 @@ class ArchiveWindow(QMainWindow):
         self.change_timer.setSingleShot(True)
         self.change_timer.timeout.connect(self.scan_changes)
         self.reduced_motion = bool(self.config.get("reduced_motion", False))
+        # The palette is chosen before anything is drawn, so the first frame is already right.
+        theme.use(theme.resolve(self.config.get("appearance", "system")))
         fun.set_reduced(self.reduced_motion)
         fun.install_feedback(QApplication.instance())
         self.rail = bool(self.config.get("sidebar_rail", False))
@@ -1521,6 +1550,11 @@ class ArchiveWindow(QMainWindow):
         self.query_timer.timeout.connect(self.refresh_results)
         self.shortcuts = []
         self.build()
+        self.unlisten_theme = theme.on_change(lambda name: self.restyle())
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self.system_scheme_changed)
+        self.restyle(quiet=True)
         self.refresh()
         self.setup_shortcuts()
         self.watch = QTimer(self)
@@ -1640,7 +1674,7 @@ class ArchiveWindow(QMainWindow):
         brand_row.setContentsMargins(8, 0, 0, 0)
         brand_row.setSpacing(8)
         self.brand_mark = label("")
-        self.brand_mark.setPixmap(icon("book", ACCENT, 20).pixmap(20, 20))
+        themed(self.brand_mark, lambda: self.brand_mark.setPixmap(icon("book", theme.ACCENT, 20).pixmap(20, 20)))
         brand_row.addWidget(self.brand_mark)
         self.brand = label(app_name(), "brand")
         brand_row.addWidget(self.brand)
@@ -1649,7 +1683,7 @@ class ArchiveWindow(QMainWindow):
         self.rail_button.setObjectName("railToggle")
         self.rail_button.setCursor(Qt.PointingHandCursor)
         self.rail_button.setFixedSize(32, 32)
-        self.rail_button.setIcon(icon("sidebar", TEXT_3, 18))
+        themed(self.rail_button, lambda: self.rail_button.setIcon(icon("sidebar", theme.TEXT_3, 18)))
         self.rail_button.setIconSize(QSize(18, 18))
         self.rail_button.clicked.connect(self.toggle_rail)
         brand_row.addWidget(self.rail_button)
@@ -1806,7 +1840,7 @@ class ArchiveWindow(QMainWindow):
         search_layout = QHBoxLayout(search_box)
         search_layout.setContentsMargins(14, 0, 10, 0)
         magnify = label("")
-        magnify.setPixmap(icon("search", TEXT_3, 18).pixmap(18, 18))
+        themed(magnify, lambda magnify=magnify: magnify.setPixmap(icon("search", theme.TEXT_3, 18).pixmap(18, 18)))
         search_layout.addWidget(magnify)
         search_layout.addSpacing(8)
         self.search = QLineEdit()
@@ -2819,7 +2853,7 @@ class ArchiveWindow(QMainWindow):
         self.empty_action.setVisible(action is not None)
         self.empty_action.setText(action or "")
         self.empty_action.setObjectName("primary" if self.empty_adds_folder or folders else "button")
-        self.empty_action.setIcon(icon("plus", ON_ACCENT, 16) if self.empty_adds_folder else QIcon())
+        self.empty_action.setIcon(icon("plus", theme.ON_ACCENT, 16) if self.empty_adds_folder else QIcon())
         repolish(self.empty_action)
 
     def update_chips(self, query, parsed):
@@ -2956,8 +2990,8 @@ class ArchiveWindow(QMainWindow):
         """Highlight every match, and scroll to the first."""
         document = self.preview_text.document()
         marker = QTextCharFormat()
-        marker.setBackground(QColor("#2F4436"))
-        marker.setForeground(QColor(ACCENT))
+        marker.setBackground(QColor(theme.MARK_BG))
+        marker.setForeground(QColor(theme.ACCENT))
         selections = []
         first = None
         for term in terms:
@@ -3364,7 +3398,7 @@ class ArchiveWindow(QMainWindow):
         for source in self.core.sources():
             line = QFrame()
             line.setObjectName("sourceRow")
-            line.setStyleSheet(f"QFrame#sourceRow{{border:1px solid {HAIRLINE};border-radius:8px;}}")
+            line.setStyleSheet(f"QFrame#sourceRow{{border:1px solid {theme.HAIRLINE};border-radius:8px;}}")
             row = QHBoxLayout(line)
             texts = QVBoxLayout()
             texts.setSpacing(2)
@@ -3817,6 +3851,14 @@ class ArchiveWindow(QMainWindow):
         choice.setCurrentIndex(choice.findData(language()))
         layout.addWidget(choice)
         layout.addSpacing(6)
+        layout.addWidget(label(t("Appearance"), "caption"))
+        look = QComboBox()
+        for value, title in (("system", "Match the system"), ("light", "Light"), ("dark", "Dark")):
+            look.addItem(t(title), value)
+        look.setCurrentIndex(max(0, look.findData(self.config.get("appearance", "system"))))
+        look.activated.connect(lambda index: self.set_appearance(look.itemData(index)))  # At once, while Settings is open.
+        layout.addWidget(look)
+        layout.addSpacing(6)
         motion = QCheckBox(t("Reduce motion"))
         motion.setChecked(self.reduced_motion)
         motion.toggled.connect(self.set_reduced_motion)
@@ -3843,6 +3885,36 @@ class ArchiveWindow(QMainWindow):
         dialog.deleteLater()
         if choice.currentData() != language():
             self.apply_language(choice.currentData())
+
+    # Appearance ------------------------------------------------------------
+
+    def set_appearance(self, choice):
+        """Light, dark or the system's, switched at once without rebuilding anything."""
+        choice = choice if choice in theme.CHOICES else "system"
+        self.save_setting("appearance", choice)
+        theme.use(theme.resolve(choice))
+
+    def system_scheme_changed(self, *args):
+        if self.config.get("appearance", "system") == "system":
+            theme.use(theme.system_palette())
+
+    def restyle(self, quiet=False):
+        """Puts the current palette on everything: the stylesheet, rendered icons, covers and every page."""
+        app = QApplication.instance()
+        style = build_style()
+        if app is not None and app.styleSheet() != style:
+            app.setStyleSheet(style)
+        if quiet:
+            return
+        rethemed()
+        for page in [*self.study_pages.values(), self.library]:
+            if page is not None and hasattr(page, "apply_theme"):
+                page.apply_theme()
+        if hasattr(self, "deck"):
+            self.deck.refresh_covers()
+        self.update_covers()
+        for widget in QApplication.allWidgets():
+            widget.update()
 
     def change_archive_location(self):
         if self.scanning or self.sorting:
@@ -4197,6 +4269,8 @@ class ArchiveWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.save_tags()
+        if self.quitting or not (self.tray and self.config.get("keep_running", True)):
+            getattr(self, "unlisten_theme", lambda: None)()
         if self.tray and self.config.get("keep_running", True) and not self.quitting:
             self.hide()
             event.ignore()
@@ -4245,7 +4319,7 @@ def main():
     app.setWindowIcon(app_icon())
     app.setStyle("Fusion")
     font = QFont()
-    font.setFamilies(FONT_FAMILIES)
+    font.setFamilies(theme.FONT_FAMILIES)
     font.setPixelSize(13)
     app.setFont(font)
     app.setStyleSheet(STYLE)

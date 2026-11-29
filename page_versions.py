@@ -26,11 +26,7 @@ import fun
 import study_versions as sv
 from i18n import t
 from study_kit import StudyPage
-from theme import (
-    ACCENT, BG, CARD, CARD_HOVER, FONT_FAMILIES, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE,
-    HAIRLINE_STRONG, NAV_HOVER, PRESSED, RADIUS, RADIUS_SMALL, RAISED_HOVER, SELECTED, SHADOW, SHADOW_ALPHA, SPACE,
-    TEXT, TEXT_2, TEXT_3, WARNING,
-)
+import theme
 
 CARD_W, CARD_H = 252.0, 76.0
 ROW_H = 108.0
@@ -38,7 +34,7 @@ COMPACT_CARD_W = 216.0
 DOT_GAP = 16.0  # From a lane's dot to its card.
 PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
 COMPACT_PAD_X = 32.0
-LANE_COLORS = (ACCENT, FUN_SKY, FUN_PINK, FUN_VIOLET, FUN_GOLD)
+LANE_COLORS = (theme.ACCENT, theme.FUN_SKY, theme.FUN_PINK, theme.FUN_VIOLET, theme.FUN_GOLD)
 INTRO_MS = 1600
 EDGE_GROW = .24  # Seconds a branch takes to reach its card.
 CARD_POP = .3
@@ -67,7 +63,7 @@ def color_dot(color, size=12):
 
 def _font(size, bold=False):
     f = QFont()
-    f.setFamilies(FONT_FAMILIES)
+    f.setFamilies(theme.FONT_FAMILIES)
     f.setPixelSize(int(size))
     f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     return f
@@ -314,7 +310,7 @@ class TreeCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.fillRect(self.rect(), QColor(BG))
+        p.fillRect(self.rect(), QColor(theme.BG))
         if not self.family:
             return
         for version in self.family.versions:
@@ -339,7 +335,7 @@ class TreeCanvas(QWidget):
         color = self.lane_color(version)
         pen = QPen(color, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         if version.copy_of is not None:
-            color = QColor(FUN_GOLD)
+            color = QColor(theme.FUN_GOLD)
             color.setAlphaF(.8)
             pen = QPen(color, 1.6, Qt.CustomDashLine, Qt.RoundCap, Qt.RoundJoin)
             pen.setDashPattern([3, 3])
@@ -351,7 +347,7 @@ class TreeCanvas(QWidget):
             at = self.dot(version)
             p.setOpacity(min(1.0, (share - .6) / .4))
             p.setFont(_font(11))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             if self.compact:  # Beside the line, in the gap between two cards.
                 box = QRectF(at.x() + 8, at.y() - ROW_H / 2 - 9, 90, 18)
                 p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
@@ -365,9 +361,9 @@ class TreeCanvas(QWidget):
         if grow <= 0:
             return
         at = self.dot(version)
-        color = self.lane_color(version) if version.copy_of is None else QColor(FUN_GOLD)
+        color = self.lane_color(version) if version.copy_of is None else QColor(theme.FUN_GOLD)
         radius = 5.5 * fun.ease_out_back(min(1.0, grow), 2.4) if grow < 1 else 5.5
-        p.setPen(QPen(QColor(BG), 3))
+        p.setPen(QPen(QColor(theme.BG), 3))
         p.setBrush(color)
         p.drawEllipse(at, radius, radius)
         if version.id in (self.selected, self.second):
@@ -393,25 +389,25 @@ class TreeCanvas(QWidget):
         if lift > 0:  # A soft shadow under a lifted card, and a glow in its branch's colour.
             p.setPen(Qt.NoPen)
             for spread, share in ((10, .10), (6, .18), (3, .30)):
-                shade = QColor(SHADOW)
-                shade.setAlphaF(SHADOW_ALPHA * share * lift)
+                shade = QColor(theme.SHADOW)
+                shade.setAlphaF(theme.SHADOW_ALPHA * share * lift)
                 p.setBrush(shade)
-                p.drawRoundedRect(rect.adjusted(-spread / 2, spread / 3 + 2, spread / 2, spread), RADIUS + spread / 2, RADIUS + spread / 2)
-            glow = self.lane_color(version) if version.copy_of is None else QColor(FUN_GOLD)
+                p.drawRoundedRect(rect.adjusted(-spread / 2, spread / 3 + 2, spread / 2, spread), theme.RADIUS + spread / 2, theme.RADIUS + spread / 2)
+            glow = self.lane_color(version) if version.copy_of is None else QColor(theme.FUN_GOLD)
             glow.setAlphaF(.32 * lift)
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(glow, 3))
-            p.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), RADIUS + 1.5, RADIUS + 1.5)
-        fill = QColor(SELECTED if selected or second else CARD)
+            p.drawRoundedRect(rect.adjusted(-1.5, -1.5, 1.5, 1.5), theme.RADIUS + 1.5, theme.RADIUS + 1.5)
+        fill = QColor(theme.SELECTED if selected or second else theme.CARD)
         if not (selected or second) and lift > 0:
-            hover = QColor(CARD_HOVER)
+            hover = QColor(theme.CARD_HOVER)
             fill = QColor.fromRgbF(fill.redF() + (hover.redF() - fill.redF()) * lift, fill.greenF() + (hover.greenF() - fill.greenF()) * lift,
                                    fill.blueF() + (hover.blueF() - fill.blueF()) * lift)
         if self.squash.get(version.id, 1.0) < .99:
-            fill = QColor(PRESSED) if not (selected or second) else fill
-        p.setPen(QPen(QColor(ACCENT if selected else FUN_SKY), 1.2) if selected or second else Qt.NoPen)
+            fill = QColor(theme.PRESSED) if not (selected or second) else fill
+        p.setPen(QPen(QColor(theme.ACCENT if selected else theme.FUN_SKY), 1.2) if selected or second else Qt.NoPen)
         p.setBrush(fill)
-        p.drawRoundedRect(rect, RADIUS, RADIUS)
+        p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
         dim = .5 if version.old and not selected else 1.0
         p.setOpacity(p.opacity() * dim)
         inner = rect.adjusted(14, 10, -14, -10)
@@ -420,9 +416,9 @@ class TreeCanvas(QWidget):
         chip, ink = "", None
         if record:
             chip = mark_display(record["label"])
-            ink = QColor(WARNING if record.get("state") in ("changed", "missing") else sv.mark_color(record["label"]))
+            ink = QColor(theme.WARNING if record.get("state") in ("changed", "missing") else sv.mark_color(record["label"]))
         elif version.id in self.final_numbers:
-            chip, ink = t("Final no. {count}", count=self.final_numbers[version.id]), QColor(FUN_GOLD)
+            chip, ink = t("Final no. {count}", count=self.final_numbers[version.id]), QColor(theme.FUN_GOLD)
         if chip:
             p.setFont(_font(11))
             chip = QFontMetrics(p.font()).elidedText(chip, Qt.ElideRight, 118)
@@ -430,15 +426,15 @@ class TreeCanvas(QWidget):
             chip_rect = QRectF(inner.right() - chip_w, inner.top() - 1, chip_w, 18)
             p.setPen(QPen(ink, 1))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(chip_rect, RADIUS_SMALL - 2, RADIUS_SMALL - 2)
+            p.drawRoundedRect(chip_rect, theme.RADIUS_SMALL - 2, theme.RADIUS_SMALL - 2)
             p.drawText(chip_rect, Qt.AlignCenter, chip)
             chip_w += 8
         p.setFont(_font(13))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         name_rect = QRectF(inner.left(), inner.top() - 2, inner.width() - chip_w, 20)
         p.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(version.name, Qt.ElideMiddle, int(name_rect.width())))
         p.setFont(_font(12))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         folder = version.folder or t("Top folder")
         room = inner.width() - (40 if version.old else 0)  # The stamp sits over the right side.
         folder_rect = QRectF(inner.left(), inner.top() + 19, room, 18)
@@ -454,7 +450,7 @@ class TreeCanvas(QWidget):
             facts.append(t("Changed {count} characters", count=_number(version.changed)))
         line = "  ·  ".join(fact for fact in facts if fact)
         warn = record and record.get("state") in ("changed", "missing")
-        p.setPen(QColor(WARNING if warn else TEXT_2))
+        p.setPen(QColor(theme.WARNING if warn else theme.TEXT_2))
         if warn:
             line = t("Changed since marked") if record["state"] == "changed" else t("Missing since marked")
         facts_rect = QRectF(inner.left(), inner.top() + 37, room, 18)
@@ -464,7 +460,7 @@ class TreeCanvas(QWidget):
         if version.old and stamp_age > 0:
             x = min(1.0, stamp_age)
             scale = 1.9 - .9 * fun.ease_out_back(x, 2.0)
-            fun.draw_stamp(p, QPointF(rect.right() - 16, rect.center().y() + 10), t("Retired"), TEXT_3, 15, -14, min(1.0, x * 2.5) * .95, scale)
+            fun.draw_stamp(p, QPointF(rect.right() - 16, rect.center().y() + 10), t("Retired"), theme.TEXT_3, 15, -14, min(1.0, x * 2.5) * .95, scale)
         if version.copies > 1 and version.copy_of is None and age > .4:
             self.paint_badge(p, rect, t("You saved this {count} times", count=version.copies), min(1.0, (age - .4) * 2))
 
@@ -479,7 +475,7 @@ class TreeCanvas(QWidget):
         p.scale(scale, scale)
         box = QRectF(-width / 2, -10, width, 20)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(FUN_GOLD))
+        p.setBrush(QColor(theme.FUN_GOLD))
         p.drawRoundedRect(box, 10, 10)
         p.setPen(QColor("#2B2410"))
         p.drawText(box, Qt.AlignCenter, text)
@@ -498,7 +494,7 @@ class TreeCanvas(QWidget):
             return
         record = self.marks.get(version.id, {})
         warn = record.get("state") in ("changed", "missing")
-        ink = QColor(WARNING if warn else FUN_RED)
+        ink = QColor(theme.WARNING if warn else theme.FUN_RED)
         seed = version.id * .37
         loop = self.circle_path(version, seed)
         # Drawn like a marker: once round, then a little past the start on a second, looser pass.
@@ -647,21 +643,21 @@ class FamilyDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         if selected or option.state & QStyle.State_MouseOver:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(RAISED_HOVER if selected else NAV_HOVER))
-            p.drawRoundedRect(rect, RADIUS_SMALL, RADIUS_SMALL)
+            p.setBrush(QColor(theme.RAISED_HOVER if selected else theme.NAV_HOVER))
+            p.drawRoundedRect(rect, theme.RADIUS_SMALL, theme.RADIUS_SMALL)
             if selected:
                 bar = 14.0
-                p.setBrush(QColor(ACCENT))
+                p.setBrush(QColor(theme.ACCENT))
                 p.drawRoundedRect(QRectF(rect.left(), rect.center().y() - bar / 2, 3, bar), 1.5, 1.5)
-        inner = rect.adjusted(SPACE + 4, SPACE, -SPACE - 4, -SPACE)
+        inner = rect.adjusted(theme.SPACE + 4, theme.SPACE, -theme.SPACE - 4, -theme.SPACE)
         count = str(len(family.versions))
         p.setFont(_font(12))
         count_w = QFontMetrics(p.font()).horizontalAdvance(count) + 4
         badge = QRectF(inner.right() - count_w, inner.top(), count_w, 20)
-        p.setPen(QColor(TEXT if selected else TEXT_3))
+        p.setPen(QColor(theme.TEXT if selected else theme.TEXT_3))
         p.drawText(badge, Qt.AlignRight | Qt.AlignVCenter, count)
         p.setFont(_font(13))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         title_rect = QRectF(inner.left(), inner.top(), inner.width() - count_w - 8, 20)
         p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(family.title, Qt.ElideRight, int(title_rect.width())))
         p.setFont(_font(12))
@@ -670,7 +666,7 @@ class FamilyDelegate(QStyledItemDelegate):
             notes.append(t("{count} identical", count=family.copies))
         if any(version.old for version in family.versions):
             notes.append(t("Has an old edition"))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         meta = QRectF(inner.left(), inner.top() + 21, inner.width(), 18)
         p.drawText(meta, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText("  ·  ".join(notes), Qt.ElideRight, int(meta.width())))
         p.restore()
@@ -684,10 +680,10 @@ class DiffPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("versionsDiff")
-        self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {HAIRLINE}; background:{BG}; }}")
+        self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {theme.HAIRLINE}; background:{theme.BG}; }}")
         column = QVBoxLayout(self)
-        column.setContentsMargins(SPACE * 3, SPACE * 2, SPACE * 3, SPACE * 2)
-        column.setSpacing(SPACE)
+        column.setContentsMargins(theme.SPACE * 3, theme.SPACE * 2, theme.SPACE * 3, theme.SPACE * 2)
+        column.setSpacing(theme.SPACE)
         row = QHBoxLayout()
         self.heading = QLabel()
         self.heading.setTextFormat(Qt.PlainText)
@@ -721,14 +717,14 @@ class DiffPanel(QFrame):
     @staticmethod
     def render(result):
         if not result["entries"]:
-            return f'<p style="color:{TEXT_3}">{html.escape(t("No text to compare"))}</p>'
+            return f'<p style="color:{theme.TEXT_3}">{html.escape(t("No text to compare"))}</p>'
         colors = {"added": ("rgba(120,200,140,0.13)", "rgba(120,200,140,0.38)", "#A8DDB5", "+"),
                   "removed": ("rgba(229,103,94,0.13)", "rgba(229,103,94,0.40)", "#F0A39C", "−")}
         parts, waiting = [], 0
 
         def flush():
             if waiting:
-                parts.append(f'<p style="color:{TEXT_3}; margin:6px 0 6px 18px; font-size:12px">'
+                parts.append(f'<p style="color:{theme.TEXT_3}; margin:6px 0 6px 18px; font-size:12px">'
                              f'{html.escape(t("{count} paragraphs unchanged", count=waiting))}</p>')
 
         for entry in result["entries"]:
@@ -739,12 +735,12 @@ class DiffPanel(QFrame):
             waiting = 0
             soft, strong, ink, sign = colors[entry["kind"]]
             if entry.get("segments"):
-                body = "".join(f'<span style="background:{strong}; color:{TEXT}">{html.escape(text)}</span>' if changed else html.escape(text)
+                body = "".join(f'<span style="background:{strong}; color:{theme.TEXT}">{html.escape(text)}</span>' if changed else html.escape(text)
                                for text, changed in entry["segments"])
             else:
                 body = html.escape(entry["text"])
             parts.append(f'<table width="100%" cellspacing="0" cellpadding="6" style="margin:2px 0; background:{soft}">'
-                         f'<tr><td width="18" style="color:{ink}">{sign}</td><td style="color:{TEXT_2}">{body}</td></tr></table>')
+                         f'<tr><td width="18" style="color:{ink}">{sign}</td><td style="color:{theme.TEXT_2}">{body}</td></tr></table>')
         flush()
         return "".join(parts)
 
@@ -782,8 +778,8 @@ class Page(StudyPage):
         rail.setFixedWidth(256)
         self.rail = rail
         column = QVBoxLayout(rail)
-        column.setContentsMargins(0, 0, SPACE * 2, SPACE)
-        column.setSpacing(SPACE)
+        column.setContentsMargins(0, 0, theme.SPACE * 2, theme.SPACE)
+        column.setSpacing(theme.SPACE)
         self.filter = QLineEdit()
         self.filter.setPlaceholderText(t("Filter families"))
         self.filter.setClearButtonEnabled(True)
@@ -824,8 +820,8 @@ class Page(StudyPage):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         header = QVBoxLayout()
-        header.setContentsMargins(SPACE * 3, 0, 0, 0)
-        header.setSpacing(SPACE // 2)
+        header.setContentsMargins(theme.SPACE * 3, 0, 0, 0)
+        header.setSpacing(theme.SPACE // 2)
         titles = header
         self.heading = QLabel()
         self.heading.setTextFormat(Qt.PlainText)
@@ -833,14 +829,14 @@ class Page(StudyPage):
         self.heading.setMinimumWidth(10)
         titles.addWidget(self.heading)
         facts = QHBoxLayout()
-        facts.setSpacing(SPACE * 2)
+        facts.setSpacing(theme.SPACE * 2)
         self.meta = QLabel()
         self.meta.setTextFormat(Qt.PlainText)
         self.meta.setObjectName("caption")
         facts.addWidget(self.meta)
         self.finals = QLabel()
         self.finals.setTextFormat(Qt.PlainText)
-        self.finals.setStyleSheet(f"color:{FUN_GOLD}; font-size:12px;")
+        self.finals.setStyleSheet(f"color:{theme.FUN_GOLD}; font-size:12px;")
         facts.addWidget(self.finals)
         self.warning = QLabel()
         self.warning.setTextFormat(Qt.PlainText)
@@ -849,14 +845,14 @@ class Page(StudyPage):
         facts.addStretch()
         titles.addLayout(facts)
         actions = QHBoxLayout()
-        actions.setContentsMargins(0, SPACE, 0, 0)
-        actions.setSpacing(SPACE)
+        actions.setContentsMargins(0, theme.SPACE, 0, 0)
+        actions.setSpacing(theme.SPACE)
         self.mark_button = self.action(t("Mark as"), self.show_mark_menu)
         self.compare_button = self.action(t("Compare with parent"), self.compare_with_parent)
         self.export_button = self.action(t("Export timeline"), self.export_timeline)
         for widget in (self.mark_button, self.compare_button, self.export_button):
             actions.addWidget(widget)
-        actions.addSpacing(SPACE)
+        actions.addSpacing(theme.SPACE)
         self.hint = QLabel(t("Click a version to show it. Ctrl-click a second one to compare. Double-click to open."))
         self.hint.setTextFormat(Qt.PlainText)
         self.hint.setObjectName("caption")
@@ -865,7 +861,7 @@ class Page(StudyPage):
         actions.addStretch()
         header.addLayout(actions)
         body.addLayout(header)
-        body.addSpacing(SPACE)
+        body.addSpacing(theme.SPACE)
 
         self.split = QSplitter(Qt.Vertical)
         self.split.setHandleWidth(1)
@@ -874,7 +870,7 @@ class Page(StudyPage):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setStyleSheet(
             f"QScrollBar:horizontal {{ background:transparent; height:6px; margin:0; }}"
-            f"QScrollBar::handle:horizontal {{ background:{HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
+            f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
             "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
             "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }")
         self.scroll.setWidgetResizable(True)
@@ -1092,9 +1088,9 @@ class Page(StudyPage):
         rect = self.canvas.card(version)
         at = QPointF(rect.center().x(), rect.top() - 6)
         if version.copy_of is not None:
-            fun.float_text(self.canvas, t("Identical, byte for byte"), at, FUN_GOLD, 16)
+            fun.float_text(self.canvas, t("Identical, byte for byte"), at, theme.FUN_GOLD, 16)
         elif version.changed:
-            fun.float_text(self.canvas, t("Changed {count} characters again", count=_number(version.changed)), at, FUN_GOLD, 18)
+            fun.float_text(self.canvas, t("Changed {count} characters again", count=_number(version.changed)), at, theme.FUN_GOLD, 18)
 
     def select_versions(self, first, second=None):
         """Selects one version, or two to compare. For tests and scripted screenshots too."""

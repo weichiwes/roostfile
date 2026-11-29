@@ -1,45 +1,168 @@
-"""Design tokens shared by the stylesheet and custom painting.
+"""Design tokens shared by the stylesheet and custom painting, in a dark and a light palette.
 
 One warm neutral at a few strengths; colour belongs to file covers. ACCENT only
 marks what the user selected or matched. See DESIGN.md.
+
+The tokens are module attributes, and use() swaps them all at once. Code reads
+them as ``theme.BG`` when it paints, never copies them at import, so a switch
+reaches everything. Whatever caches a colour (a stylesheet, a rendered icon, a
+cover) listens with on_change() and rebuilds. No Qt is imported here, so the
+study kit's logic can use the colours too.
 """
+from __future__ import annotations
 
-BG = "#0B0C0A"
-RAISED = "#171815"
-RAISED_HOVER = "#1F201C"
-SELECTED = "#1C231D"
-HAIRLINE = "#2A2B27"
-HAIRLINE_STRONG = "#44453F"
-TEXT = "#F0EDE5"
-TEXT_2 = "#A9A7A0"
-TEXT_3 = "#85837D"
-ACCENT = "#C2E0C9"
-ON_ACCENT = "#1C2A20"
-WARNING = "#D9B98A"
-ACCENT_HOVER = "#D5EBDC"  # The main action under the pointer.
-
-# Cards and surfaces. One card style everywhere: CARD fill, RADIUS corners, a
-# hairline only where two cards would otherwise run together. TEXT_3 keeps
-# at least 4.5:1 on CARD and CARD_HOVER.
-CARD = "#141512"
-CARD_HOVER = "#1A1B17"
-PRESSED = "#10110E"  # Briefly, under a pressed row or button: a little darker than hover.
-NAV_HOVER = "#151613"
-FOCUS_RING = "#6B8C73"  # Moss at reduced strength: keyboard focus, the focused search box. 5:1 on BG.
-SHADOW = "#000000"  # Painted with SHADOW_ALPHA under lifted cards and pills.
-SHADOW_ALPHA = 0.45
+# Values that do not change with the palette.
 RADIUS = 12  # Cards, panels, the search box.
 RADIUS_SMALL = 8  # Buttons, rows, chips, menus.
 SPACE = 8  # The spacing unit: gaps and margins are multiples of it.
-
 FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"]
 MONO_FAMILIES = ["Cascadia Code", "Consolas", "SF Mono", "Menlo", "Noto Sans Mono"]
 
-# The study kit's playful layer: stamps, confetti and progress. These belong to
-# moments of progress (a list complete, an exam passed), never to browsing chrome.
-FUN_RED = "#E5675E"
-FUN_GOLD = "#E9C46A"
-FUN_SKY = "#8EC5E8"
-FUN_PINK = "#F2A7C3"
-FUN_VIOLET = "#B9A3F0"
-FUN_COLORS = (ACCENT, FUN_GOLD, FUN_RED, FUN_SKY, FUN_PINK, FUN_VIOLET)
+# Each palette names every colour token. TEXT_3 keeps at least 4.5:1 on BG, CARD and
+# CARD_HOVER in both; tests/test_theme.py checks the contrast.
+DARK = {
+    "BG": "#0B0C0A",
+    "RAISED": "#171815",
+    "RAISED_HOVER": "#1F201C",
+    "SELECTED": "#1C231D",
+    "HAIRLINE": "#2A2B27",
+    "HAIRLINE_STRONG": "#44453F",
+    "TEXT": "#F0EDE5",
+    "TEXT_2": "#A9A7A0",
+    "TEXT_3": "#85837D",
+    "ACCENT": "#C2E0C9",
+    "ON_ACCENT": "#1C2A20",
+    "ACCENT_HOVER": "#D5EBDC",  # The main action under the pointer.
+    "WARNING": "#D9B98A",
+    # Cards and surfaces. One card style everywhere: CARD fill, RADIUS corners, a
+    # hairline only where two cards would otherwise run together.
+    "CARD": "#141512",
+    "CARD_HOVER": "#1A1B17",
+    "PRESSED": "#10110E",  # Briefly, under a pressed row or button.
+    "NAV_HOVER": "#151613",
+    "FOCUS_RING": "#6B8C73",  # Moss at reduced strength: keyboard focus, the focused search box.
+    "SHADOW": "#000000",  # Painted with SHADOW_ALPHA under lifted cards and pills.
+    "SELECTION": "#3E5543",  # Selected text in fields.
+    "ACCENT_PRESSED": "#AFCDB6",  # The main action while pressed.
+    "MARK_BG": "#2F4436",  # Behind a matched word in a preview or table.
+    # The study kit's playful layer: stamps, confetti and progress. These belong to
+    # moments of progress (a list complete, an exam passed), never to browsing chrome.
+    "FUN_RED": "#E5675E",
+    "FUN_GOLD": "#E9C46A",
+    "FUN_SKY": "#8EC5E8",
+    "FUN_PINK": "#F2A7C3",
+    "FUN_VIOLET": "#B9A3F0",
+}
+LIGHT = {
+    "BG": "#F6F4EE",  # Warm paper.
+    "RAISED": "#ECE9E1",
+    "RAISED_HOVER": "#E3DFD5",
+    "SELECTED": "#DCE7DE",
+    "HAIRLINE": "#DDD9CF",
+    "HAIRLINE_STRONG": "#BCB7AB",
+    "TEXT": "#1C1D19",
+    "TEXT_2": "#4A4943",
+    "TEXT_3": "#67665F",
+    "ACCENT": "#3C6A49",  # Moss, deep enough to read as text and to carry white type.
+    "ON_ACCENT": "#F5F9F5",
+    "ACCENT_HOVER": "#32593D",
+    "WARNING": "#7D5513",
+    "CARD": "#FFFEFA",
+    "CARD_HOVER": "#F1EEE6",
+    "PRESSED": "#E7E3D9",
+    "NAV_HOVER": "#EDEAE2",
+    "FOCUS_RING": "#5E8A69",
+    "SHADOW": "#4A4232",
+    "SELECTION": "#BFD6C4",
+    "ACCENT_PRESSED": "#2A4A33",
+    "MARK_BG": "#D2E4D5",
+    # The same playful hues, deepened so stamps and lines hold up on paper.
+    "FUN_RED": "#B23A31",
+    "FUN_GOLD": "#86600F",
+    "FUN_SKY": "#23679A",
+    "FUN_PINK": "#A23D6B",
+    "FUN_VIOLET": "#6D53C4",
+}
+SHADOW_ALPHAS = {"dark": 0.45, "light": 0.16}
+PALETTES = {"dark": DARK, "light": LIGHT}
+CHOICES = ("system", "light", "dark")  # What a person can pick in Settings.
+FUN_KEYS = ("FUN_RED", "FUN_GOLD", "FUN_SKY", "FUN_PINK", "FUN_VIOLET")
+
+name = "dark"
+_listeners = []
+
+
+def _apply(palette_name):
+    global name, SHADOW_ALPHA, FUN_COLORS
+    palette = PALETTES[palette_name]
+    globals().update(palette)
+    name = palette_name
+    SHADOW_ALPHA = SHADOW_ALPHAS[palette_name]
+    FUN_COLORS = (palette["ACCENT"], *(palette[key] for key in ("FUN_GOLD", "FUN_RED", "FUN_SKY", "FUN_PINK", "FUN_VIOLET")))
+
+
+_apply("dark")
+
+
+def use(palette_name) -> bool:
+    """Switches every token to "dark" or "light" and tells the listeners. Returns whether anything changed."""
+    palette_name = palette_name if palette_name in PALETTES else "dark"
+    if palette_name == name:
+        return False
+    _apply(palette_name)
+    for callback in list(_listeners):
+        callback(palette_name)
+    return True
+
+
+def on_change(callback):
+    """Calls callback(palette name) after each switch. Returns a function that stops it."""
+    _listeners.append(callback)
+    return lambda: _listeners.remove(callback) if callback in _listeners else None
+
+
+def is_light() -> bool:
+    return name == "light"
+
+
+def system_palette() -> str:
+    """"light" or "dark", as the operating system is set; dark when it cannot say."""
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+        hints = QGuiApplication.styleHints() if QGuiApplication.instance() else None
+        if hints is not None and hints.colorScheme() == Qt.ColorScheme.Light:
+            return "light"
+    except Exception:  # No Qt, or one too old to know.
+        pass
+    return "dark"
+
+
+def resolve(choice) -> str:
+    """The palette for a Settings choice: "light", "dark", or "system" (the default)."""
+    return choice if choice in PALETTES else system_palette()
+
+
+def fun(color) -> str:
+    """A playful colour in the current palette, given its value in either one.
+
+    Routes and marks store the colour they were given; this keeps a saved dark-palette
+    colour readable on paper and the other way round. Anything else is returned as is.
+    """
+    text = str(color or "").upper()
+    for key in FUN_KEYS + ("ACCENT",):
+        if text in (DARK[key].upper(), LIGHT[key].upper()):
+            return globals()[key]
+    return color
+
+
+def luminance(color) -> float:
+    value = str(color).lstrip("#")
+    channels = [int(value[index:index + 2], 16) / 255 for index in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(one, other) -> float:
+    high, low = sorted((luminance(one), luminance(other)), reverse=True)
+    return (high + 0.05) / (low + 0.05)

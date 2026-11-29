@@ -1,0 +1,119 @@
+"""The two palettes, switching between them, and the window following a switch at once."""
+from pathlib import Path
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / ".vendor"), str(ROOT)]
+import theme
+
+
+class PaletteTests(unittest.TestCase):
+    def tearDown(self):
+        theme.use("dark")
+
+    def test_both_palettes_name_the_same_tokens(self):
+        self.assertEqual(set(theme.DARK), set(theme.LIGHT))
+
+    def test_text_and_colour_stay_readable_on_every_surface(self):
+        for name, palette in theme.PALETTES.items():
+            for colour in ("TEXT", "TEXT_2", "TEXT_3", "ACCENT", "WARNING", *theme.FUN_KEYS):
+                for surface in ("BG", "CARD", "CARD_HOVER", "RAISED"):
+                    with self.subTest(palette=name, colour=colour, surface=surface):
+                        self.assertGreaterEqual(theme.contrast(palette[colour], palette[surface]), 4.5)
+            self.assertGreaterEqual(theme.contrast(palette["ON_ACCENT"], palette["ACCENT"]), 4.5)
+            self.assertGreaterEqual(theme.contrast(palette["FOCUS_RING"], palette["BG"]), 3.0)  # A control's outline.
+
+    def test_switching_swaps_every_token_and_tells_listeners(self):
+        heard = []
+        stop = theme.on_change(heard.append)
+        self.addCleanup(stop)
+        self.assertTrue(theme.use("light"))
+        self.assertEqual((theme.name, theme.BG, theme.FUN_RED), ("light", theme.LIGHT["BG"], theme.LIGHT["FUN_RED"]))
+        self.assertEqual(theme.FUN_COLORS[0], theme.LIGHT["ACCENT"])
+        self.assertFalse(theme.use("light"))  # No change, no news.
+        theme.use("dark")
+        self.assertEqual(heard, ["light", "dark"])
+        stop()
+        theme.use("light")
+        self.assertEqual(heard, ["light", "dark"])
+
+    def test_a_saved_playful_colour_follows_the_palette(self):
+        stored = theme.DARK["FUN_SKY"]  # As a route was saved.
+        theme.use("light")
+        self.assertEqual(theme.fun(stored), theme.LIGHT["FUN_SKY"])
+        self.assertEqual(theme.fun(theme.LIGHT["FUN_SKY"].lower()), theme.LIGHT["FUN_SKY"])
+        self.assertEqual(theme.fun("#123456"), "#123456")  # Someone's own colour stays theirs.
+        theme.use("dark")
+        self.assertEqual(theme.fun(stored), stored)
+
+    def test_choices(self):
+        self.assertEqual(theme.resolve("light"), "light")
+        self.assertEqual(theme.resolve("dark"), "dark")
+        with patch.object(theme, "system_palette", return_value="light"):
+            self.assertEqual(theme.resolve("system"), "light")
+            self.assertEqual(theme.resolve("anything else"), "light")
+
+
+@unittest.skipUnless(__import__("importlib").util.find_spec("PySide6"), "needs Qt")
+class LiveSwitchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import desktop_app as ui
+        from demo import prepare_demo
+        cls.ui = ui
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(ui.STYLE)
+        prepare_demo(ui.BASE, "en")
+
+    def setUp(self):
+        self.window = self.ui.ArchiveWindow(demo=True, language_override="en")
+        self.window.setAttribute(self.ui.Qt.WA_DontShowOnScreen, True)
+        self.window.show()
+        saved = dict(self.window.config)
+        self.addCleanup(self.restore, saved)
+
+    def restore(self, saved):
+        self.window.config.clear()
+        self.window.config.update(saved)
+        self.window.save_config()
+        theme.use("dark")
+        self.window.close()
+        self.app.setStyleSheet(self.ui.build_style())
+
+    def test_a_choice_in_settings_switches_everything_at_once(self):
+        icon_before = self.window.brand_mark.pixmap().toImage()
+        self.window.set_appearance("light")
+        self.assertEqual(self.window.config["appearance"], "light")
+        self.assertEqual(theme.name, "light")
+        self.assertIn(theme.LIGHT["BG"], self.app.styleSheet())
+        self.assertNotIn(theme.DARK["BG"], self.app.styleSheet())
+        self.assertNotEqual(self.window.brand_mark.pixmap().toImage(), icon_before)  # Rendered icons are redone.
+        self.window.set_appearance("dark")
+        self.assertIn(theme.DARK["BG"], self.app.styleSheet())
+        self.assertEqual(self.window.brand_mark.pixmap().toImage(), icon_before)
+
+    def test_following_the_system(self):
+        with patch.object(theme, "system_palette", return_value="light"):
+            self.window.set_appearance("system")
+            self.assertEqual(theme.name, "light")
+        with patch.object(theme, "system_palette", return_value="dark"):
+            self.window.system_scheme_changed()
+            self.assertEqual(theme.name, "dark")
+            self.window.set_appearance("light")
+            with patch.object(theme, "system_palette", return_value="dark"):
+                self.window.system_scheme_changed()  # A fixed choice ignores the system.
+            self.assertEqual(theme.name, "light")
+
+    def test_the_stylesheet_has_no_colour_of_its_own(self):
+        import re
+        self.assertEqual(re.findall(r"#[0-9A-Fa-f]{6}\b", self.ui._QSS), [])
+        self.assertEqual(re.findall(r"@[A-Za-z]+", self.ui.build_style()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

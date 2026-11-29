@@ -25,7 +25,7 @@ import fun
 import study_timeline as logic
 from i18n import app_name, t
 from study_kit import StudyPage
-from theme import ACCENT, BG, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, RAISED_HOVER, TEXT, TEXT_2, TEXT_3, WARNING
+import theme
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -124,7 +124,7 @@ def station_name(station) -> str:
 
 
 def color_of(route, alpha=1.0) -> QColor:
-    color = QColor(route["color"] or ACCENT)
+    color = QColor(route["color"] or theme.ACCENT)
     color.setAlphaF(alpha)
     return color
 
@@ -202,7 +202,7 @@ class Countdown(QWidget):
             accent = color_of(route)
         else:
             route = station = None
-            accent = QColor(FUN_RED)
+            accent = QColor(theme.FUN_RED)
         # Pages underneath, for a stack that has some thickness.
         p.setPen(Qt.NoPen)
         for depth in (2, 1):
@@ -233,9 +233,9 @@ class Countdown(QWidget):
         path.addRoundedRect(head, 8, 8)
         path.addRect(QRectF(head.left(), head.top() + 14, head.width(), head.height() - 14))
         p.setPen(Qt.NoPen)
-        p.setBrush(accent if self.next else QColor(HAIRLINE_STRONG))
+        p.setBrush(accent if self.next else QColor(theme.HAIRLINE_STRONG))
         p.drawPath(path.simplified())
-        p.setBrush(QColor(BG))
+        p.setBrush(QColor(theme.BG))
         for x in (head.left() + 26, head.right() - 26):
             p.drawEllipse(QPointF(x, head.top() + 8), 3.2, 3.2)
         p.setFont(fun.font(12, bold=True))
@@ -252,36 +252,36 @@ class Countdown(QWidget):
         text_w = right - x - list_w - (24 if list_w else 0)
         if self.next:
             p.setFont(fun.font(12))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(QRectF(x, 12, text_w, 18), Qt.AlignLeft | Qt.AlignVCenter, t("Next stop"))
             p.setFont(fun.font(19))
-            p.setPen(QColor(TEXT))
+            p.setPen(QColor(theme.TEXT))
             title = f"{route_name(route)} · {station_name(station)}"
             p.drawText(QRectF(x, 32, text_w, 28), Qt.AlignLeft | Qt.AlignVCenter, elide(title, p.font(), text_w))
             p.setFont(fun.font(13))
-            p.setPen(QColor(TEXT_2))
+            p.setPen(QColor(theme.TEXT_2))
             p.drawText(QRectF(x, 62, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter, elide(full_date(station), p.font(), text_w))
             p.setPen(accent)
             p.drawText(QRectF(x, 84, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter, elide(days_text(station, self.on), p.font(), text_w))
             if station.get("sources"):
                 p.setFont(fun.font(12))
-                p.setPen(QColor(TEXT_3))
+                p.setPen(QColor(theme.TEXT_3))
                 source = t("From {file}", file=station["sources"][0]["name"])
                 p.drawText(QRectF(x, 106, text_w, 18), Qt.AlignLeft | Qt.AlignVCenter, elide(source, p.font(), text_w))
         else:
             p.setFont(fun.font(16))
-            p.setPen(QColor(TEXT))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(QRectF(x, 30, text_w, 26), Qt.AlignLeft | Qt.AlignVCenter, t("No countdown yet"))
             p.setFont(fun.font(13))
-            p.setPen(QColor(TEXT_2))
+            p.setPen(QColor(theme.TEXT_2))
             p.drawText(QRectF(x, 60, text_w, 40), Qt.AlignLeft | Qt.TextWordWrap,
                        t("Add a route, or fill in a date, and the next stop shows up here."))
         if list_w:
             lx = right - list_w
-            p.setPen(QPen(QColor(HAIRLINE), 1))
+            p.setPen(QPen(QColor(theme.HAIRLINE), 1))
             p.drawLine(QPointF(lx - 12, 14), QPointF(lx - 12, 120))
             p.setFont(fun.font(12))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(QRectF(lx, 10, list_w, 18), Qt.AlignLeft | Qt.AlignVCenter, t("Each route"))
             for row, other in enumerate(others[:4]):
                 y = 32 + row * 23
@@ -293,7 +293,7 @@ class Countdown(QWidget):
                 p.setFont(fun.font(12))
                 fm = QFontMetrics(p.font())
                 when_w = fm.horizontalAdvance(when) + 4
-                p.setPen(QColor(TEXT_2))
+                p.setPen(QColor(theme.TEXT_2))
                 p.drawText(QRectF(lx + 20, y, list_w - 24 - when_w, 18), Qt.AlignLeft | Qt.AlignVCenter,
                            elide(f"{route_name(other)} · {station_name(stop)}", p.font(), list_w - 26 - when_w))
                 p.setPen(color_of(other))
@@ -309,7 +309,7 @@ class Countdown(QWidget):
         path.addRect(QRectF(rect.left(), rect.top(), rect.width(), 10))
         p.drawPath(path.simplified())
         if torn:  # A ragged top edge where the page came off the binding.
-            p.setBrush(QColor(BG))
+            p.setBrush(QColor(theme.BG))
             for i in range(int(rect.width() // 8)):
                 p.drawEllipse(QPointF(rect.left() + 4 + i * 8, rect.top() - 1), 2.2, 2.2)
         p.setPen(INK)
@@ -424,15 +424,15 @@ class MetroMap(QWidget):
         bottom = TOP + len(self.routes) * ROW_H - 18
         # Today, as a dashed line through every route.
         tx = self.x_of(self.today_col)
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1, Qt.DashLine))
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1, Qt.DashLine))
         p.drawLine(QPointF(tx, TOP - 6), QPointF(tx, bottom))
         p.setFont(fun.font(12))
         tag = f"{t('Today')} {self.on.month}.{self.on.day}"
         tw = QFontMetrics(p.font()).horizontalAdvance(tag) + 16
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(RAISED))
+        p.setBrush(QColor(theme.RAISED))
         p.drawRoundedRect(QRectF(tx - tw / 2, TOP - 30, tw, 20), 10, 10)
-        p.setPen(QColor(TEXT_2))
+        p.setPen(QColor(theme.TEXT_2))
         p.drawText(QRectF(tx - tw / 2, TOP - 30, tw, 20), Qt.AlignCenter, tag)
         interchanges = self._interchanges()
         for row, route in enumerate(self.routes):
@@ -475,7 +475,7 @@ class MetroMap(QWidget):
             plus = QRectF(x0 + 172, y - 12, 24, 24)
             self._plus(p, plus, color)
             p.setFont(fun.font(12))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(QRectF(plus.right() + 8, y - 10, 200, 20), Qt.AlignLeft | Qt.AlignVCenter, t("Add a station"))
             self.hits.append((plus.adjusted(-4, -4, 210, 4), "add", route, None))
             return
@@ -525,7 +525,7 @@ class MetroMap(QWidget):
         if route.get("cycle"):
             cycle = t(route["cycle"])
             cycle_w = QFontMetrics(p.font()).horizontalAdvance(cycle)
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(QRectF(text_x, badge.top(), cycle_w + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, cycle)
             text_x += cycle_w + 14
         if stop is not None:
@@ -534,9 +534,9 @@ class MetroMap(QWidget):
             metrics = QFontMetrics(p.font())
             words_w = metrics.horizontalAdvance(words)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(BG))
+            p.setBrush(QColor(theme.BG))
             p.drawRoundedRect(QRectF(text_x - 6, badge.top() + 2, words_w + metrics.horizontalAdvance(when) + 22, 20), 4, 4)
-            p.setPen(QColor(TEXT_2))
+            p.setPen(QColor(theme.TEXT_2))
             p.drawText(QRectF(text_x, badge.top(), 400, 24), Qt.AlignLeft | Qt.AlignVCenter, words)
             p.setPen(color)
             p.drawText(QRectF(text_x + words_w + 10, badge.top(), 300, 24), Qt.AlignLeft | Qt.AlignVCenter, when)
@@ -548,18 +548,18 @@ class MetroMap(QWidget):
         if logic.needs_new_cycle(route, self.on):
             offer = t("Start the next cycle")
             chip = QRectF(text_x + 14, badge.top() + 1, QFontMetrics(p.font()).horizontalAdvance(offer) + 34, 22)
-            p.setPen(QPen(QColor(ACCENT), 1.2, Qt.DashLine))
-            p.setBrush(QColor(BG))
+            p.setPen(QPen(QColor(theme.ACCENT), 1.2, Qt.DashLine))
+            p.setBrush(QColor(theme.BG))
             p.drawRoundedRect(chip, 11, 11)
-            p.setPen(QColor(ACCENT))
+            p.setPen(QColor(theme.ACCENT))
             p.drawText(chip, Qt.AlignCenter, f"{offer} \u2192")
             self.hits.append((chip, "newcycle", route, None))
 
     def _plus(self, p, rect, color):
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1.2, Qt.DashLine))
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1.2, Qt.DashLine))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(rect)
-        p.setPen(QPen(QColor(TEXT_2), 1.6, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor(theme.TEXT_2), 1.6, Qt.SolidLine, Qt.RoundCap))
         c = rect.center()
         p.drawLine(QPointF(c.x() - 5, c.y()), QPointF(c.x() + 5, c.y()))
         p.drawLine(QPointF(c.x(), c.y() - 5), QPointF(c.x(), c.y() + 5))
@@ -571,8 +571,8 @@ class MetroMap(QWidget):
                 continue
             rows = sorted(row for row, _ in members)
             top, low = self.line_y(rows[0]) - 12, self.line_y(rows[-1]) + 12
-            p.setPen(QPen(QColor(TEXT), 2.2))
-            p.setBrush(QColor(BG))
+            p.setPen(QPen(QColor(theme.TEXT), 2.2))
+            p.setBrush(QColor(theme.BG))
             p.drawRoundedRect(QRectF(x - 12, top, 24, low - top), 12, 12)
 
     def _paint_stations(self, p, row, route, seconds, reach, interchanges, poster):
@@ -609,23 +609,23 @@ class MetroMap(QWidget):
                 p.setPen(QPen(color_of(route, .55), 3))
                 p.setBrush(color_of(route, .55))
                 p.drawEllipse(QPointF(0, 0), r, r)
-                p.setPen(QPen(QColor(BG), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setPen(QPen(QColor(theme.BG), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 tick = QPainterPath(QPointF(-4, 0))
                 tick.lineTo(-1, 3)
                 tick.lineTo(4.5, -3.5)
                 p.setBrush(Qt.NoBrush)
                 p.drawPath(tick)
             elif station.get("draft") and not dim:
-                p.setPen(QPen(QColor(WARNING), 2.4, Qt.DashLine))
-                p.setBrush(QColor(BG))
+                p.setPen(QPen(QColor(theme.WARNING), 2.4, Qt.DashLine))
+                p.setBrush(QColor(theme.BG))
                 p.drawEllipse(QPointF(0, 0), r, r)
             elif state == "tbd":
-                p.setPen(QPen(QColor(TEXT_3), 2, Qt.DashLine))
-                p.setBrush(QColor(BG))
+                p.setPen(QPen(QColor(theme.TEXT_3), 2, Qt.DashLine))
+                p.setBrush(QColor(theme.BG))
                 p.drawEllipse(QPointF(0, 0), r, r)
             else:
-                p.setPen(QPen(color_of(route, .45) if dim else (QColor(TEXT) if interchange else color), 3.2))
-                p.setBrush(QColor(BG) if not is_next else QColor(TEXT))
+                p.setPen(QPen(color_of(route, .45) if dim else (QColor(theme.TEXT) if interchange else color), 3.2))
+                p.setBrush(QColor(theme.BG) if not is_next else QColor(theme.TEXT))
                 p.drawEllipse(QPointF(0, 0), r, r)
             if self.hover == station["id"]:
                 glow = QColor(color)
@@ -634,7 +634,7 @@ class MetroMap(QWidget):
                 p.setBrush(glow)
                 p.drawEllipse(QPointF(0, 0), r + 7, r + 7)
             if self.selected == station["id"]:
-                p.setPen(QPen(QColor(ACCENT), 1.6))
+                p.setPen(QPen(QColor(theme.ACCENT), 1.6))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(QPointF(0, 0), r + 5, r + 5)
             p.restore()
@@ -652,19 +652,19 @@ class MetroMap(QWidget):
                 for text, font, rect in ((name, name_font, box), (when, fun.font(12), under)):
                     wide = QFontMetrics(font).horizontalAdvance(text) + 8
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(BG))
+                    p.setBrush(QColor(theme.BG))
                     p.drawRoundedRect(QRectF(x - wide / 2, rect.top(), wide, rect.height()), 4, 4)
                 p.setOpacity(faded)
             p.setFont(name_font)
-            p.setPen(QColor(TEXT) if state != "tbd" else QColor(TEXT_2))
+            p.setPen(QColor(theme.TEXT) if state != "tbd" else QColor(theme.TEXT_2))
             p.drawText(box, Qt.AlignHCenter | Qt.AlignVCenter, name)
             p.setFont(fun.font(12))
-            p.setPen(QColor(WARNING) if station.get("draft") else color if is_next else QColor(TEXT_3))
+            p.setPen(QColor(theme.WARNING) if station.get("draft") else color if is_next else QColor(theme.TEXT_3))
             p.drawText(under, Qt.AlignHCenter | Qt.AlignVCenter, when)
             extra = t("to confirm") if station.get("draft") else t(station["hint"]) if state == "tbd" and station.get("hint") else ""
             if extra:
                 p.setFont(fun.font(11))
-                p.setPen(QColor(WARNING) if station.get("draft") else QColor(TEXT_3))
+                p.setPen(QColor(theme.WARNING) if station.get("draft") else QColor(theme.TEXT_3))
                 p.drawText(under.translated(0, 15), Qt.AlignHCenter | Qt.AlignVCenter, elide(extra, p.font(), label_w + 12))
             p.setOpacity(1.0)
             self.hits.append((QRectF(x - 16, y - 36, 32, 72), "station", route, station))
@@ -677,19 +677,19 @@ class MetroMap(QWidget):
         p.save()
         p.translate(at + QPointF(0, bob))
         body = QRectF(-15, -8, 30, 15)
-        p.setPen(QPen(QColor(BG), 1.5))
-        p.setBrush(QColor(TEXT))
+        p.setPen(QPen(QColor(theme.BG), 1.5))
+        p.setBrush(QColor(theme.TEXT))
         p.drawRoundedRect(body, 5, 5)
         p.setPen(Qt.NoPen)
         p.setBrush(color)
         p.drawRect(QRectF(-15, 2, 30, 3))
-        p.setBrush(QColor(BG))
+        p.setBrush(QColor(theme.BG))
         for wx in (-10, -3, 4):
             p.drawRoundedRect(QRectF(wx, -5, 5, 5), 1, 1)
         p.setBrush(QColor(INK))
         p.drawEllipse(QPointF(-8, 8), 2.4, 2.4)
         p.drawEllipse(QPointF(8, 8), 2.4, 2.4)
-        p.setPen(QPen(QColor(TEXT_2), 1.2))
+        p.setPen(QPen(QColor(theme.TEXT_2), 1.2))
         p.drawLine(QPointF(0, -8), QPointF(-4, -13))
         p.restore()
 
@@ -780,18 +780,18 @@ class Poster(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.fillRect(self.rect(), QColor(BG))
+        p.fillRect(self.rect(), QColor(theme.BG))
         p.setFont(fun.font(26))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         p.drawText(QRectF(24, 18, self.width() - 48, 36), Qt.AlignLeft | Qt.AlignVCenter, t("My exam routes"))
         p.setFont(fun.font(13))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         p.drawText(QRectF(24, 18, self.width() - 48, 36), Qt.AlignRight | Qt.AlignVCenter, long_date(self.countdown.on))
         p.save()
         p.translate(24, 64)
         self.countdown.paint(p, self.width() - 48, final=True)
         p.restore()
-        p.setPen(QPen(QColor(HAIRLINE), 1))
+        p.setPen(QPen(QColor(theme.HAIRLINE), 1))
         p.drawLine(QPointF(24, 206), QPointF(self.width() - 24, 206))
         p.save()
         p.translate(24, 212)
@@ -801,7 +801,7 @@ class Poster(QWidget):
         self.metro.hits, self.metro.view_left = hits, left
         p.restore()
         p.setFont(fun.font(11))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         p.drawText(QRectF(24, self.height() - 26, self.width() - 48, 18), Qt.AlignRight | Qt.AlignVCenter, app_name())
 
 
@@ -880,24 +880,24 @@ def _label(text, name=""):
 
 
 STYLE = f"""
-QFrame#tlSide {{ background:{BG}; border:none; }}
-QFrame#tlCard {{ background:{RAISED}; border:none; border-radius:12px; }}
-QFrame#tlCard:hover {{ background:{RAISED_HOVER}; }}
-QLabel#tlFound {{ font-size:14px; color:{TEXT}; }}
-QLabel#tlFound[past="true"] {{ color:{TEXT_2}; }}
-QLabel#tlEmpty {{ font-size:13px; color:{TEXT_2}; }}
-QPushButton#tlAdd {{ background:{BG}; border:none; border-radius:8px; color:{ACCENT}; padding:6px 10px; text-align:left; }}
+QFrame#tlSide {{ background:{theme.BG}; border:none; }}
+QFrame#tlCard {{ background:{theme.RAISED}; border:none; border-radius:12px; }}
+QFrame#tlCard:hover {{ background:{theme.RAISED_HOVER}; }}
+QLabel#tlFound {{ font-size:14px; color:{theme.TEXT}; }}
+QLabel#tlFound[past="true"] {{ color:{theme.TEXT_2}; }}
+QLabel#tlEmpty {{ font-size:13px; color:{theme.TEXT_2}; }}
+QPushButton#tlAdd {{ background:{theme.BG}; border:none; border-radius:8px; color:{theme.ACCENT}; padding:6px 10px; text-align:left; }}
 QPushButton#tlAdd:hover {{ background:#262A24; }}
 QPushButton#tlAdd:pressed {{ background:#1A1D18; padding:7px 10px 5px 11px; }}
-QPushButton#tlChip {{ background:{RAISED}; border:none; border-radius:14px; padding:6px 14px; color:{TEXT_2}; }}
-QPushButton#tlChip:hover {{ color:{TEXT}; background:{RAISED_HOVER}; }}
-QPushButton#tlChip:pressed {{ background:{HAIRLINE}; padding:7px 14px 5px 14px; }}
+QPushButton#tlChip {{ background:{theme.RAISED}; border:none; border-radius:14px; padding:6px 14px; color:{theme.TEXT_2}; }}
+QPushButton#tlChip:hover {{ color:{theme.TEXT}; background:{theme.RAISED_HOVER}; }}
+QPushButton#tlChip:pressed {{ background:{theme.HAIRLINE}; padding:7px 14px 5px 14px; }}
 QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
-QMenu::item:disabled {{ color:{TEXT_3}; font-size:12px; padding-top:0px; }}
-QDateEdit {{ background:{RAISED}; border:1px solid {HAIRLINE}; border-radius:6px; padding:5px 8px; }}
-QListWidget#tlStations {{ border:1px solid {HAIRLINE}; border-radius:8px; padding:4px; }}
-QListWidget#tlStations::item {{ padding:6px 8px; border-radius:5px; color:{TEXT}; }}
-QListWidget#tlStations::item:selected {{ background:{RAISED}; color:{TEXT}; }}
+QMenu::item:disabled {{ color:{theme.TEXT_3}; font-size:12px; padding-top:0px; }}
+QDateEdit {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:5px 8px; }}
+QListWidget#tlStations {{ border:1px solid {theme.HAIRLINE}; border-radius:8px; padding:4px; }}
+QListWidget#tlStations::item {{ padding:6px 8px; border-radius:5px; color:{theme.TEXT}; }}
+QListWidget#tlStations::item:selected {{ background:{theme.RAISED}; color:{theme.TEXT}; }}
 """
 
 
@@ -1100,8 +1100,8 @@ class TemplateDialog(QDialog):
             swatch.setFixedSize(24, 24)
             swatch.setCursor(Qt.PointingHandCursor)
             swatch.setProperty("color", color)
-            swatch.setStyleSheet(f"QPushButton {{ background:{color}; border:2px solid {BG}; border-radius:12px; }}"
-                                 f"QPushButton:checked {{ border:2px solid {TEXT}; }}")
+            swatch.setStyleSheet(f"QPushButton {{ background:{color}; border:2px solid {theme.BG}; border-radius:12px; }}"
+                                 f"QPushButton:checked {{ border:2px solid {theme.TEXT}; }}")
             swatch.setChecked(color.lower() == self.color.lower())
             swatch.clicked.connect(lambda _=False, chosen=color: self.pick_color(chosen))
             swatches.addWidget(swatch)
@@ -1266,7 +1266,7 @@ class TemplateManager(QDialog):
         line.setSpacing(8)
         swatch = QLabel()
         swatch.setFixedSize(12, 28)
-        swatch.setStyleSheet(f"background:{tpl['color'] or ACCENT}; border-radius:4px;")
+        swatch.setStyleSheet(f"background:{tpl['color'] or theme.ACCENT}; border-radius:4px;")
         line.addWidget(swatch)
         words = QVBoxLayout()
         words.setSpacing(2)
@@ -1398,7 +1398,7 @@ class Page(StudyPage):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.scroll.setStyleSheet("QScrollBar:horizontal { background:transparent; height:6px; }"
-                                  f"QScrollBar::handle:horizontal {{ background:{HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
+                                  f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
                                   "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }")
         holder = QWidget()
         holder.setObjectName("content")
@@ -1694,7 +1694,7 @@ class Page(StudyPage):
             self.scroll_to_today()
             self.map.draw_in()
         self.host.show_status(t("The next {route} cycle has begun", route=route_name(route)), 5)
-        fun.float_text(self.map, t("New cycle, new start"), color=ACCENT, size=17)
+        fun.float_text(self.map, t("New cycle, new start"), color=theme.ACCENT, size=17)
         return route_id
 
     def archive(self, route):
@@ -1734,7 +1734,7 @@ class Page(StudyPage):
 
     def template_saved(self, where=None):
         where = where or self
-        fun.stamp(where, t("Template saved"), color=FUN_RED, size=20)
+        fun.stamp(where, t("Template saved"), color=theme.FUN_RED, size=20)
         self.host.show_status(t("Template saved"), 4)
         if self.manager is not None:
             self.manager.fill()
@@ -1896,7 +1896,7 @@ class Page(StudyPage):
         at = self.station_point(station)
         self.after_change()
         if done:
-            fun.stamp(self.map, t("Arrived"), at=at, color=FUN_RED, size=18)
+            fun.stamp(self.map, t("Arrived"), at=at, color=theme.FUN_RED, size=18)
             if all(s["done"] or s["state"] in logic.PASSED for r in self.routes if r["id"] == route["id"] for s in r["stations"]):
                 fun.confetti(self.map, at=at)
                 self.host.roo_say(t("Ashore! The whole {route} line is done.", route=route_name(route)), "happy", 5)
@@ -1961,7 +1961,7 @@ class Page(StudyPage):
         self.after_change()
         point = self.station_point({"id": station_id})
         if point is not None:
-            fun.float_text(self.map, t("On the map"), at=point + QPointF(0, -40), color=ACCENT, size=15)
+            fun.float_text(self.map, t("On the map"), at=point + QPointF(0, -40), color=theme.ACCENT, size=15)
             self.map.selected = station_id
         self.host.show_status(t("Added {date} to the map", date=offer["written"]), 4)
 
@@ -2006,7 +2006,7 @@ class Page(StudyPage):
         if skipped:
             message += " " + t("{count} stations without an exact date were left out.", count=skipped)
         self.host.show_status(message, 8)
-        fun.float_text(self.export_button, t("Calendar ready"), color=ACCENT, size=15)
+        fun.float_text(self.export_button, t("Calendar ready"), color=theme.ACCENT, size=15)
         return path, count, skipped
 
     def markdown(self):
@@ -2016,7 +2016,7 @@ class Page(StudyPage):
         from PySide6.QtGui import QGuiApplication
         QGuiApplication.clipboard().setText(self.markdown())
         self.host.show_status(t("Copied the route map as Markdown. Paste it into Notion, Obsidian, Feishu or Yuque."), 6)
-        fun.float_text(self.export_button, t("Copied"), color=ACCENT, size=15)
+        fun.float_text(self.export_button, t("Copied"), color=theme.ACCENT, size=15)
 
     def export_markdown(self, folder=None):
         folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the Markdown file"))
@@ -2029,7 +2029,7 @@ class Page(StudyPage):
             self.host.show_status(t("Could not save the Markdown file."), 6)
             return None
         self.host.show_status(t("Saved {name}", name=path.name), 6)
-        fun.float_text(self.export_button, t("Saved"), color=ACCENT, size=15)
+        fun.float_text(self.export_button, t("Saved"), color=theme.ACCENT, size=15)
         return path
 
     def export_png(self):

@@ -27,9 +27,7 @@ import fun
 import study_checklist as logic
 from i18n import language, t
 from study_kit import StudyPage
-from theme import (
-    ACCENT, BG, FUN_GOLD, FUN_RED, HAIRLINE, HAIRLINE_STRONG, RAISED, RAISED_HOVER, SELECTED, TEXT, TEXT_2, TEXT_3, WARNING,
-)
+import theme
 
 CARD_FILL = "#121310"  # A shade above the page, so the card's punched notches show.
 CELL_MIN = 250
@@ -59,7 +57,7 @@ STROKES = {
 }
 
 
-def make_icon(name, color=TEXT_2, size=16):
+def make_icon(name, color=theme.TEXT_2, size=16):
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}"'
            f' stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{STROKES[name]}</svg>')
     pixmap = QPixmap(size * 2, size * 2)
@@ -77,7 +75,7 @@ def push(text, callback=None, glyph=None, name="quiet", tip=""):
     widget.setCursor(Qt.PointingHandCursor)
     widget.setAutoDefault(False)  # In a dialog, Enter in a field must not press the first button it finds.
     if glyph:
-        widget.setIcon(make_icon(glyph, "#1C2A20" if name == "primary" else TEXT_2, 16))
+        widget.setIcon(make_icon(glyph, "#1C2A20" if name == "primary" else theme.TEXT_2, 16))
         widget.setIconSize(QSize(16, 16))
     if tip:
         widget.setToolTip(tip)
@@ -92,7 +90,7 @@ def text_label(text, name="", size=None, color=None, wrap=False):
     if name:
         widget.setObjectName(name)
     if size or color:
-        widget.setStyleSheet(f"font-size:{size or 13}px; color:{color or TEXT};")
+        widget.setStyleSheet(f"font-size:{size or 13}px; color:{color or theme.TEXT};")
     widget.setWordWrap(wrap)
     return widget
 
@@ -116,7 +114,7 @@ def is_template_file(path):
 class ElidedLabel(QLabel):
     """One line that ends in an ellipsis rather than pushing its neighbours away."""
 
-    def __init__(self, text="", size=13, color=TEXT, mode=Qt.ElideMiddle):
+    def __init__(self, text="", size=13, color=theme.TEXT, mode=Qt.ElideMiddle):
         super().__init__()
         self.full = text
         self.mode = mode
@@ -226,14 +224,14 @@ class InkLayer(QWidget):
 
 def paint_ring(p, center, radius, done, total, complete):
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(HAIRLINE_STRONG), 3))
+    p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 3))
     p.drawEllipse(center, radius, radius)
     if total and done:
-        pen = QPen(QColor(FUN_GOLD if complete else FUN_RED), 3)
+        pen = QPen(QColor(theme.FUN_GOLD if complete else theme.FUN_RED), 3)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
         p.drawArc(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2), 90 * 16, -int(360 * 16 * done / total))
-    p.setPen(QColor(TEXT_2))
+    p.setPen(QColor(theme.TEXT_2))
     p.setFont(fun.font(10))
     p.drawText(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2), Qt.AlignCenter, f"{done}/{total}")
 
@@ -284,7 +282,7 @@ class SlotsBar(QWidget):
                 scale = 1.0 if x is None else 1 + .55 * math.sin(math.pi * min(1.0, x)) * (1 - x * .4)
                 p.rotate(-14 + (number * 37) % 11)
                 p.scale(scale, scale)
-                ink = QColor(FUN_RED)
+                ink = QColor(theme.FUN_RED)
                 p.setBrush(QColor(229, 103, 94, 38))
                 p.setPen(QPen(ink, 1.8))
                 p.drawEllipse(QPointF(0, 0), radius, radius)
@@ -293,13 +291,13 @@ class SlotsBar(QWidget):
                 p.drawEllipse(QPointF(0, 0), radius - 3, radius - 3)
                 p.setPen(ink)
             else:
-                pen = QPen(QColor(HAIRLINE_STRONG), 1.4)
+                pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.4)
                 pen.setStyle(Qt.CustomDashLine)
                 pen.setDashPattern([2.5, 2.5])
                 p.setBrush(Qt.NoBrush)
                 p.setPen(pen)
                 p.drawEllipse(QPointF(0, 0), radius, radius)
-                p.setPen(QColor(TEXT_3))
+                p.setPen(QColor(theme.TEXT_3))
             p.setFont(fun.font(max(9, self.size_px * .38), bold=filled))
             p.drawText(QRectF(-radius, -radius, radius * 2, radius * 2), Qt.AlignCenter, f"{number:02d}")
             p.restore()
@@ -333,7 +331,7 @@ class ExpiryTag(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.translate(self.width() / 2, self.height() / 2)
         p.rotate(self.angle)
-        color = QColor({"bad": FUN_RED, "warn": WARNING}.get(self.level, TEXT_3))
+        color = QColor({"bad": theme.FUN_RED, "warn": theme.WARNING}.get(self.level, theme.TEXT_3))
         box = QRectF(-self.width() / 2 + 4, -10, self.width() - 8, 20)
         fill = QColor(color)
         fill.setAlpha(34 if self.level != "ok" else 0)
@@ -343,7 +341,7 @@ class ExpiryTag(QWidget):
         p.setBrush(color)
         p.setPen(Qt.NoPen)
         p.drawEllipse(QPointF(box.left() + 10, 0), 2.6, 2.6)
-        p.setPen(color if self.level != "ok" else QColor(TEXT_2))
+        p.setPen(color if self.level != "ok" else QColor(theme.TEXT_2))
         p.setFont(fun.font(12))
         room = box.adjusted(18, 0, -6, 0)
         p.drawText(room, Qt.AlignVCenter | Qt.AlignLeft, p.fontMetrics().elidedText(self.text, Qt.ElideRight, int(room.width())))
@@ -358,7 +356,7 @@ def hoverable(widget, name):
     widget.setAttribute(Qt.WA_StyledBackground, True)
     widget.setAttribute(Qt.WA_Hover, True)
     widget.setStyleSheet(f"QWidget#{name} {{ border-radius:8px; }}"
-                         f"QWidget#{name}:hover {{ background:{RAISED}; }}")
+                         f"QWidget#{name}:hover {{ background:{theme.RAISED}; }}")
 
 
 class SuggestionRow(QWidget):
@@ -371,14 +369,14 @@ class SuggestionRow(QWidget):
         layout.setSpacing(6)
         words = QVBoxLayout()
         words.setSpacing(1)
-        self.name = ElidedLabel(row["name"], 13, TEXT_2)
+        self.name = ElidedLabel(row["name"], 13, theme.TEXT_2)
         reason = entry["reason"]
-        why = html.escape(t(REASONS[reason["where"]], word="\x00")).replace("\x00", f'<span style="color:{ACCENT}">{html.escape(reason["word"])}</span>')
+        why = html.escape(t(REASONS[reason["where"]], word="\x00")).replace("\x00", f'<span style="color:{theme.ACCENT}">{html.escape(reason["word"])}</span>')
         if entry.get("copies"):
             why += " · " + html.escape(t("+{count} identical copies", count=entry["copies"]))
         self.why = QLabel(why)
         self.why.setTextFormat(Qt.RichText)
-        self.why.setStyleSheet(f"font-size:12px; color:{TEXT_3};")
+        self.why.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
         self.why.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.why.setWordWrap(True)
         words.addWidget(self.name)
@@ -416,11 +414,11 @@ class FileChip(QWidget):
         layout.addWidget(self.cover, 0, Qt.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(2)
-        self.name = ElidedLabel(row["name"], 13, TEXT)
+        self.name = ElidedLabel(row["name"], 13, theme.TEXT)
         folder = str(Path(row.get("relative_path", "")).parent)
         when = dt.date.fromtimestamp(row.get("mtime") or 0)
         meta = " · ".join(part for part in (date_text(when, cell.page.today()), (folder if folder != "." else "")) if part)
-        self.meta = ElidedLabel(meta, 12, TEXT_3, Qt.ElideRight)
+        self.meta = ElidedLabel(meta, 12, theme.TEXT_3, Qt.ElideRight)
         words.addWidget(self.name)
         words.addWidget(self.meta)
         actions = QHBoxLayout()
@@ -450,9 +448,9 @@ class FileChip(QWidget):
             scaled = pixmap.scaled(60, 80, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             scaled.setDevicePixelRatio(2)
             self.cover.setPixmap(scaled)
-            self.cover.setStyleSheet(f"border:1px solid {HAIRLINE}; border-radius:3px;")
+            self.cover.setStyleSheet(f"border:1px solid {theme.HAIRLINE}; border-radius:3px;")
         else:
-            self.cover.setStyleSheet(f"background:{RAISED_HOVER}; border:1px solid {HAIRLINE}; border-radius:3px;")
+            self.cover.setStyleSheet(f"background:{theme.RAISED_HOVER}; border:1px solid {theme.HAIRLINE}; border-radius:3px;")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -501,14 +499,14 @@ class ItemCell(QWidget):
         head = QHBoxLayout()
         head.setSpacing(6)
         head.addSpacing(32)
-        self.title = text_label("", size=14, color=TEXT, wrap=True)
+        self.title = text_label("", size=14, color=theme.TEXT, wrap=True)
         head.addWidget(self.title, 1)
         self.more = push("", self.show_menu, glyph="more", tip=t("More"))
         self.more.setFixedSize(26, 24)
         self.more.setStyleSheet("padding:0;")
         head.addWidget(self.more, 0, Qt.AlignTop)
         outer.addLayout(head)
-        self.note = text_label("", size=12, color=TEXT_3, wrap=True)
+        self.note = text_label("", size=12, color=theme.TEXT_3, wrap=True)
         self.note.setContentsMargins(32, 0, 0, 0)
         outer.addWidget(self.note)
         self.press = None
@@ -572,7 +570,7 @@ class ItemCell(QWidget):
                         self.body.addWidget(note)
             self.setMinimumHeight(0)
         else:
-            self.body.addWidget(text_label(t(SHY[item["id"] % len(SHY)]), size=12, color=TEXT_3))
+            self.body.addWidget(text_label(t(SHY[item["id"] % len(SHY)]), size=12, color=theme.TEXT_3))
             for entry in suggestions:
                 self.body.addWidget(SuggestionRow(self, entry))
             foot = QHBoxLayout()
@@ -580,7 +578,7 @@ class ItemCell(QWidget):
             find = push(t("Find in the archive…"), lambda: self.page.pick_for(self.item["id"]), glyph="search")
             find.setStyleSheet("font-size:12px; padding:4px 6px;")
             foot.addWidget(find)
-            foot.addWidget(text_label(t("or drop a file here"), size=12, color=TEXT_3))
+            foot.addWidget(text_label(t("or drop a file here"), size=12, color=theme.TEXT_3))
             foot.addStretch(1)
             self.body.addLayout(foot)
         self.update()
@@ -690,35 +688,35 @@ class ItemCell(QWidget):
         filled = bool(self.item["files"])
         if filled:
             self.feel.shadow(p, box, 10)
-            p.setBrush(self.feel.fill(RAISED_HOVER))
-            p.setPen(QPen(QColor(ACCENT), 1) if self.drop_hover else Qt.NoPen)
+            p.setBrush(self.feel.fill(theme.RAISED_HOVER))
+            p.setPen(QPen(QColor(theme.ACCENT), 1) if self.drop_hover else Qt.NoPen)
         else:
-            pen = QPen(QColor(ACCENT if self.drop_hover else TEXT_3 if self.feel.lift > .5 else HAIRLINE_STRONG), 1.2)
+            pen = QPen(QColor(theme.ACCENT if self.drop_hover else theme.TEXT_3 if self.feel.lift > .5 else theme.HAIRLINE_STRONG), 1.2)
             pen.setStyle(Qt.CustomDashLine)
             pen.setDashPattern([5, 4])
-            hover = QColor(RAISED_HOVER)
+            hover = QColor(theme.RAISED_HOVER)
             hover.setAlphaF(.55 * self.feel.lift)
-            p.setBrush(QColor(SELECTED) if self.drop_hover else hover)
+            p.setBrush(QColor(theme.SELECTED) if self.drop_hover else hover)
             p.setPen(pen)
         p.drawRoundedRect(box, 10, 10)
         center = QPointF(29, 25)
         if filled:
             p.setBrush(QColor(229, 103, 94, 40))
-            p.setPen(QPen(QColor(FUN_RED), 1.4))
+            p.setPen(QPen(QColor(theme.FUN_RED), 1.4))
         else:
-            pen = QPen(QColor(HAIRLINE_STRONG), 1.2)
+            pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.2)
             pen.setStyle(Qt.CustomDashLine)
             pen.setDashPattern([2, 2])
             p.setBrush(Qt.NoBrush)
             p.setPen(pen)
         p.drawEllipse(center, 12, 12)
-        p.setPen(QColor(FUN_RED if filled else TEXT_3))
+        p.setPen(QColor(theme.FUN_RED if filled else theme.TEXT_3))
         p.setFont(fun.font(11, bold=filled))
         p.drawText(QRectF(center.x() - 12, center.y() - 12, 24, 24), Qt.AlignCenter, f"{self.item['number']:02d}")
 
     def paint_ink(self, p):
         if self.item["files"] and self.stamp_shown:
-            fun.draw_stamp(p, self.stamp_center(), t("GOT IT"), FUN_RED, 15, self.angle, .9)
+            fun.draw_stamp(p, self.stamp_center(), t("GOT IT"), theme.FUN_RED, 15, self.angle, .9)
 
 
 # ---------------------------------------------------------------------------
@@ -741,8 +739,8 @@ class StampCard(QWidget):
         top.setSpacing(16)
         heading = QVBoxLayout()
         heading.setSpacing(4)
-        self.kicker = text_label("", size=12, color=TEXT_3)
-        self.kicker.setStyleSheet(f"font-size:12px; color:{TEXT_3}; letter-spacing:1px;")
+        self.kicker = text_label("", size=12, color=theme.TEXT_3)
+        self.kicker.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3}; letter-spacing:1px;")
         self.title = text_label("", "title", wrap=True)
         self.title.setStyleSheet("font-size:22px; font-weight:400;")
         heading.addWidget(self.kicker)
@@ -786,7 +784,7 @@ class StampCard(QWidget):
         self.tear.setFixedHeight(22)
         outer.addWidget(self.tear)
         self.warning = text_label("", "warning", wrap=True)
-        self.warning.setStyleSheet(f"color:{WARNING}; font-size:13px;")
+        self.warning.setStyleSheet(f"color:{theme.WARNING}; font-size:13px;")
         outer.addWidget(self.warning)
         self.grid_holder = QWidget()
         self.grid = QGridLayout(self.grid_holder)
@@ -912,10 +910,10 @@ class StampCard(QWidget):
             notch = QPainterPath()
             notch.addEllipse(QPointF(x, tear_y), 10, 10)
             shape = shape.subtracted(notch)
-        p.setBrush(QColor(RAISED))
+        p.setBrush(QColor(theme.RAISED))
         p.setPen(Qt.NoPen)
         p.drawPath(shape)
-        pen = QPen(QColor(HAIRLINE_STRONG), 1.2)
+        pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.2)
         pen.setStyle(Qt.CustomDashLine)
         pen.setDashPattern([3, 4])
         p.setPen(pen)
@@ -923,7 +921,7 @@ class StampCard(QWidget):
 
     def paint_ink(self, p):
         if self.gold_shown:
-            fun.draw_stamp(p, self.gold_center(), t("ALL SET"), FUN_GOLD, 28, -9, .95)
+            fun.draw_stamp(p, self.gold_center(), t("ALL SET"), theme.FUN_GOLD, 28, -9, .95)
 
 
 # ---------------------------------------------------------------------------
@@ -968,7 +966,7 @@ class RailCard(QWidget):
         box = self.feel.box(QRectF(self.rect()).adjusted(0, 2, 0, -2))
         if self.selected or self.feel.lift > .01:
             p.setPen(Qt.NoPen)
-            color = QColor(RAISED_HOVER if self.selected else RAISED)
+            color = QColor(theme.RAISED_HOVER if self.selected else theme.RAISED)
             if not self.selected:
                 color.setAlphaF(self.feel.lift)
             p.setBrush(color)
@@ -984,17 +982,17 @@ class RailCard(QWidget):
         self.setToolTip("")
         paint_ring(p, QPointF(26, box.center().y()), 15, done, total, complete)
         p.setFont(fun.font(13))
-        p.setPen(QColor(TEXT if self.selected else TEXT_2))
+        p.setPen(QColor(theme.TEXT if self.selected else theme.TEXT_2))
         width = self.width() - 60
         p.drawText(QRectF(52, 12, width, 20), Qt.AlignLeft | Qt.AlignVCenter, p.fontMetrics().elidedText(title, Qt.ElideRight, width))
         p.setFont(fun.font(12))
-        p.setPen(QColor(FUN_GOLD if complete else TEXT_3))
+        p.setPen(QColor(theme.FUN_GOLD if complete else theme.TEXT_3))
         p.drawText(QRectF(52, 33, width, 18), Qt.AlignLeft | Qt.AlignVCenter, status)
         days = logic.days_until(self.summary.get("deadline"), self.page.today())
         if days is not None:
             offset = p.fontMetrics().horizontalAdvance(status + " ")
             text = t("{days} days left", days=days) if days > 0 else t("Due today") if days == 0 else t("Past due")
-            p.setPen(QColor(WARNING if 0 <= days <= 7 and not complete else TEXT_3))
+            p.setPen(QColor(theme.WARNING if 0 <= days <= 7 and not complete else theme.TEXT_3))
             p.drawText(QRectF(52 + offset, 33, width - offset, 18), Qt.AlignLeft | Qt.AlignVCenter,
                        p.fontMetrics().elidedText("· " + text, Qt.ElideRight, int(width - offset)))
 
@@ -1042,12 +1040,12 @@ class TemplateTile(QWidget):
         box = self.feel.box(QRectF(self.rect()).adjusted(1, 3, -1, -3))
         if self.feel.lift > .01:
             self.feel.shadow(p, box, 12)
-            fill = self.feel.fill(RAISED)
+            fill = self.feel.fill(theme.RAISED)
             fill.setAlphaF(min(1.0, self.feel.lift * 1.2))
             p.setBrush(fill)
         else:
             p.setBrush(Qt.NoBrush)
-        pen = QPen(QColor(HAIRLINE_STRONG), 1.2)
+        pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.2)
         pen.setStyle(Qt.CustomDashLine)
         pen.setDashPattern([5, 4])
         p.setPen(pen if self.feel.lift < .5 else Qt.NoPen)
@@ -1058,32 +1056,32 @@ class TemplateTile(QWidget):
         room = box.width() - 36 - (fun_width(badge) + 10 if badge else 0)
         for index in range(min(count, 9, max(1, int(room // 19))) or 1):
             center = QPointF(x + index * 19 + 7, box.top() + 24)
-            dash = QPen(QColor(HAIRLINE_STRONG), 1.1)
+            dash = QPen(QColor(theme.HAIRLINE_STRONG), 1.1)
             dash.setStyle(Qt.CustomDashLine)
             dash.setDashPattern([2, 2])
             p.setPen(dash)
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(center, 7, 7)
             if not count:
-                p.setPen(QPen(QColor(TEXT_3), 1.2))
+                p.setPen(QPen(QColor(theme.TEXT_3), 1.2))
                 p.drawLine(center + QPointF(-3, 0), center + QPointF(3, 0))
                 p.drawLine(center + QPointF(0, -3), center + QPointF(0, 3))
         if badge:
             p.setFont(fun.font(11))
             width = p.fontMetrics().horizontalAdvance(badge) + 14
             pill = QRectF(box.right() - width - 14, box.top() + 15, width, 18)
-            p.setPen(QPen(QColor(ACCENT), 1))
+            p.setPen(QPen(QColor(theme.ACCENT), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(pill, 9, 9)
             p.drawText(pill, Qt.AlignCenter, badge)
         elif self.hover and count:
-            fun.draw_stamp(p, QPointF(box.right() - 44, box.top() + 30), t("GOT IT"), FUN_RED, 11, -14, .85)
-        p.setPen(QColor(TEXT))
+            fun.draw_stamp(p, QPointF(box.right() - 44, box.top() + 30), t("GOT IT"), theme.FUN_RED, 11, -14, .85)
+        p.setPen(QColor(theme.TEXT))
         p.setFont(fun.font(15))
         width = int(box.width() - 36)
         p.drawText(QRectF(x, box.top() + 44, width, 24), Qt.AlignLeft | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(logic.template_title(template, t), Qt.ElideRight, width))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         p.setFont(fun.font(12))
         p.drawText(QRectF(x, box.top() + 70, width, 20), Qt.AlignLeft | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(template_blurb(template), Qt.ElideRight, width))
@@ -1131,14 +1129,14 @@ class HeroCard(QWidget):
             notch.addEllipse(QPointF(x, tear), 8, 8)
             shape = shape.subtracted(notch)
         p.setBrush(QColor(CARD_FILL))
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         p.drawPath(shape)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(HAIRLINE_STRONG))
+        p.setBrush(QColor(theme.HAIRLINE_STRONG))
         p.drawRoundedRect(QRectF(box.left() + 18, box.top() + 14, 86, 7), 3, 3)
-        p.setBrush(QColor(HAIRLINE))
+        p.setBrush(QColor(theme.HAIRLINE))
         p.drawRoundedRect(QRectF(box.left() + 18, box.top() + 26, 54, 5), 2, 2)
-        dash = QPen(QColor(HAIRLINE_STRONG), 1)
+        dash = QPen(QColor(theme.HAIRLINE_STRONG), 1)
         dash.setStyle(Qt.CustomDashLine)
         dash.setDashPattern([3, 3])
         p.setPen(dash)
@@ -1146,7 +1144,7 @@ class HeroCard(QWidget):
         for index in range(4):
             center = QPointF(box.right() - 22 - (3 - index) * 20, box.top() + 20)
             if index < 3:
-                p.setPen(QPen(QColor(FUN_RED), 1.3))
+                p.setPen(QPen(QColor(theme.FUN_RED), 1.3))
                 p.setBrush(QColor(229, 103, 94, 40))
             else:
                 p.setPen(dash)
@@ -1155,21 +1153,21 @@ class HeroCard(QWidget):
         for index in range(3):
             cell = QRectF(box.left() + 16 + index * 104, tear + 14, 96, 64)
             if index < 2:
-                p.setPen(QPen(QColor(HAIRLINE), 1))
-                p.setBrush(QColor(RAISED))
+                p.setPen(QPen(QColor(theme.HAIRLINE), 1))
+                p.setBrush(QColor(theme.RAISED))
             else:
                 p.setPen(dash)
                 p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(cell, 7, 7)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(HAIRLINE_STRONG if index < 2 else HAIRLINE))
+            p.setBrush(QColor(theme.HAIRLINE_STRONG if index < 2 else theme.HAIRLINE))
             p.drawRoundedRect(QRectF(cell.left() + 10, cell.top() + 12, 48, 5), 2, 2)
             if index < 2:
-                p.setBrush(QColor(RAISED_HOVER))
+                p.setBrush(QColor(theme.RAISED_HOVER))
                 p.drawRoundedRect(QRectF(cell.left() + 10, cell.top() + 26, 18, 24), 2, 2)
-                fun.draw_stamp(p, QPointF(cell.right() - 30, cell.top() + 40), t("GOT IT"), FUN_RED, 10, -14 + index * 5, .9)
+                fun.draw_stamp(p, QPointF(cell.right() - 30, cell.top() + 40), t("GOT IT"), theme.FUN_RED, 10, -14 + index * 5, .9)
             else:
-                p.setPen(QColor(TEXT_3))
+                p.setPen(QColor(theme.TEXT_3))
                 p.setFont(fun.font(11))
                 p.drawText(cell.adjusted(10, 22, -6, -6), Qt.AlignLeft | Qt.AlignVCenter, t(SHY[0]))
 
@@ -1252,10 +1250,10 @@ class DateDialog(QDialog):
         self.calendar.setGridVisible(False)
         self.calendar.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
         self.calendar.setStyleSheet(
-            f"QCalendarWidget QWidget {{ alternate-background-color:{RAISED}; }}"
-            f"QCalendarWidget QAbstractItemView {{ background:{BG}; selection-background-color:{ACCENT}; selection-color:#1C2A20; color:{TEXT}; }}"
-            f"QCalendarWidget QToolButton {{ color:{TEXT}; background:transparent; border:none; padding:4px 8px; }}"
-            f"QCalendarWidget #qt_calendar_navigationbar {{ background:{RAISED}; }}")
+            f"QCalendarWidget QWidget {{ alternate-background-color:{theme.RAISED}; }}"
+            f"QCalendarWidget QAbstractItemView {{ background:{theme.BG}; selection-background-color:{theme.ACCENT}; selection-color:#1C2A20; color:{theme.TEXT}; }}"
+            f"QCalendarWidget QToolButton {{ color:{theme.TEXT}; background:transparent; border:none; padding:4px 8px; }}"
+            f"QCalendarWidget #qt_calendar_navigationbar {{ background:{theme.RAISED}; }}")
         if current:
             self.calendar.setSelectedDate(current)
         layout.addWidget(self.calendar)
@@ -1341,7 +1339,7 @@ class Chip(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 2, 3, 2)
         layout.setSpacing(2)
-        layout.addWidget(text_label(word, size=12, color=TEXT_2))
+        layout.addWidget(text_label(word, size=12, color=theme.TEXT_2))
         drop = push("", lambda: editor.remove(word), glyph="x", tip=t("Remove"))
         drop.setFixedSize(20, 20)
         drop.setIconSize(QSize(12, 12))
@@ -1349,7 +1347,7 @@ class Chip(QWidget):
         layout.addWidget(drop)
         self.setObjectName("keywordChip")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(f"QWidget#keywordChip {{ border:1px solid {HAIRLINE_STRONG}; border-radius:12px; background:{RAISED}; }}")
+        self.setStyleSheet(f"QWidget#keywordChip {{ border:1px solid {theme.HAIRLINE_STRONG}; border-radius:12px; background:{theme.RAISED}; }}")
 
 
 class ChipEditor(QWidget):
@@ -1473,7 +1471,7 @@ class TemplateEditor(QDialog):
         self.items = [dict(entry) for entry in template.get("items", [])]
         self.setWindowTitle(t("Edit template"))
         self.setMinimumSize(620, 600)
-        self.setStyleSheet(f"QDateEdit, QSpinBox {{ background:{RAISED}; color:{TEXT}; border:1px solid {HAIRLINE}; border-radius:6px; padding:4px 8px; }}"
+        self.setStyleSheet(f"QDateEdit, QSpinBox {{ background:{theme.RAISED}; color:{theme.TEXT}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 8px; }}"
                            f"QDateEdit::drop-down, QSpinBox::up-button, QSpinBox::down-button {{ border:none; width:16px; }}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 16)
@@ -1525,16 +1523,16 @@ class TemplateEditor(QDialog):
         layout.addWidget(self.course)
         layout.addSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(text_label(t("Items"), size=14, color=TEXT))
+        head.addWidget(text_label(t("Items"), size=14, color=theme.TEXT))
         head.addStretch(1)
         head.addWidget(text_label(t("Drag to reorder"), "caption"))
         layout.addLayout(head)
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setDefaultDropAction(Qt.MoveAction)
-        self.list.setStyleSheet(f"QListWidget {{ border:1px solid {HAIRLINE}; border-radius:8px; padding:4px; }}"
-                                f"QListWidget::item {{ padding:7px 6px; border-bottom:1px solid {HAIRLINE}; }}"
-                                f"QListWidget::item:selected {{ background:{RAISED_HOVER}; color:{TEXT}; }}")
+        self.list.setStyleSheet(f"QListWidget {{ border:1px solid {theme.HAIRLINE}; border-radius:8px; padding:4px; }}"
+                                f"QListWidget::item {{ padding:7px 6px; border-bottom:1px solid {theme.HAIRLINE}; }}"
+                                f"QListWidget::item:selected {{ background:{theme.RAISED_HOVER}; color:{theme.TEXT}; }}")
         self.list.itemDoubleClicked.connect(lambda *_: self.edit_selected())
         self.list.model().rowsMoved.connect(lambda *_: self._take_order())
         layout.addWidget(self.list, 1)
@@ -1636,12 +1634,12 @@ class TemplateRow(QWidget):
         layout.setSpacing(6)
         words = QVBoxLayout()
         words.setSpacing(2)
-        title = ElidedLabel(logic.template_title(template, t), 14, TEXT_3 if template.get("hidden") else TEXT, Qt.ElideRight)
+        title = ElidedLabel(logic.template_title(template, t), 14, theme.TEXT_3 if template.get("hidden") else theme.TEXT, Qt.ElideRight)
         words.addWidget(title)
         state = t("Mine") if not template.get("builtin") else t("Hidden") if template.get("hidden") else \
             t("Shipped, edited") if template.get("overridden") else t("Shipped")
         words.addWidget(ElidedLabel(" · ".join(part for part in (state, template_meta(template), template.get("note", "")) if part),
-                                    12, TEXT_3, Qt.ElideRight))
+                                    12, theme.TEXT_3, Qt.ElideRight))
         layout.addLayout(words, 1)
         ref = template["ref"]
         layout.addWidget(push(t("Edit"), lambda: manager.run(page.edit_template, ref), glyph="edit"))
@@ -1708,7 +1706,7 @@ class TemplateManager(QDialog):
                 self.rows.addWidget(TemplateRow(self, template))
                 line = QWidget()
                 line.setFixedHeight(1)
-                line.setStyleSheet(f"background:{HAIRLINE};")
+                line.setStyleSheet(f"background:{theme.HAIRLINE};")
                 self.rows.addWidget(line)
         self.rows.addStretch(1)
 
@@ -1744,8 +1742,8 @@ class PickDialog(QDialog):
         self.search.setPlaceholderText(t("Search names and words in files"))
         layout.addWidget(self.search)
         self.results = QListWidget()
-        self.results.setStyleSheet(f"QListWidget::item {{ padding:6px 4px; border-bottom:1px solid {HAIRLINE}; }}"
-                                   f"QListWidget::item:selected {{ background:{RAISED_HOVER}; color:{TEXT}; }}")
+        self.results.setStyleSheet(f"QListWidget::item {{ padding:6px 4px; border-bottom:1px solid {theme.HAIRLINE}; }}"
+                                   f"QListWidget::item:selected {{ background:{theme.RAISED_HOVER}; color:{theme.TEXT}; }}")
         layout.addWidget(self.results, 1)
         self.none = text_label(t("No files match."), "caption")
         layout.addWidget(self.none)
@@ -2153,7 +2151,7 @@ class Page(StudyPage):
         target = self._target(parent)
         if target is self:
             target = self.start if self.stack.currentWidget() is self.start_scroll else self.card
-        fun.stamp(target, text, color=FUN_GOLD, size=18, angle=-8)
+        fun.stamp(target, text, color=theme.FUN_GOLD, size=18, angle=-8)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and any(is_template_file(url.toLocalFile()) for url in event.mimeData().urls()):
@@ -2279,7 +2277,7 @@ class Page(StudyPage):
             self.celebrate()
         elif not was_filled and self.state["total"] - self.state["done"] > 0:
             fun.float_text(self.card.slots, t("{count} to go", count=self.state["total"] - self.state["done"]),
-                           at=QPointF(self.card.slots.width() / 2, self.card.slots.height() + 6), color=FUN_RED, size=14)
+                           at=QPointF(self.card.slots.width() / 2, self.card.slots.height() + 6), color=theme.FUN_RED, size=14)
         return True
 
     def celebrate(self):
@@ -2296,7 +2294,7 @@ class Page(StudyPage):
             self.card.slots.update()
             fun.confetti(self.card, at=at, count=110, spread=480)
             fun.confetti(self.card, at=QPointF(self.card.width() / 2, self.card.tear.geometry().center().y()), count=90, spread=520)
-            fun.stamp(self.card, t("ALL SET"), at=at, color=FUN_GOLD, size=28, angle=-9)
+            fun.stamp(self.card, t("ALL SET"), at=at, color=theme.FUN_GOLD, size=28, angle=-9)
             fun.tween(self.card, 420, lambda x: None, land)
 
         def land():
@@ -2345,7 +2343,7 @@ class Page(StudyPage):
             return False
         copied = self.host.copy_rows(rows)
         if copied:
-            fun.float_text(self.card.copy, t("Copied"), at=QPointF(self.card.copy.width() / 2, 0), color=ACCENT, size=14)
+            fun.float_text(self.card.copy, t("Copied"), at=QPointF(self.card.copy.width() / 2, 0), color=theme.ACCENT, size=14)
         return copied
 
     def export(self, folder=None):
@@ -2400,7 +2398,7 @@ class Page(StudyPage):
     def confirm(self, text):
         """A word floating up from the card's actions: the thing just happened."""
         button = self.card.more
-        fun.float_text(button, text, at=QPointF(button.width() / 2, 0), color=ACCENT, size=14)
+        fun.float_text(button, text, at=QPointF(button.width() / 2, 0), color=theme.ACCENT, size=14)
 
     # For screenshots and tests: what a person would click.
 

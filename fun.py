@@ -15,7 +15,7 @@ from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, Q
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QLabel, QWidget
 
-from theme import FONT_FAMILIES, FUN_COLORS, FUN_RED, TEXT
+import theme
 
 FRAME_MS = 16
 _reduced = False
@@ -32,7 +32,7 @@ def reduced() -> bool:
 
 def font(size, bold=False):
     f = QFont()
-    f.setFamilies(FONT_FAMILIES)
+    f.setFamilies(theme.FONT_FAMILIES)
     f.setPixelSize(int(size))
     f.setWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
     return f
@@ -115,8 +115,9 @@ class Ticker(QObject):
         self.widget.update()
 
 
-def draw_stamp(p: QPainter, center: QPointF, text: str, color=FUN_RED, size=22.0, angle=-12.0, opacity=1.0, scale=1.0):
-    """A round-cornered ink stamp with a double border, like a seal on a form."""
+def draw_stamp(p: QPainter, center: QPointF, text: str, color=None, size=22.0, angle=-12.0, opacity=1.0, scale=1.0):
+    """A round-cornered ink stamp with a double border, like a seal on a form. Red by default."""
+    color = theme.fun(color) if color else theme.FUN_RED
     if opacity <= 0 or scale <= 0:
         return
     p.save()
@@ -176,7 +177,7 @@ class _Confetti(_Effect):
             self.pieces.append({
                 "v": QPointF(math.cos(angle) * speed, math.sin(angle) * speed),
                 "spin": random.uniform(-720, 720), "turn": random.uniform(0, 360),
-                "color": QColor(random.choice(FUN_COLORS)), "w": random.uniform(5, 9), "h": random.uniform(3, 5),
+                "color": QColor(random.choice(theme.FUN_COLORS)), "w": random.uniform(5, 9), "h": random.uniform(3, 5),
                 "round": random.random() < .3,
             })
         self.origin = origin
@@ -283,8 +284,9 @@ def _at(widget: QWidget, point) -> QPointF:
     return QPointF(mapped)
 
 
-def stamp(widget: QWidget, text: str, at=None, color=FUN_RED, size=22, angle=-12):
+def stamp(widget: QWidget, text: str, at=None, color=None, size=22, angle=-12):
     """Thumps a stamp down at a point of the widget. Pages that keep the stamp draw it themselves with draw_stamp."""
+    color = theme.fun(color) if color else theme.FUN_RED
     if _reduced or not widget.isVisible():
         return
     _overlay(widget).add(_StampEffect(_at(widget, at), text, color, size, angle))
@@ -296,8 +298,9 @@ def confetti(widget: QWidget, at=None, count=70, spread=420):
     _overlay(widget).add(_Confetti(_at(widget, at), count, spread))
 
 
-def float_text(widget: QWidget, text: str, at=None, color=TEXT, size=18):
+def float_text(widget: QWidget, text: str, at=None, color=None, size=18):
     """A few words that pop up and drift away, such as "+1" or "2,847 characters changed"."""
+    color = theme.fun(color) if color else theme.TEXT
     if _reduced or not widget.isVisible():
         return
     _overlay(widget).add(_FloatText(_at(widget, at), text, color, size))
@@ -354,7 +357,6 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSize
 from PySide6.QtGui import QFontMetrics, QPixmap
 from PySide6.QtWidgets import QApplication, QGraphicsEffect, QPushButton
 
-from theme import ACCENT, BG, HAIRLINE_STRONG, RADIUS_SMALL, RAISED_HOVER, SHADOW, SHADOW_ALPHA
 
 try:  # Lets a deferred clean-up skip a widget that has been deleted meanwhile.
     from shiboken6 import isValid as _alive
@@ -379,8 +381,8 @@ class Motion(QGraphicsEffect):
         self.dy = 0.0
         self.opacity = 1.0
         self.glow = 0.0
-        self.glow_color = QColor(ACCENT)
-        self.radius = RADIUS_SMALL
+        self.glow_color = QColor(theme.ACCENT)
+        self.radius = theme.RADIUS_SMALL
         self.animation = None
 
     def resting(self):
@@ -672,29 +674,29 @@ class Toast(QWidget):
         p.setPen(Qt.NoPen)
         for ring in range(3):
             spread = (ring + 1) * 2.0
-            shadow = QColor(SHADOW)
-            shadow.setAlphaF(SHADOW_ALPHA * (.35 - ring * .1))
+            shadow = QColor(theme.SHADOW)
+            shadow.setAlphaF(theme.SHADOW_ALPHA * (.35 - ring * .1))
             p.setBrush(shadow)
             p.drawRoundedRect(pill.adjusted(-spread, -spread + 2, spread, spread + 2), self.HEIGHT / 2 + spread, self.HEIGHT / 2 + spread)
-        p.setBrush(QColor(RAISED_HOVER))
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        p.setBrush(QColor(theme.RAISED_HOVER))
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         p.drawRoundedRect(pill.adjusted(.5, .5, -.5, -.5), self.HEIGHT / 2, self.HEIGHT / 2)
         x = pill.left() + 16
         if self.check:
             dot = QRectF(x, pill.center().y() - 8, 16, 16)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor(theme.ACCENT))
             p.drawEllipse(dot)
             tick = QPainterPath()
             tick.moveTo(dot.left() + 4.4, dot.center().y() + .2)
             tick.lineTo(dot.left() + 7.0, dot.center().y() + 2.8)
             tick.lineTo(dot.right() - 4.0, dot.center().y() - 2.6)
-            p.setPen(QPen(QColor(BG), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setPen(QPen(QColor(theme.BG), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
             p.drawPath(tick)
             x += 24
         p.setFont(font(13))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         room = int(pill.right() - 16 - x)
         p.drawText(QRectF(x, pill.top(), room, pill.height()), Qt.AlignVCenter | Qt.AlignLeft,
                    p.fontMetrics().elidedText(self.text, Qt.ElideMiddle, room))

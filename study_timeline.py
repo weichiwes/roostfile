@@ -26,7 +26,7 @@ import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from theme import ACCENT, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+import theme
 
 TODAY = None  # Tests pin "today" here so nothing depends on the real date.
 
@@ -37,7 +37,8 @@ def today() -> date:
 
 # ---------------------------------------------------------------- built-in templates (data)
 
-COLORS = (FUN_RED, FUN_SKY, FUN_GOLD, FUN_VIOLET, FUN_PINK, ACCENT)
+# Stored as the dark palette's values; pages paint them through theme.fun(), so either palette reads.
+COLORS = (theme.DARK["FUN_RED"], theme.DARK["FUN_SKY"], theme.DARK["FUN_GOLD"], theme.DARK["FUN_VIOLET"], theme.DARK["FUN_PINK"], theme.DARK["ACCENT"])
 FUZZY_PARTS = ("early", "mid", "late")
 
 KIND_NAMES = {
@@ -66,14 +67,14 @@ def _st(kind, name, start="", end="", time="", note="", hint="", fuzzy="", end_t
 # each template says which cycle they belong to. Everything here can be edited by the
 # person, stored as their own override, and restored.
 BUILTINS = {
-    "cet": {"name": "CET-4/6", "color": FUN_VIOLET, "year": "Second half of 2026",
+    "cet": {"name": "CET-4/6", "color": theme.DARK["FUN_VIOLET"], "year": "Second half of 2026",
             "note": "Dates from the 2026 second-half CET notice", "stations": [
         _st("reg", "Registration", hint="Usually mid-September, at your own school"),
         _st("oral", "Speaking test", "2026-11-21", "2026-11-22", note="CET-4 on Nov 21, CET-6 on Nov 22"),
         _st("written", "Written exam", "2026-12-12"),
         _st("scores", "Scores out"),
     ]},
-    "kaoyan": {"name": "Postgraduate exam", "color": FUN_RED, "year": "Class of 2027",
+    "kaoyan": {"name": "Postgraduate exam", "color": theme.DARK["FUN_RED"], "year": "Class of 2027",
                "note": "Dates from the Ministry of Education notice of Sep 24, 2026", "stations": [
         _st("prereg", "Pre-registration", "2026-10-09", "2026-10-12"),
         _st("reg", "Formal registration", "2026-10-15", "2026-10-24", "9:00", "Every day 9:00 to 22:00", end_time="22:00"),
@@ -84,7 +85,7 @@ BUILTINS = {
         _st("retest", "Second round"),
         _st("adjust", "Adjustment", hint="Last cycle the adjustment system opened on Apr 8"),
     ]},
-    "guokao": {"name": "National civil service exam", "color": FUN_SKY, "year": "2027 recruitment",
+    "guokao": {"name": "National civil service exam", "color": theme.DARK["FUN_SKY"], "year": "2027 recruitment",
                "note": "Dates from the national notice of Oct 13, 2026", "stations": [
         _st("reg", "Registration", "2026-10-14", "2026-10-24"),
         _st("payment", "Payment", "2026-11-01", "2026-11-06"),
@@ -96,7 +97,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical and background check"),
     ]},
-    "shengkao": {"name": "Provincial civil service exam", "color": FUN_GOLD, "year": "", "note": "", "stations": [
+    "shengkao": {"name": "Provincial civil service exam", "color": theme.DARK["FUN_GOLD"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -106,7 +107,7 @@ BUILTINS = {
         _st("review", "Qualification review"),
         _st("interview", "Interview"),
     ]},
-    "xuandiao": {"name": "Xuandiao graduates", "color": FUN_PINK, "year": "", "note": "", "stations": [
+    "xuandiao": {"name": "Xuandiao graduates", "color": theme.DARK["FUN_PINK"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Provinces open in batches from September to March"),
         _st("reg", "Registration"),
         _st("review", "Qualification review"),
@@ -115,7 +116,7 @@ BUILTINS = {
         _st("assess", "Assessment"),
         _st("publicity", "Public notice period"),
     ]},
-    "shiye": {"name": "Public institutions", "color": ACCENT, "year": "", "note": "", "stations": [
+    "shiye": {"name": "Public institutions", "color": theme.DARK["ACCENT"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Joint exams are held about twice a year"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -124,7 +125,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical check"),
     ]},
-    "zhaopin": {"name": "Campus recruiting", "color": FUN_SKY, "year": "", "note": "", "stations": [
+    "zhaopin": {"name": "Campus recruiting", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("apply", "Online application"),
         _st("test", "Online test"),
         _st("interview1", "First interview"),
@@ -134,7 +135,7 @@ BUILTINS = {
         _st("reply", "Reply to offer"),
         _st("sign", "Sign agreement"),
     ]},
-    "lunwen": {"name": "Thesis", "color": FUN_VIOLET, "year": "", "note": "", "stations": [
+    "lunwen": {"name": "Thesis", "color": theme.DARK["FUN_VIOLET"], "year": "", "note": "", "stations": [
         _st("proposal", "Proposal"),
         _st("midterm", "Midterm check"),
         _st("check", "Similarity check"),
@@ -142,7 +143,7 @@ BUILTINS = {
         _st("defense", "Defense"),
         _st("degree", "Degree application"),
     ]},
-    "qimo": {"name": "Finals", "color": FUN_GOLD, "year": "", "note": "", "stations": [
+    "qimo": {"name": "Finals", "color": theme.DARK["FUN_GOLD"], "year": "", "note": "", "stations": [
         _st("review_week", "Review week"),
         _st("first_exam", "First exam"),
         _st("last_exam", "Last exam"),

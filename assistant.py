@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QWidget
 from character import Puppet, Rig
 from core import _assert_local_path
 from pages import image_reader
-from theme import BG, HAIRLINE_STRONG, TEXT
+import theme
 
 MOODS = ("idle", "excited", "working", "happy")
 # Her size is a share of the height of the screen she is on, so she looks the same on every screen.
@@ -93,7 +93,7 @@ class Bubble(QFrame):
         row.setContentsMargins(14, 8, 14, 8)
         self.text = QLabel()
         self.text.setTextFormat(Qt.PlainText)
-        self.text.setStyleSheet(f"color:{TEXT}; font-size:13px; background:transparent;")
+        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px; background:transparent;")
         self.text.setWordWrap(True)
         row.addWidget(self.text)
         self.timer = QTimer(self)
@@ -116,8 +116,8 @@ class Bubble(QFrame):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor(BG))
-        painter.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        painter.setBrush(QColor(theme.BG))
+        painter.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
 
 

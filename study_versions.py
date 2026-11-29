@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core import VERSIONED_EXTS
-from theme import FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+import theme
 
 # Thresholds were tuned on the study demo (study_demo.py) and on the cases below:
 # 简历终版 / 简历终版(2) / 简历-字节 belong together, 简历_英文 does not (different
@@ -713,14 +713,15 @@ def mark_text(label, names=None) -> str:
 
 # Built-in marks keep their colour; a named one gets one from the playful set, the same
 # every time and on every computer, because it comes from the name itself.
-MARK_COLORS = {"review": FUN_RED, "submitted": FUN_GOLD, "current": FUN_SKY}
-CUSTOM_COLORS = (FUN_GOLD, FUN_SKY, FUN_PINK, FUN_VIOLET)
+MARK_COLORS = {"review": theme.DARK["FUN_RED"], "submitted": theme.DARK["FUN_GOLD"], "current": theme.DARK["FUN_SKY"]}
+CUSTOM_COLORS = (theme.DARK["FUN_GOLD"], theme.DARK["FUN_SKY"], theme.DARK["FUN_PINK"], theme.DARK["FUN_VIOLET"])
 
 
 def mark_color(label) -> str:
+    """In the current palette, so a mark reads on dark and on light alike."""
     if label in MARK_COLORS:
-        return MARK_COLORS[label]
-    return CUSTOM_COLORS[zlib.crc32(mark_text(label).casefold().encode("utf-8")) % len(CUSTOM_COLORS)]
+        return theme.fun(MARK_COLORS[label])
+    return theme.fun(CUSTOM_COLORS[zlib.crc32(mark_text(label).casefold().encode("utf-8")) % len(CUSTOM_COLORS)])
 
 
 def _remember(db, name, now):

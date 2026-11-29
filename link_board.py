@@ -11,7 +11,7 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from theme import ACCENT, BG, FONT_FAMILIES, HAIRLINE, HAIRLINE_STRONG, RAISED, RAISED_HOVER, SELECTED, TEXT, TEXT_2, TEXT_3
+import theme
 
 CARD_W, CARD_H = 248.0, 124.0
 COVER_W, COVER_H = 78.0, 104.0
@@ -411,7 +411,7 @@ class LinkBoard(QWidget):
 
     def font_of(self, size):
         font = QFont()
-        font.setFamilies(FONT_FAMILIES)
+        font.setFamilies(theme.FONT_FAMILIES)
         font.setPixelSize(size)
         return font
 
@@ -419,7 +419,7 @@ class LinkBoard(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor(BG))
+        p.fillRect(self.rect(), QColor(theme.BG))
         self.draw_dots(p)
         p.save()
         p.translate(self.pan)
@@ -447,7 +447,7 @@ class LinkBoard(QWidget):
         gap = DOT_GAP * self.zoom
         if gap < 11:
             return
-        tone = QColor(HAIRLINE)
+        tone = QColor(theme.HAIRLINE)
         p.setPen(QPen(tone, 1.4))
         x = self.pan.x() % gap
         while x < self.width():
@@ -461,13 +461,13 @@ class LinkBoard(QWidget):
         lit = frame.members == self.members
         dim = all(self.faded(file_id) for file_id in frame.members)
         p.setOpacity(.3 if dim else 1)
-        pen = QPen(QColor(HAIRLINE_STRONG if lit else HAIRLINE), 1.2, Qt.DashLine)
+        pen = QPen(QColor(theme.HAIRLINE_STRONG if lit else theme.HAIRLINE), 1.2, Qt.DashLine)
         pen.setCosmetic(True)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(frame.rect, 14, 14)
         p.setFont(self.font_of(14))
-        p.setPen(QColor(TEXT if lit else TEXT_2))
+        p.setPen(QColor(theme.TEXT if lit else theme.TEXT_2))
         title = self.title_of(self.nodes[frame.root].row.get("name", ""), len(frame.members))
         line = p.fontMetrics().elidedText(title, Qt.ElideMiddle, int(frame.rect.width() - 2 * FRAME_PAD))
         p.drawText(QRectF(frame.rect.left() + FRAME_PAD, frame.rect.top() + 12, frame.rect.width() - 2 * FRAME_PAD, 22), Qt.AlignLeft | Qt.AlignVCenter, line)
@@ -476,14 +476,14 @@ class LinkBoard(QWidget):
     def draw_connector(self, p, one, other):
         lit = (self.hover_edge in ((one.id, other.id), (other.id, one.id))) or (self.focused in (one.id, other.id)) or (self.hover in (one.id, other.id))
         p.setOpacity(.25 if self.faded(one.id) and self.faded(other.id) else 1)
-        pen = QPen(QColor(ACCENT if lit else HAIRLINE_STRONG), 1.6 if lit else 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        pen = QPen(QColor(theme.ACCENT if lit else theme.HAIRLINE_STRONG), 1.6 if lit else 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         pen.setCosmetic(True)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         path = self.connector(one, other)
         p.drawPath(path)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(ACCENT if lit else HAIRLINE_STRONG))
+        p.setBrush(QColor(theme.ACCENT if lit else theme.HAIRLINE_STRONG))
         for point in (path.pointAtPercent(0), path.pointAtPercent(1)):
             p.drawEllipse(point, 3, 3)
         p.setOpacity(1)
@@ -494,15 +494,15 @@ class LinkBoard(QWidget):
         landing = card.id == self.target
         hovered = card.id == self.hover
         p.setOpacity(.3 if self.faded(card.id) and not landing else .92 if lifted else 1)
-        p.setBrush(QColor(SELECTED if chosen else RAISED_HOVER if hovered or landing else RAISED))
-        pen = QPen(QColor(ACCENT if chosen or landing else HAIRLINE_STRONG if hovered else HAIRLINE), 1.6 if chosen or landing else 1)
+        p.setBrush(QColor(theme.SELECTED if chosen else theme.RAISED_HOVER if hovered or landing else theme.RAISED))
+        pen = QPen(QColor(theme.ACCENT if chosen or landing else theme.HAIRLINE_STRONG if hovered else theme.HAIRLINE), 1.6 if chosen or landing else 1)
         pen.setCosmetic(True)
         p.setPen(pen)
         p.drawRoundedRect(rect, 10, 10)
         tag, meta = self.describe(row)
         if self.zoom < SIMPLE_ZOOM:
             p.setFont(self.font_of(22))
-            p.setPen(QColor(TEXT))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(rect.adjusted(14, 10, -14, -10), Qt.AlignVCenter | Qt.TextWordWrap, p.fontMetrics().elidedText(row.get("name", ""), Qt.ElideMiddle, int(2 * CARD_W - 60)))
             p.setOpacity(1)
             return
@@ -512,7 +512,7 @@ class LinkBoard(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(place, 5, 5)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(HAIRLINE))
+        p.setBrush(QColor(theme.HAIRLINE))
         p.drawPath(clip)
         if cover is not None and not cover.isNull():
             p.save()
@@ -521,19 +521,19 @@ class LinkBoard(QWidget):
             p.restore()
         text = rect.adjusted(COVER_W + 22, 11, -12, -10)
         p.setFont(self.font_of(14))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         name = row.get("name", "")
         metrics = p.fontMetrics()
         p.drawText(QRectF(text.left(), text.top(), text.width(), 40), Qt.AlignLeft | Qt.AlignTop | Qt.TextWrapAnywhere, self.two_lines(metrics, name, text.width()))
         p.setFont(self.font_of(11))
         chip = p.fontMetrics().horizontalAdvance(tag) + 14
         place = QRectF(text.left(), text.bottom() - 40, chip, 20)
-        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(place, 5, 5)
-        p.setPen(QColor(TEXT_2))
+        p.setPen(QColor(theme.TEXT_2))
         p.drawText(place, Qt.AlignCenter, tag)
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         p.drawText(QRectF(text.left(), text.bottom() - 17, text.width(), 17), Qt.AlignLeft | Qt.AlignVCenter, meta)
         p.setOpacity(1)
 
@@ -550,7 +550,7 @@ class LinkBoard(QWidget):
     def draw_drag(self, p):
         card = self.nodes[self.dragging]
         ghost = Card(card.row, self.drag_at.x() - CARD_W / 2, self.drag_at.y() - CARD_H / 2, card.frame)
-        pen = QPen(QColor(ACCENT if self.target is not None else HAIRLINE_STRONG), 1.4, Qt.DashLine)
+        pen = QPen(QColor(theme.ACCENT if self.target is not None else theme.HAIRLINE_STRONG), 1.4, Qt.DashLine)
         pen.setCosmetic(True)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
@@ -563,10 +563,10 @@ class LinkBoard(QWidget):
         p.setFont(self.font_of(13))
         width = p.fontMetrics().horizontalAdvance(text)
         box = QRectF(at.x() - width / 2 - 9, at.y() - 34, width + 18, 26)
-        p.setPen(QColor(HAIRLINE_STRONG))
-        p.setBrush(QColor(RAISED))
+        p.setPen(QColor(theme.HAIRLINE_STRONG))
+        p.setBrush(QColor(theme.RAISED))
         p.drawRoundedRect(box, 6, 6)
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         p.drawText(box, Qt.AlignCenter, text)
 
     def draw_offers(self, p):
@@ -574,21 +574,21 @@ class LinkBoard(QWidget):
         if not spots:
             return
         p.setFont(self.font_of(12))
-        p.setPen(QColor(TEXT_3))
+        p.setPen(QColor(theme.TEXT_3))
         p.drawText(QRectF(14, spots[0][1].top() - 22, 300, 18), Qt.AlignLeft | Qt.AlignVCenter, self.offers_title)
         for offer, rect in spots:
             lit = offer is self.hover_offer
-            p.setBrush(QColor(RAISED_HOVER if lit else BG))
-            p.setPen(QPen(QColor(ACCENT if lit else HAIRLINE_STRONG), 1.2, Qt.DashLine))
+            p.setBrush(QColor(theme.RAISED_HOVER if lit else theme.BG))
+            p.setPen(QPen(QColor(theme.ACCENT if lit else theme.HAIRLINE_STRONG), 1.2, Qt.DashLine))
             p.drawRoundedRect(rect, 10, 10)
-            p.setPen(QPen(QColor(ACCENT if lit else TEXT_3), 1.8, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor(theme.ACCENT if lit else theme.TEXT_3), 1.8, Qt.SolidLine, Qt.RoundCap))
             mark = QPointF(rect.left() + 20, rect.center().y())
             p.drawLine(mark + QPointF(-6, 0), mark + QPointF(6, 0))
             p.drawLine(mark + QPointF(0, -6), mark + QPointF(0, 6))
             text = rect.adjusted(38, 9, -12, -9)
             p.setFont(self.font_of(13))
-            p.setPen(QColor(TEXT))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(QRectF(text.left(), text.top(), text.width(), 20), Qt.AlignLeft | Qt.AlignVCenter, p.fontMetrics().elidedText(offer["name"], Qt.ElideMiddle, int(text.width())))
             p.setFont(self.font_of(11))
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(QRectF(text.left(), text.top() + 21, text.width(), 18), Qt.AlignLeft | Qt.AlignVCenter, offer.get("why_text", ""))

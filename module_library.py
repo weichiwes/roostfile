@@ -29,10 +29,7 @@ from PySide6.QtWidgets import (
 import fun
 import study_kit
 from i18n import t
-from theme import (
-    ACCENT, BG, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE, HAIRLINE_STRONG, ON_ACCENT, RAISED,
-    RAISED_HOVER, TEXT, TEXT_2, TEXT_3,
-)
+import theme
 
 # ---------------------------------------------------------------------------
 # Plain logic: what to recommend, and which templates a scenario starts.
@@ -138,7 +135,7 @@ def join_names(names) -> str:
 # ---------------------------------------------------------------------------
 # Drawing helpers
 
-COLORS = {"timeline": FUN_SKY, "checklist": FUN_RED, "versions": FUN_VIOLET, "report": FUN_GOLD, "connect": ACCENT}
+COLORS = {"timeline": theme.FUN_SKY, "checklist": theme.FUN_RED, "versions": theme.FUN_VIOLET, "report": theme.FUN_GOLD, "connect": theme.ACCENT}
 STROKES = {
     "route": '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h7a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h7"/>',
     "check": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 9 2 2 4-4M8 16h8"/>',
@@ -154,7 +151,7 @@ STROKES = {
 _pixmaps = {}
 
 
-def glyph_pixmap(name, color=TEXT_2, size=18, width=1.6):
+def glyph_pixmap(name, color=theme.TEXT_2, size=18, width=1.6):
     """A line icon as a crisp pixmap, cached."""
     key = (name, color, size, width)
     if key not in _pixmaps:
@@ -225,11 +222,11 @@ def paint_route(p, r, color, phase, live):
     other.quadTo(QPointF(xs[2] - 10, low), QPointF(xs[2], y))
     other.quadTo(QPointF(xs[2] + 10, high), QPointF(xs[3] + 4, high))
     other.lineTo(QPointF(r.right() - 14, high))
-    p.setPen(QPen(tint(FUN_VIOLET, .5), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setPen(QPen(tint(theme.FUN_VIOLET, .5), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(Qt.NoBrush)
     p.drawPath(other)
-    p.setPen(QPen(tint(FUN_VIOLET, .7), 2))
-    p.setBrush(QColor(BG))
+    p.setPen(QPen(tint(theme.FUN_VIOLET, .7), 2))
+    p.setBrush(QColor(theme.BG))
     for spot in (QPointF(lerp(r.left() + 14, xs[1], .5), low), QPointF(lerp(xs[3], r.right() - 14, .55), high)):
         p.drawEllipse(spot, 3.5, 3.5)
     p.setPen(QPen(QColor(color), 4, Qt.SolidLine, Qt.RoundCap))
@@ -247,18 +244,18 @@ def paint_route(p, r, color, phase, live):
             p.setBrush(tint(color, .25 * (1 - pulse) + .08))
             p.drawEllipse(center, 9 + pulse * 5, 9 + pulse * 5)
             p.setPen(QPen(QColor(color), 2.4))
-            p.setBrush(QColor(BG))
+            p.setBrush(QColor(theme.BG))
             p.drawEllipse(center, 6.5, 6.5)
         else:
             p.setPen(QPen(QColor(color), 2.2))
-            p.setBrush(QColor(BG))
+            p.setBrush(QColor(theme.BG))
             p.drawEllipse(center, 5, 5)
     # The train runs from the last stop passed to the next one, and round again.
     travel = phase if live else .55
     x = lerp(xs[1], xs[now], fun.ease_out_cubic(travel))
     train = QRectF(x - 13, y - 6, 26, 12)
-    p.setPen(QPen(QColor(BG), 1.5))
-    p.setBrush(QColor(TEXT))
+    p.setPen(QPen(QColor(theme.BG), 1.5))
+    p.setBrush(QColor(theme.TEXT))
     p.drawRoundedRect(train, 6, 6)
     p.setPen(Qt.NoPen)
     p.setBrush(QColor(color))
@@ -268,7 +265,7 @@ def paint_route(p, r, color, phase, live):
     pill = QRectF(xs[now] - 60, y - 34, 42, 18)
     p.setBrush(tint(color, .9))
     p.drawRoundedRect(pill, 9, 9)
-    p.setPen(QColor(BG))
+    p.setPen(QColor(theme.BG))
     p.setFont(fun.font(11, bold=True))
     p.drawText(pill, Qt.AlignCenter, f"D-{12 - int(phase * 3) if live else 12}")
 
@@ -280,11 +277,11 @@ def paint_stamps(p, r, color, phase, live):
     p.translate(card.center())
     p.rotate(-3)
     p.translate(-card.center())
-    p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+    p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
     p.setBrush(QColor("#121310"))
     p.drawRoundedRect(card, 8, 8)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(BG))
+    p.setBrush(QColor(theme.BG))
     for x in (card.left(), card.right()):
         p.drawEllipse(QPointF(x, card.center().y()), 5, 5)
     columns, rows = 4, 2
@@ -296,8 +293,8 @@ def paint_stamps(p, r, color, phase, live):
     for index in range(columns * rows):
         cell = QRectF(card.left() + 12 + (index % columns) * (cell_w + gap), card.top() + 10 + (index // columns) * (cell_h + gap), cell_w, cell_h)
         if index < filled or index == stamping:
-            p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
-            p.setBrush(QColor(RAISED_HOVER))
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
+            p.setBrush(QColor(theme.RAISED_HOVER))
             p.drawRoundedRect(cell, 5, 5)
             local = (phase * 3) % 1 if index == stamping else 1
             scale = 2 - fun.ease_out_back(min(1, local * 2.2), 2) if index == stamping else 1
@@ -319,7 +316,7 @@ def paint_stamps(p, r, color, phase, live):
             p.drawPath(check)
             p.restore()
         else:
-            pen = QPen(QColor(HAIRLINE_STRONG), 1, Qt.CustomDashLine)
+            pen = QPen(QColor(theme.HAIRLINE_STRONG), 1, Qt.CustomDashLine)
             pen.setDashPattern([3, 3])
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
@@ -345,32 +342,32 @@ def paint_branches(p, r, color, phase, live):
     for index, (center, name) in enumerate(nodes):
         glow = index == lit
         p.setPen(QPen(QColor(color), 2))
-        p.setBrush(QColor(color) if glow else QColor(BG))
+        p.setBrush(QColor(color) if glow else QColor(theme.BG))
         p.drawEllipse(center, 6.5 if glow else 5, 6.5 if glow else 5)
-        p.setPen(QColor(TEXT_2 if glow else TEXT_3))
+        p.setPen(QColor(theme.TEXT_2 if glow else theme.TEXT_3))
         below = center.y() > r.center().y()
         p.drawText(QRectF(center.x() - 20, center.y() + (8 if below else -22), 40, 14), Qt.AlignCenter, name)
     # The one that went out: a gold ring and a little flag.
     final = QPointF(xs[-1], y)
-    p.setPen(QPen(QColor(FUN_GOLD), 2.2))
-    p.setBrush(tint(FUN_GOLD, .25))
+    p.setPen(QPen(QColor(theme.FUN_GOLD), 2.2))
+    p.setBrush(tint(theme.FUN_GOLD, .25))
     p.drawEllipse(final, 8, 8)
-    p.setPen(QPen(QColor(FUN_GOLD), 1.6, Qt.SolidLine, Qt.RoundCap))
+    p.setPen(QPen(QColor(theme.FUN_GOLD), 1.6, Qt.SolidLine, Qt.RoundCap))
     p.drawLine(final + QPointF(0, -8), final + QPointF(0, -26))
     flag = QPainterPath(final + QPointF(0, -26))
     flag.lineTo(final + QPointF(14, -22))
     flag.lineTo(final + QPointF(0, -18))
     flag.closeSubpath()
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(FUN_GOLD))
+    p.setBrush(QColor(theme.FUN_GOLD))
     p.drawPath(flag)
 
 
 def paint_shelf(p, r, color, phase, live):
     floor = r.bottom() - 16
-    p.setPen(QPen(tint(TEXT_3, .8), 2, Qt.SolidLine, Qt.RoundCap))
+    p.setPen(QPen(tint(theme.TEXT_3, .8), 2, Qt.SolidLine, Qt.RoundCap))
     p.drawLine(QPointF(r.left() + 22, floor + 1), QPointF(r.right() - 22, floor + 1))
-    palette = (FUN_SKY, FUN_GOLD, FUN_RED, FUN_VIOLET, ACCENT, FUN_PINK)
+    palette = (theme.FUN_SKY, theme.FUN_GOLD, theme.FUN_RED, theme.FUN_VIOLET, theme.ACCENT, theme.FUN_PINK)
     widths = (13, 9, 15, 11, 10, 14, 12, 9, 16, 11, 13, 10, 12, 14)
     heights = (.62, .78, .7, .86, .58, .74, .9, .66, .8, .7, .6, .84, .72, .76)
     x = r.left() + 28
@@ -384,16 +381,16 @@ def paint_shelf(p, r, color, phase, live):
         lift = math.sin(phase * math.pi) * 12 if live and index == pulled else 0
         book = QRectF(x, floor - height - lift, w, height)
         if index == dusty:
-            p.setBrush(mix(TEXT_3, BG, .45))
+            p.setBrush(mix(theme.TEXT_3, theme.BG, .45))
             p.drawRoundedRect(book, 2, 2)
-            p.setBrush(tint(TEXT_2, .55))
+            p.setBrush(tint(theme.TEXT_2, .55))
             for dot in range(5):
                 p.drawEllipse(QPointF(book.left() + 2 + (dot * 7) % (w - 3), book.top() + 3 + (dot * 11) % 16), 1, 1)
         else:
-            shade = mix(palette[index % len(palette)], BG, .25 + (index % 3) * .12)
+            shade = mix(palette[index % len(palette)], theme.BG, .25 + (index % 3) * .12)
             p.setBrush(shade)
             p.drawRoundedRect(book, 2, 2)
-            p.setBrush(tint(BG, .35))
+            p.setBrush(tint(theme.BG, .35))
             p.drawRect(QRectF(book.left(), book.top() + 6, w, 2))
         x += w + 3
     # A small number in the corner, the way a year-in-review starts.
@@ -434,7 +431,7 @@ def _app_glyph(p, kind, box: QRectF):
 def paint_apps(p, r, color, phase, live):
     hub = QRectF(0, 0, 38, 38)
     hub.moveCenter(QPointF(r.center().x(), r.center().y() + 4))
-    colors = (ACCENT, FUN_SKY, FUN_RED, FUN_GOLD, FUN_VIOLET)
+    colors = (theme.ACCENT, theme.FUN_SKY, theme.FUN_RED, theme.FUN_GOLD, theme.FUN_VIOLET)
     spread = min(r.width() / 2 - 40, 150)
     spots = [QPointF(r.center().x() + math.cos(math.radians(a)) * spread, r.center().y() + 4 + math.sin(math.radians(a)) * 30)
              for a in (180, 220, 270, 320, 0)]
@@ -453,12 +450,12 @@ def paint_apps(p, r, color, phase, live):
         box = QRectF(0, 0, 28, 28)
         box.moveCenter(spot)
         p.setPen(Qt.NoPen)
-        p.setBrush(mix(colors[index], BG, .72))
+        p.setBrush(mix(colors[index], theme.BG, .72))
         p.drawRoundedRect(box, 8, 8)
         p.setPen(QPen(QColor(colors[index]), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         _app_glyph(p, _APP_GLYPHS[index], box)
     p.setPen(QPen(QColor(color), 1.6))
-    p.setBrush(QColor(RAISED_HOVER))
+    p.setBrush(QColor(theme.RAISED_HOVER))
     p.drawRoundedRect(hub, 11, 11)
     p.drawPixmap(QRectF(hub.center().x() - 10, hub.center().y() - 10, 20, 20).toRect(), glyph_pixmap("book", color, 20))
 
@@ -631,16 +628,16 @@ class ScenarioChip(QWidget):
         radius = box.height() / 2
         if self.checked:
             p.setPen(Qt.NoPen)
-            p.setBrush(mix(ACCENT, TEXT, .25 * hover) if not self.pressed else mix(ACCENT, BG, .15))
+            p.setBrush(mix(theme.ACCENT, theme.TEXT, .25 * hover) if not self.pressed else mix(theme.ACCENT, theme.BG, .15))
             p.drawRoundedRect(box, radius, radius)
-            ink = QColor(ON_ACCENT)
+            ink = QColor(theme.ON_ACCENT)
         else:
-            p.setPen(QPen(mix(HAIRLINE_STRONG, TEXT_3, hover), 1))
-            p.setBrush(mix(RAISED, RAISED_HOVER, hover) if not self.pressed else QColor(HAIRLINE))
+            p.setPen(QPen(mix(theme.HAIRLINE_STRONG, theme.TEXT_3, hover), 1))
+            p.setBrush(mix(theme.RAISED, theme.RAISED_HOVER, hover) if not self.pressed else QColor(theme.HAIRLINE))
             p.drawRoundedRect(box, radius, radius)
-            ink = mix(TEXT_2, TEXT, hover)
+            ink = mix(theme.TEXT_2, theme.TEXT, hover)
         if self.hasFocus() and self.focusPolicy() != Qt.NoFocus and self.window().isActiveWindow():
-            p.setPen(QPen(tint(ACCENT, .8), 1.5))
+            p.setPen(QPen(tint(theme.ACCENT, .8), 1.5))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(box.adjusted(-1, -1, 1, 1), radius + 1, radius + 1)
         p.setFont(fun.font(14 if self.big else 13))
@@ -673,7 +670,7 @@ class ModuleCard(QWidget):
     def __init__(self, key, info):
         super().__init__()
         self.key, self.info = key, info
-        self.color = COLORS.get(key, FUN_PINK)
+        self.color = COLORS.get(key, theme.FUN_PINK)
         self.title = t(info["title"])
         self.summary = t(info["summary"])
         self.enabled = False
@@ -855,14 +852,14 @@ class ModuleCard(QWidget):
                 p.setBrush(QColor(0, 0, 0, int(255 * alpha * min(1.0, height / 3))))
                 p.drawRoundedRect(box.adjusted(-spread / 2, spread + height / 2, spread / 2, spread + height / 2), 14, 14)
         p.setPen(Qt.NoPen)
-        p.setBrush(mix(RAISED, RAISED_HOVER, hover * .7))
+        p.setBrush(mix(theme.RAISED, theme.RAISED_HOVER, hover * .7))
         p.drawRoundedRect(box, 12, 12)
         if self.recommended:
-            p.setPen(QPen(tint(ACCENT, .75 + .25 * hover), 1.4))
+            p.setPen(QPen(tint(theme.ACCENT, .75 + .25 * hover), 1.4))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(box.adjusted(.7, .7, -.7, -.7), 12, 12)
         if self.hasFocus() and self.window().isActiveWindow():
-            p.setPen(QPen(QColor(ACCENT), 2))
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(box.adjusted(-3, -3, 3, 3), 14, 14)
         self._paint_picture(p, hover)
@@ -875,7 +872,7 @@ class ModuleCard(QWidget):
         clip.addRoundedRect(area, 9, 9)
         p.save()
         p.setClipPath(clip)
-        p.fillRect(area, mix(BG, self.color, .06 + .03 * hover))
+        p.fillRect(area, mix(theme.BG, self.color, .06 + .03 * hover))
         live = self.ticker.timer.isActive()
         phase = (self.ticker.seconds * .45) % 1 if live else 0.0
         painter = PICTURES.get(self.key)
@@ -890,9 +887,9 @@ class ModuleCard(QWidget):
             width = p.fontMetrics().horizontalAdvance(label) + 16
             pill = QRectF(area.right() - width - 8, area.top() + 8, width, 20)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor(theme.ACCENT))
             p.drawRoundedRect(pill, 10, 10)
-            p.setPen(QColor(ON_ACCENT))
+            p.setPen(QColor(theme.ON_ACCENT))
             p.drawText(pill, Qt.AlignCenter, label)
 
     def _paint_head(self, p, hover):
@@ -906,12 +903,12 @@ class ModuleCard(QWidget):
         left = tile.right() + 12
         room = toggle.left() - 10 - left
         p.setFont(fun.font(15))
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(theme.TEXT))
         if self.enabled:
             p.drawText(QRectF(left, tile.top() - 1, room, 20), Qt.AlignLeft | Qt.AlignVCenter,
                        p.fontMetrics().elidedText(self.title, Qt.ElideRight, int(room)))
             p.setFont(fun.font(12))
-            p.setPen(QColor(ACCENT))
+            p.setPen(QColor(theme.ACCENT))
             p.drawText(QRectF(left, tile.top() + 19, room, 18), Qt.AlignLeft | Qt.AlignVCenter,
                        p.fontMetrics().elidedText(t("In your sidebar"), Qt.ElideRight, int(room)))
         else:
@@ -930,21 +927,21 @@ class ModuleCard(QWidget):
         text = self.toggle_text()
         if not self.enabled:
             p.setPen(Qt.NoPen)
-            p.setBrush(mix(ACCENT, BG, .18) if pressed else mix(ACCENT, TEXT, .35) if self.toggle_hover else QColor(ACCENT))
+            p.setBrush(mix(theme.ACCENT, theme.BG, .18) if pressed else mix(theme.ACCENT, theme.TEXT, .35) if self.toggle_hover else QColor(theme.ACCENT))
             p.drawRoundedRect(toggle, radius, radius)
-            ink = QColor(ON_ACCENT)
+            ink = QColor(theme.ON_ACCENT)
             mark = "plus"
         elif self.toggle_hover:
-            p.setPen(QPen(tint(FUN_RED, .7), 1))
-            p.setBrush(tint(FUN_RED, .22 if pressed else .12))
+            p.setPen(QPen(tint(theme.FUN_RED, .7), 1))
+            p.setBrush(tint(theme.FUN_RED, .22 if pressed else .12))
             p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), radius, radius)
-            ink = QColor(FUN_RED)
+            ink = QColor(theme.FUN_RED)
             mark = None
         else:
-            p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), radius, radius)
-            ink = QColor(TEXT_2)
+            ink = QColor(theme.TEXT_2)
             mark = "check"
         p.setFont(fun.font(13))
         width = p.fontMetrics().horizontalAdvance(text)
@@ -967,7 +964,7 @@ class ModuleCard(QWidget):
             path = QPainterPath(QPointF(-4.5, 0))
             path.lineTo(QPointF(-1.2, 3.4))
             path.lineTo(QPointF(4.8, -3.6))
-            p.setPen(QPen(QColor(ACCENT), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setPen(QPen(QColor(theme.ACCENT), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPath(path)
             p.restore()
         if pressed:
@@ -978,21 +975,21 @@ class ModuleCard(QWidget):
         tile = self.tile_rect()
         text = QRectF(box.left() + 16, tile.bottom() + 12, box.width() - 32, 40)
         p.setFont(fun.font(13))
-        p.setPen(QColor(TEXT_2))
+        p.setPen(QColor(theme.TEXT_2))
         metrics = p.fontMetrics()
         for index, line in enumerate(wrapped(self.summary, metrics, text.width(), 2)):
             p.drawText(QRectF(text.left(), text.top() + index * 20, text.width(), 20), Qt.AlignLeft | Qt.AlignVCenter, line)
         row = QRectF(box.left() + 16, box.bottom() - 16 - 22, box.width() - 32, 22)
         if self.enabled and self.toggle_hover:
             p.setFont(fun.font(12))
-            p.setPen(QColor(TEXT_2))
+            p.setPen(QColor(theme.TEXT_2))
             p.drawText(row, Qt.AlignLeft | Qt.AlignVCenter, p.fontMetrics().elidedText(
                 t("Removing only hides it from the sidebar. Its data stays."), Qt.ElideRight, int(row.width())))
             return
         scenarios = [key for key in SCENARIO_KEYS if key in self.info.get("scenarios", ())]
         p.setFont(fun.font(12))
         if not scenarios:
-            p.setPen(QColor(TEXT_3))
+            p.setPen(QColor(theme.TEXT_3))
             p.drawText(row, Qt.AlignLeft | Qt.AlignVCenter, t("Useful any term"))
             return
         names = dict(study_kit.SCENARIOS)
@@ -1006,18 +1003,18 @@ class ModuleCard(QWidget):
             more_width = metrics.horizontalAdvance(more) + 16 if left else 0
             if x + width + (more_width + 6 if left else 0) > row.right():
                 chip = QRectF(x, row.top(), metrics.horizontalAdvance(f"+{left + 1}") + 16, row.height())
-                p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+                p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(chip, 11, 11)
-                p.setPen(QColor(TEXT_3))
+                p.setPen(QColor(theme.TEXT_3))
                 p.drawText(chip, Qt.AlignCenter, f"+{left + 1}")
                 break
             chip = QRectF(x, row.top(), width, row.height())
             on = key in self.picked
-            p.setPen(QPen(tint(ACCENT, .7), 1) if on else Qt.NoPen)
-            p.setBrush(tint(ACCENT, .14) if on else QColor(HAIRLINE))
+            p.setPen(QPen(tint(theme.ACCENT, .7), 1) if on else Qt.NoPen)
+            p.setBrush(tint(theme.ACCENT, .14) if on else QColor(theme.HAIRLINE))
             p.drawRoundedRect(chip.adjusted(.5, .5, -.5, -.5), 11, 11)
-            p.setPen(QColor(ACCENT if on else TEXT_2))
+            p.setPen(QColor(theme.ACCENT if on else theme.TEXT_2))
             p.drawText(chip, Qt.AlignCenter, label)
             x += width + 6
 
@@ -1076,7 +1073,7 @@ class Flyer(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 90))
         p.drawRoundedRect(rect.translated(0, 6), 10, 10)
-        p.setBrush(QColor(RAISED_HOVER))
+        p.setBrush(QColor(theme.RAISED_HOVER))
         p.setPen(QPen(tint(self.color, .8), 1.2))
         p.drawRoundedRect(rect, 10, 10)
         tile = QRectF(rect.left() + 8, rect.center().y() - 12, 24, 24)
@@ -1091,7 +1088,7 @@ class Flyer(QWidget):
         room = rect.right() - tile.right() - 16
         if room > 24:
             p.setFont(fun.font(13))
-            p.setPen(QColor(TEXT))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(QRectF(tile.right() + 8, rect.top(), room, rect.height()), Qt.AlignLeft | Qt.AlignVCenter,
                        p.fontMetrics().elidedText(self.title, Qt.ElideRight, int(room)))
         if self.inward and x > .78:
@@ -1112,16 +1109,16 @@ class UndoBar(QFrame):
         self.page = page
         self.setObjectName("libraryUndo")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(f"QFrame#libraryUndo {{ background:{RAISED_HOVER}; border:1px solid {HAIRLINE_STRONG}; border-radius:12px; }}"
-                           f"QPushButton#undo {{ border:none; color:{ACCENT}; padding:6px 10px; border-radius:8px; }}"
-                           f"QPushButton#undo:hover {{ background:{RAISED}; }}"
-                           f"QPushButton#undo:pressed {{ background:{HAIRLINE}; }}")
+        self.setStyleSheet(f"QFrame#libraryUndo {{ background:{theme.RAISED_HOVER}; border:1px solid {theme.HAIRLINE_STRONG}; border-radius:12px; }}"
+                           f"QPushButton#undo {{ border:none; color:{theme.ACCENT}; padding:6px 10px; border-radius:8px; }}"
+                           f"QPushButton#undo:hover {{ background:{theme.RAISED}; }}"
+                           f"QPushButton#undo:pressed {{ background:{theme.HAIRLINE}; }}")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 6, 8, 6)
         layout.setSpacing(8)
         self.text = QLabel()
         self.text.setTextFormat(Qt.PlainText)
-        self.text.setStyleSheet(f"color:{TEXT}; font-size:13px;")
+        self.text.setStyleSheet(f"color:{theme.TEXT}; font-size:13px;")
         layout.addWidget(self.text)
         self.undo = QPushButton(t("Undo"))
         self.undo.setObjectName("undo")
@@ -1176,14 +1173,14 @@ class GroupSection(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         mark = QLabel()
-        mark.setPixmap(glyph_pixmap(glyph, TEXT_3, 16))
+        mark.setPixmap(glyph_pixmap(glyph, theme.TEXT_3, 16))
         mark.setFixedSize(18, 18)
         head.addWidget(mark)
         self.title = QLabel(t(title))
-        self.title.setStyleSheet(f"font-size:15px; color:{TEXT};")
+        self.title.setStyleSheet(f"font-size:15px; color:{theme.TEXT};")
         head.addWidget(self.title)
         self.count = QLabel()
-        self.count.setStyleSheet(f"font-size:12px; color:{TEXT_3};")
+        self.count.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
         head.addSpacing(4)
         head.addWidget(self.count)
         head.addStretch()
@@ -1255,11 +1252,11 @@ class LibraryPage(QWidget):
         welcome.setContentsMargins(0, 8, 0, 24)
         welcome.setSpacing(8)
         self.headline = QLabel(t("Make the sidebar yours"))
-        self.headline.setStyleSheet(f"font-size:26px; color:{TEXT};")
+        self.headline.setStyleSheet(f"font-size:26px; color:{theme.TEXT};")
         welcome.addWidget(self.headline)
         self.lede = QLabel(t("Nobody needs every tool. Tell us what you are preparing for and we will pick the modules that help. Add or remove any of them later; removing only hides a module, its data stays."))
         self.lede.setWordWrap(True)
-        self.lede.setStyleSheet(f"font-size:14px; color:{TEXT_2};")
+        self.lede.setStyleSheet(f"font-size:14px; color:{theme.TEXT_2};")
         welcome.addWidget(self.lede)
         column.addWidget(self.welcome)
 
@@ -1267,10 +1264,10 @@ class LibraryPage(QWidget):
         ask = QHBoxLayout()
         ask.setSpacing(8)
         self.question = QLabel(t("I'm preparing for…"))
-        self.question.setStyleSheet(f"font-size:15px; color:{TEXT};")
+        self.question.setStyleSheet(f"font-size:15px; color:{theme.TEXT};")
         ask.addWidget(self.question)
         self.multi = QLabel(t("Pick any"))
-        self.multi.setStyleSheet(f"font-size:12px; color:{TEXT_3};")
+        self.multi.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
         ask.addWidget(self.multi, 0, Qt.AlignVCenter)
         ask.addStretch()
         self.search = QLineEdit()
@@ -1278,7 +1275,7 @@ class LibraryPage(QWidget):
         self.search.setPlaceholderText(t("Search modules"))
         self.search.setAccessibleName(t("Search modules"))
         self.search.setClearButtonEnabled(True)
-        self.search.addAction(QIcon(glyph_pixmap("search", TEXT_3, 16)), QLineEdit.LeadingPosition)
+        self.search.addAction(QIcon(glyph_pixmap("search", theme.TEXT_3, 16)), QLineEdit.LeadingPosition)
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self.apply_filter)
         ask.addWidget(self.search)
@@ -1306,13 +1303,13 @@ class LibraryPage(QWidget):
         self.add_all = QPushButton()
         self.add_all.setObjectName("primary")
         self.add_all.setCursor(Qt.PointingHandCursor)
-        self.add_all.setIcon(QIcon(glyph_pixmap("plus", ON_ACCENT, 16, 2)))
+        self.add_all.setIcon(QIcon(glyph_pixmap("plus", theme.ON_ACCENT, 16, 2)))
         self.add_all.setStyleSheet(f"QPushButton#primary {{ border-radius:8px; padding:8px 16px; font-size:14px; }}"
                                    f"QPushButton#primary:pressed {{ background:#A9CDB2; padding-top:9px; padding-bottom:7px; }}")
         self.add_all.clicked.connect(self.add_recommended)
         advice.addWidget(self.add_all)
         self.advice_note = QLabel()
-        self.advice_note.setStyleSheet(f"font-size:13px; color:{TEXT_2};")
+        self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.TEXT_2};")
         advice.addWidget(self.advice_note)
         advice.addStretch()
         column.addWidget(self.advice)
@@ -1322,23 +1319,23 @@ class LibraryPage(QWidget):
         self.offer = QFrame()
         self.offer.setObjectName("libraryOffer")
         self.offer.setAttribute(Qt.WA_StyledBackground, True)
-        self.offer.setStyleSheet(f"QFrame#libraryOffer {{ background:{RAISED}; border-radius:12px; }}")
+        self.offer.setStyleSheet(f"QFrame#libraryOffer {{ background:{theme.RAISED}; border-radius:12px; }}")
         offer = QHBoxLayout(self.offer)
         offer.setContentsMargins(16, 12, 12, 12)
         offer.setSpacing(12)
         spark = QLabel()
-        spark.setPixmap(glyph_pixmap("sparkle", FUN_GOLD, 20))
+        spark.setPixmap(glyph_pixmap("sparkle", theme.FUN_GOLD, 20))
         offer.addWidget(spark, 0, Qt.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(2)
         self.offer_text = QLabel()
         self.offer_text.setWordWrap(True)
         self.offer_text.setTextFormat(Qt.PlainText)
-        self.offer_text.setStyleSheet(f"font-size:14px; color:{TEXT};")
+        self.offer_text.setStyleSheet(f"font-size:14px; color:{theme.TEXT};")
         words.addWidget(self.offer_text)
         self.offer_note = QLabel(t("Made from the templates, with this cycle's dates where known. Change them any time."))
         self.offer_note.setWordWrap(True)
-        self.offer_note.setStyleSheet(f"font-size:12px; color:{TEXT_3};")
+        self.offer_note.setStyleSheet(f"font-size:12px; color:{theme.TEXT_3};")
         words.addWidget(self.offer_note)
         offer.addLayout(words, 1)
         self.offer_yes = QPushButton(t("Set them up"))
@@ -1374,7 +1371,7 @@ class LibraryPage(QWidget):
             column.addWidget(section)
             column.addSpacing(32)
         self.nothing = QLabel()
-        self.nothing.setStyleSheet(f"font-size:14px; color:{TEXT_3};")
+        self.nothing.setStyleSheet(f"font-size:14px; color:{theme.TEXT_3};")
         self.nothing.hide()
         column.addWidget(self.nothing)
         if not self.cards:
@@ -1428,10 +1425,10 @@ class LibraryPage(QWidget):
                                  else t("Add the {count} recommended modules", count=len(waiting)))
             titles = [t(study_kit.MODULES[key]["title"]) for key in waiting]
             self.advice_note.setText(join_names(titles))
-            self.advice_note.setStyleSheet(f"font-size:13px; color:{TEXT_2};")
+            self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.TEXT_2};")
         elif self.scenarios:
             self.advice_note.setText(t("Everything recommended is in your sidebar ✓"))
-            self.advice_note.setStyleSheet(f"font-size:13px; color:{ACCENT};")
+            self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.ACCENT};")
         if self.isVisible():
             self.host.set_page_caption(self.caption())
 
@@ -1486,7 +1483,7 @@ class LibraryPage(QWidget):
 
         def launch():  # After the sidebar has laid out its new row.
             if card.isVisible():
-                fun.float_text(card, "+1", at=card.toggle_center() - QPointF(0, 14), color=ACCENT, size=18)
+                fun.float_text(card, "+1", at=card.toggle_center() - QPointF(0, 14), color=theme.ACCENT, size=18)
                 self._fly(card, inward=True)
 
         QTimer.singleShot(0, launch)
@@ -1601,13 +1598,13 @@ class LibraryPage(QWidget):
         self.offer.hide()
         if made:
             text = t("Started {names}.", names=join_names(starter_label(pair) for pair in made))
-            fun.float_text(self.add_all if self.add_all.isVisible() else self.advice, "✓", color=ACCENT, size=22)
+            fun.float_text(self.add_all if self.add_all.isVisible() else self.advice, "✓", color=theme.ACCENT, size=22)
             self.host.roo_say(text, "happy", 4)
         else:
             text = t("You already have these, so nothing new was made.")
         self.host.show_status(text, 6)
         self.advice_note.setText(text)
-        self.advice_note.setStyleSheet(f"font-size:13px; color:{ACCENT};")
+        self.advice_note.setStyleSheet(f"font-size:13px; color:{theme.ACCENT};")
         self.advice.show()
         self.offer_pairs = []
         return made
