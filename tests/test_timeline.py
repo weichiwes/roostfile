@@ -1,0 +1,860 @@
+"""Exam routes: date finding, presets, next-station logic, storage, and a Qt smoke test."""
+import ast
+import base64
+import json
+from datetime import date
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from core import ArchiveCore
+import study_timeline as logic
+from words_timeline import WORDS
+
+DAY = date(2026, 11, 29)  # A fixed "today": the 2027 national civil service written exam.
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")
+
+
+def demo_lines():
+    """The study demo's file contents, read from its source so no Qt is needed."""
+    tree = ast.parse((ROOT / "study_demo.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "FILES" and isinstance(node.value, ast.Dict):
+            zh = node.value.values[0]
+            found = {}
+            for element in zh.elts:
+                try:
+                    path, kind, content, days, *_ = ast.literal_eval(element)
+                except ValueError:
+                    continue
+                found[path] = content
+            return found
+    raise AssertionError("FILES not found in study_demo.py")
+
+
+def one(text, ref=DAY):
+    found = logic.extract_dates(text, ref)
+    assert len(found) == 1, (text, found)
+    return found[0]
+
+
+class DateFindingTests(unittest.TestCase):
+    def setUp(self):
+        logic.TODAY = DAY
+
+    def tearDown(self):
+        logic.TODAY = None
+
+    def test_many_written_forms(self):
+        cases = [
+            ("报名时间：2026年10月15日至10月24日", "reg", "2026-10-15", "2026-10-24", "", ""),
+            ("笔试时间：2027年3月14日", "written", "2027-03-14", "2027-03-14", "", ""),
+            ("请于2026年12月15日前回复", "reply", "2026-12-15", "2026-12-15", "", ""),
+            ("网上报名时间：2026年10月15日8:00至10月24日18:00", "reg", "2026-10-15", "2026-10-24", "8:00", "18:00"),
+            ("初试时间：2026年12月19-20日", "prelim", "2026-12-19", "2026-12-20", "", ""),
+            ("初试时间：2026年12月19日至20日", "prelim", "2026-12-19", "2026-12-20", "", ""),
+            ("口试时间：2026年11月21日（星期六）至22日", "oral", "2026-11-21", "2026-11-22", "", ""),
+            ("面试时间：2027 年 4 月 2 日 下午2点半", "interview", "2027-04-02", "2027-04-02", "14:30", ""),
+            ("缴费：２０２６年１１月１日－６日", "payment", "2026-11-01", "2026-11-06", "", ""),
+            ("报名：2026-10-15~10-24", "reg", "2026-10-15", "2026-10-24", "", ""),
+            ("准考证打印 2026/11/23 - 2026/11/29", "ticket", "2026-11-23", "2026-11-29", "", ""),
+            ("行测 2026-11-29 9:00–11:00", "written", "2026-11-29", "2026-11-29", "9:00", "11:00"),
+            ("Registration: 2026-10-15 to 2026-10-24", "reg", "2026-10-15", "2026-10-24", "", ""),
+            ("Written exam: 2027-03-14", "written", "2027-03-14", "2027-03-14", "", ""),
+            ("Please reply by December 15, 2026.", "reply", "2026-12-15", "2026-12-15", "", ""),
+            ("Interview on 3 March 2027 at 2 pm", "interview", "2027-03-03", "2027-03-03", "14:00", ""),
+            ("Registration: Oct 15-24, 2026", "reg", "2026-10-15", "2026-10-24", "", ""),
+            ("Online test due Jan. 5th, 2027 at 11:59 pm", "test", "2027-01-05", "2027-01-05", "23:59", ""),
+            ("报告有效期至：2026年12月20日", "expiry", "2026-12-20", "2026-12-20", "", ""),
+            ("答辩截止时间：2027年5月12日", "defense", "2027-05-12", "2027-05-12", "", ""),
+        ]
+        for text, kind, start, end, at, end_time in cases:
+            with self.subTest(text=text):
+                found = one(text)
+                self.assertEqual((found["kind"], found["start"], found["end"], found["time"], found["end_time"]),
+                                 (kind, start, end, at, end_time))
+
+    def test_deadlines_and_labels(self):
+        reply = one("请于2026年12月15日前回复是否接受（演示）")
+        self.assertTrue(reply["deadline"])
+        self.assertEqual(reply["kind"], "reply")
+        written = one("公共科目笔试时间：2026年11月29日")
+        self.assertEqual(written["label"], "公共科目笔试时间")
+        self.assertEqual(written["written"], "2026年11月29日")
+        self.assertEqual(one("Registration: 2026-10-15 to 2026-10-24")["label"], "Registration")
+
+    def test_fuzzy_parts_of_a_month(self):
+        mid = one("复试名单将于2027年3月中旬公布")
+        self.assertEqual((mid["kind"], mid["start"], mid["end"], mid["fuzzy"]), ("retest", "2027-03-11", "2027-03-20", "mid"))
+        late = one("国家线预计2027年2月底公布")
+        self.assertEqual((late["start"], late["end"], late["fuzzy"]), ("2027-02-22", "2027-02-28", "late"))
+
+    def test_years_are_inferred(self):
+        # No year at all: the nearest sensible year around the file's own day.
+        self.assertEqual(one("笔试时间：3月14日")["start"], "2027-03-14")
+        self.assertTrue(one("笔试时间：3月14日")["year_guessed"])
+        self.assertEqual(one("考试时间：12月20日", ref=date(2026, 9, 1))["start"], "2026-12-20")
+        # From an earlier date in the same document, rolling into the next year.
+        found = logic.extract_dates("停课考试：2026年12月28日\n期末考试结束：1月10日", DAY)
+        self.assertEqual([item["start"] for item in found], ["2026-12-28", "2027-01-10"])
+        # A range that crosses New Year.
+        exam = one("期末考试时间：12月28日至1月10日")
+        self.assertEqual((exam["start"], exam["end"]), ("2026-12-28", "2027-01-10"))
+        # The end of a range takes its year from the start.
+        self.assertEqual(one("报名时间：2027年1月20日至1月26日")["end"], "2027-01-26")
+
+    def test_pdf_radical_forms_are_read(self):
+        found = one("⽹上报名时间：2026年10⽉15⽇8:00⾄10⽉24⽇18:00")
+        self.assertEqual((found["start"], found["end"], found["time"]), ("2026-10-15", "2026-10-24", "8:00"))
+        self.assertEqual(found["sentence"], "网上报名时间：2026年10月15日8:00至10月24日18:00")
+
+    def test_text_that_is_not_a_date(self):
+        for text in ("2023年12月大学英语六级考试真题（第2套）", "第3周 高斯定理", "总文字复制比：6.2%", "资格复审时间另行通知",
+                     "肖秀荣考研政治终极预测4套卷 2026版", "3.2 页表与地址变换", "资格复审：笔试成绩公布后5个工作日内",
+                     "2026年12月20日"):  # A bare date with nothing saying what it is for.
+            with self.subTest(text=text):
+                self.assertEqual(logic.extract_dates(text, DAY), [])
+
+    def test_study_demo_notices_and_offer(self):
+        files = demo_lines()
+
+        def found(path):
+            content = files[path]
+            return logic.extract_dates("\n".join(content) if isinstance(content, list) else content, DAY)
+
+        province = found("公告/某省2027年度考试录用公务员公告.pdf")
+        self.assertEqual([(item["kind"], item["start"], item["end"]) for item in province],
+                         [("reg", "2027-01-20", "2027-01-26"), ("written", "2027-03-14", "2027-03-14")])
+        central = found("公告/2027年度中央机关公务员招考公告.pdf")
+        self.assertEqual([(item["kind"], item["start"], item["end"], item["time"], item["end_time"]) for item in central],
+                         [("reg", "2026-10-15", "2026-10-24", "8:00", "18:00"), ("written", "2026-11-29", "2026-11-29", "", "")])
+        cet = found("公告/2026年12月四六级考试报名通知.pdf")
+        self.assertEqual([(item["kind"], item["start"], item["end"]) for item in cet],
+                         [("written", "2026-12-12", "2026-12-12"), ("oral", "2026-11-21", "2026-11-22")])
+        kaoyan = found("考研/择校/北京某大学2027年硕士研究生招生简章.pdf")
+        self.assertEqual([(item["kind"], item["start"], item["end"]) for item in kaoyan],
+                         [("reg", "2026-10-15", "2026-10-24"), ("prelim", "2026-12-19", "2026-12-20"), ("retest", "2027-03-11", "2027-03-20")])
+        offer = found("求职/录用意向书截图.png")
+        self.assertEqual([(item["kind"], item["start"], item["deadline"]) for item in offer], [("reply", "2026-12-15", True)])
+        self.assertEqual(found("证件/学信网学历电子注册备案表.pdf")[0]["kind"], "expiry")
+        for path in ("下载/2023年12月六级真题第2套.pdf", "考研/408/王道操作系统讲义_扫描版.pdf", "论文/检测/查重报告_第3版.pdf"):
+            with self.subTest(path=path):
+                self.assertEqual(found(path), [])
+
+    def test_route_guessing(self):
+        self.assertEqual(logic.guess_route("某省2027年度考试录用公务员公告.pdf"), "shengkao")
+        self.assertEqual(logic.guess_route("2027年度中央机关公务员招考公告.pdf", "2027年度中央机关及其直属机构考试录用公务员公告"), "guokao")
+        self.assertEqual(logic.guess_route("北京某大学2027年硕士研究生招生简章.pdf"), "kaoyan")
+        self.assertEqual(logic.guess_route("2026年12月四六级考试报名通知.pdf"), "cet")
+        self.assertEqual(logic.guess_route("录用意向书截图.png", "请于2026年12月15日前回复"), "zhaopin")
+        self.assertEqual(logic.guess_route("湖南省2027年选调生公告.pdf"), "xuandiao")
+        self.assertIsNone(logic.guess_route("学信网学历电子注册备案表.pdf", "教育部学籍在线验证报告"))
+
+
+class BuiltinTemplateTests(unittest.TestCase):
+    def test_every_builtin_is_complete_and_translated(self):
+        self.assertEqual(set(logic.BUILTIN_ORDER), set(logic.BUILTINS))
+        for key in logic.BUILTIN_ORDER:
+            spec = logic.BUILTINS[key]
+            with self.subTest(template=key):
+                self.assertGreaterEqual(len(spec["stations"]), 4)
+                self.assertIn(spec["name"], WORDS)
+                for text in (spec["year"], spec["note"]):
+                    if text:
+                        self.assertIn(text, WORDS)
+                for station in spec["stations"]:
+                    self.assertEqual(station, logic.clean_station(station))  # Shipped data is already in shape.
+                    self.assertIn(station["name"], WORDS)
+                    for text in (station["note"], station["hint"]):
+                        if text:
+                            self.assertIn(text, WORDS)
+        for name in logic.KIND_NAMES.values():
+            self.assertIn(name, WORDS)
+
+    def test_only_verified_dates_are_prefilled_and_labelled_with_their_cycle(self):
+        dated = {(key, s["kind"]): (s["start"], s["end"]) for key, spec in logic.BUILTINS.items()
+                 for s in spec["stations"] if s["start"]}
+        self.assertEqual(dated[("cet", "written")], ("2026-12-12", "2026-12-12"))
+        self.assertEqual(dated[("kaoyan", "prelim")], ("2026-12-19", "2026-12-20"))
+        self.assertEqual(dated[("guokao", "written")], ("2026-11-29", "2026-11-29"))
+        self.assertEqual({key for key, _ in dated}, {"cet", "kaoyan", "guokao"})
+        for key in ("cet", "kaoyan", "guokao"):
+            self.assertTrue(logic.BUILTINS[key]["year"] and logic.BUILTINS[key]["note"])
+        self.assertEqual(WORDS[logic.BUILTINS["kaoyan"]["year"]], "2027 届")
+        self.assertEqual(WORDS[logic.BUILTINS["cet"]["year"]], "2026 下半年")
+        names = [s["name"] for s in logic.BUILTINS["kaoyan"]["stations"]]
+        self.assertEqual(names, ["Pre-registration", "Formal registration", "Online confirmation", "Print admission ticket",
+                                 "Preliminary exam", "Scores out", "Second round", "Adjustment"])
+
+    def test_every_template_error_is_translated(self):
+        source = (ROOT / "study_timeline.py").read_text(encoding="utf-8")
+        import re
+        for message in set(re.findall(r'TemplateError\("([^"]+)"\)', source)):
+            with self.subTest(message=message):
+                self.assertIn(message, WORDS)
+
+
+class ArchiveTests(unittest.TestCase):
+    """Routes stored in a throwaway archive, with today pinned."""
+
+    def setUp(self):
+        logic.TODAY = DAY
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        base = Path(self.folder.name)
+        self.files = base / "files"
+        self.files.mkdir()
+        self.core = ArchiveCore(base / "archive")
+        logic.ensure_schema(self.core)
+
+    def tearDown(self):
+        logic.TODAY = None
+        self.core.close()
+
+    def scan(self, texts):
+        for name, text in texts.items():
+            (self.files / name).write_text(text, encoding="utf-8")
+        if not self.core.sources():
+            self.core.add_source(self.files, mode="index")
+        self.core.scan_all()
+        return {row["name"]: row["id"] for row in self.core.search(limit=100)}
+
+    def routes(self, on=DAY):
+        return logic.annotate(logic.routes(self.core), on)
+
+    def test_next_station_with_a_fixed_today(self):
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.core, key)
+        routes = self.routes()
+        route, station, days = logic.next_stop(routes)
+        self.assertEqual((route["preset"], station["kind"], days), ("guokao", "written", 0))
+        kaoyan, guokao, shengkao = routes
+        self.assertEqual(kaoyan["next"]["kind"], "ticket")  # To be announced, still ahead.
+        self.assertEqual(kaoyan["next_dated"]["kind"], "prelim")
+        self.assertEqual(logic.days_until(kaoyan["next_dated"]), 20)
+        self.assertEqual([s["state"] for s in guokao["stations"][:4]], ["past", "past", "now", "now"])
+        self.assertEqual(shengkao["next"]["kind"], "notice")
+        self.assertIsNone(shengkao["next_dated"])
+        # The train pulls into the exam happening today.
+        self.assertEqual(guokao["train"], (2, 3, .82))
+        # The day after: the postgraduate exam is next, 19 days away.
+        route, station, days = logic.next_stop(self.routes(date(2026, 11, 30)), date(2026, 11, 30))
+        self.assertEqual((route["preset"], station["kind"], days), ("kaoyan", "prelim", 19))
+        # During registration a station starting today beats the window that is already open.
+        route, station, days = logic.next_stop(self.routes(date(2026, 10, 15)), date(2026, 10, 15))
+        self.assertEqual((route["preset"], station["kind"], days), ("kaoyan", "reg", 0))
+        route, station, days = logic.next_stop(self.routes(date(2026, 10, 20)), date(2026, 10, 20))
+        self.assertEqual(station["state"], "now")
+        self.assertEqual(days, 0)
+
+    def test_ticking_off_and_implied_passing(self):
+        route_id = logic.add_route(self.core, "zhaopin")
+        stations = logic.routes(self.core)[0]["stations"]
+        self.assertTrue(all(logic.station_state(s) == "tbd" for s in stations))
+        logic.set_done(self.core, stations[2]["id"])  # First interview done
+        route = self.routes()[0]
+        self.assertEqual([s["state"] for s in route["stations"][:4]], ["past", "past", "done", "tbd"])
+        self.assertEqual(route["next"]["kind"], "interview2")
+        self.assertEqual(route["train"][:2], (2, 3))
+        for station in stations:
+            logic.set_done(self.core, station["id"])
+        route = self.routes()[0]
+        self.assertIsNone(route["next"])
+        self.assertEqual(route["train"], (len(stations) - 1, len(stations), .5))
+        logic.set_done(self.core, stations[-1]["id"], False)
+        self.assertEqual(self.routes()[0]["next"]["kind"], "sign")
+        logic.delete_route(self.core, route_id)
+        self.assertEqual(logic.routes(self.core), [])
+
+    def test_add_edit_and_delete_stations_keep_date_order(self):
+        route_id = logic.add_route(self.core, "blank", "My thesis")
+        late = logic.add_station(self.core, route_id, "Defense", "defense", "2027-05-20")
+        early = logic.add_station(self.core, route_id, "Similarity check", "check", "2027-03-10")
+        waiting = logic.add_station(self.core, route_id, "Hand in to advisor")
+        middle = logic.add_station(self.core, route_id, "Blind review", "blind", "2027-04-01", "2027-04-20")
+        names = [s["name"] for s in logic.routes(self.core)[0]["stations"]]
+        self.assertEqual(names, ["Similarity check", "Blind review", "Defense", "Hand in to advisor"])
+        logic.update_station(self.core, late, date_start="2027-03-01")  # Moved earlier: date order wins.
+        stations = logic.routes(self.core)[0]["stations"]
+        self.assertEqual([s["id"] for s in stations], [late, early, middle, waiting])
+        self.assertEqual(stations[0]["date_end"], "2027-03-01")
+        logic.update_station(self.core, middle, date_start="", note="Waiting")
+        changed = next(s for s in logic.routes(self.core)[0]["stations"] if s["id"] == middle)
+        self.assertEqual((changed["date_start"], changed["date_end"], changed["note"]), ("", "", "Waiting"))
+        logic.update_station(self.core, early, date_start="2027-03-10", date_end="2027-03-01")  # End before start.
+        fixed = next(s for s in logic.routes(self.core)[0]["stations"] if s["id"] == early)
+        self.assertEqual(fixed["date_end"], "2027-03-10")
+        logic.delete_station(self.core, waiting)
+        self.assertEqual(len(logic.routes(self.core)[0]["stations"]), 3)
+        logic.rename_route(self.core, route_id, "  Thesis 2027 ")
+        self.assertEqual(logic.routes(self.core)[0]["name"], "Thesis 2027")
+
+    def test_routes_get_different_colours_and_move(self):
+        ids = [logic.add_route(self.core, key) for key in ("guokao", "zhaopin", "blank")]
+        colours = [route["color"] for route in logic.routes(self.core)]
+        self.assertEqual(len(set(colours)), 3)
+        logic.move_route(self.core, ids[2], -2)
+        self.assertEqual([route["id"] for route in logic.routes(self.core)], [ids[2], ids[0], ids[1]])
+
+    def test_layout_puts_same_dates_in_one_column(self):
+        kaoyan = logic.add_route(self.core, "kaoyan")
+        guokao = logic.add_route(self.core, "guokao")
+        reg = next(s for s in logic.routes(self.core)[1]["stations"] if s["kind"] == "reg")
+        logic.update_station(self.core, reg["id"], date_start="2026-10-15", date_end="2026-10-24")
+        routes = self.routes()
+        columns, count, today_col = logic.layout_columns(routes)
+        by_kind = {(route["id"], s["kind"]): columns[s["id"]] for route in routes for s in route["stations"]}
+        self.assertEqual(by_kind[(kaoyan, "reg")], by_kind[(guokao, "reg")])  # An interchange.
+        self.assertGreater(by_kind[(kaoyan, "confirm")], by_kind[(kaoyan, "reg")])  # Same day, same route: next column.
+        dated = sorted((s["date_start"], columns[s["id"]]) for route in routes for s in route["stations"] if s["date_start"])
+        self.assertEqual([c for _, c in dated], sorted(c for _, c in dated))
+        self.assertEqual(today_col, by_kind[(guokao, "written")])
+        for route in routes:  # Undated stations still ahead sit right of today.
+            for station in route["stations"]:
+                if station["state"] == "tbd":
+                    self.assertGreater(columns[station["id"]], today_col)
+        self.assertEqual(count, max(columns.values()) + 1)
+
+    def test_suggestions_from_the_library(self):
+        ids = self.scan({
+            "某省2027年度考试录用公务员公告.txt": "某省2027年度考试录用公务员公告\n报名时间：2027年1月20日至1月26日\n笔试时间：2027年3月14日\n",
+            "复习范围.txt": "大学物理期末复习范围\n第3周 高斯定理\n",
+        })
+        (self.files / "录用意向书截图.png").write_bytes(PNG)
+        ids = self.scan({})
+        self.core.save_ocr(ids["录用意向书截图.png"], "请于2026年12月15日前回复是否接受（演示）")
+        logic.add_route(self.core, "shengkao")
+        cache = {}
+        found = logic.library_dates(self.core, cache)
+        self.assertEqual(found[0]["file_name"], "录用意向书截图.png")  # Pictures and PDFs are read first.
+        self.assertEqual(len(found), 3)
+        offers = logic.suggestions(self.core, self.routes(), found)
+        self.assertEqual([(o["kind"], o["mode"]) for o in offers], [("reply", "new"), ("reg", "fill"), ("written", "fill")])
+        written = offers[2]
+        self.assertEqual(written["route_name"], "Provincial civil service exam")
+        self.assertEqual(written["station_name"], "Written exam")
+        self.assertEqual(written["sentence"], "笔试时间：2027年3月14日")
+        # Nothing is added until accepted; then the waiting station gets the date and its source.
+        self.assertTrue(all(not s["date_start"] for s in logic.routes(self.core)[0]["stations"]))
+        station_id = logic.accept(self.core, written)
+        station = next(s for s in logic.routes(self.core)[0]["stations"] if s["id"] == station_id)
+        self.assertEqual((station["kind"], station["date_start"]), ("written", "2027-03-14"))
+        self.assertEqual(station["sources"][0]["file_id"], ids["某省2027年度考试录用公务员公告.txt"])
+        offers = logic.suggestions(self.core, self.routes(), logic.library_dates(self.core, cache))
+        self.assertEqual([o["kind"] for o in offers], ["reply", "reg"])
+        # The offer starts a campus recruiting line with the reply date filled in.
+        station_id = logic.accept(self.core, offers[0])
+        recruiting = logic.routes(self.core)[1]
+        self.assertEqual(recruiting["preset"], "zhaopin")
+        reply = next(s for s in recruiting["stations"] if s["id"] == station_id)
+        self.assertEqual((reply["kind"], reply["date_start"]), ("reply", "2026-12-15"))
+        # Dismissed suggestions stay away.
+        offers = logic.suggestions(self.core, self.routes(), logic.library_dates(self.core, cache))
+        logic.dismiss(self.core, offers[0]["file_id"], offers[0]["signature"])
+        self.assertEqual(logic.suggestions(self.core, self.routes(), logic.library_dates(self.core, cache)), [])
+        # A station outlives its source leaving the archive; only the link goes.
+        with self.core._write_lock, self.core._connect() as db:
+            db.execute("DELETE FROM files WHERE id=?", (ids["某省2027年度考试录用公务员公告.txt"],))
+        station = next(s for s in logic.routes(self.core)[0]["stations"] if s["kind"] == "written")
+        self.assertEqual((station["date_start"], station["sources"]), ("2027-03-14", []))
+
+    def test_updating_a_dated_station_and_choosing_a_line(self):
+        self.scan({"国考公告.txt": "2027年度中央机关及其直属机构考试录用公务员公告\n网上报名时间：2026年10月15日8:00至10月24日18:00\n公共科目笔试时间：2026年11月29日\n",
+                   "备案表.txt": "教育部学籍在线验证报告\n报告有效期至：2026年12月20日\n"})
+        guokao = logic.add_route(self.core, "guokao")
+        offers = logic.suggestions(self.core, self.routes(), logic.library_dates(self.core))
+        modes = {o["kind"]: o["mode"] for o in offers}
+        self.assertEqual(modes, {"reg": "update", "expiry": "choose"})  # The written exam is already on the map.
+        reg = next(o for o in offers if o["kind"] == "reg")
+        logic.accept(self.core, reg)
+        station = next(s for s in logic.routes(self.core)[0]["stations"] if s["kind"] == "reg")
+        self.assertEqual((station["date_start"], station["time"], station["end_time"]), ("2026-10-15", "8:00", "18:00"))
+        expiry = next(o for o in offers if o["kind"] == "expiry")
+        station_id = logic.accept(self.core, expiry, guokao)
+        added = next(s for s in logic.routes(self.core)[0]["stations"] if s["id"] == station_id)
+        self.assertEqual((added["name"], added["date_start"]), ("Expires", "2026-12-20"))
+
+    def test_roo_cheers_once_a_day(self):
+        logic.add_route(self.core, "guokao")
+        routes = self.routes()
+        route, station = logic.cheer_due(self.core, routes)
+        self.assertEqual(station["kind"], "written")
+        logic.mark_cheered(self.core)
+        self.assertIsNone(logic.cheer_due(self.core, routes))  # Once is enough for today.
+        self.assertIsNone(logic.cheer_due(self.core, self.routes(date(2026, 11, 30)), date(2026, 11, 30)))  # Nothing on.
+        logic.add_route(self.core, "cet")
+        exam_day = date(2026, 12, 12)
+        route, station = logic.cheer_due(self.core, self.routes(exam_day), exam_day)
+        self.assertEqual((route["preset"], station["kind"]), ("cet", "written"))
+
+    # Templates, sharing and new cycles ---------------------------------
+
+    def own_template(self):
+        return {"id": "", "builtin": "", "preset": "shengkao", "name": "某省考公 2027", "color": "#E9C46A", "year": "2027 年度",
+                "note": "出自某省人事考试网公告", "made": "2026-11-20", "stations": [
+                    {"name": "报名", "kind": "reg", "start": "2027-01-20", "end": "2027-01-26", "time": "9:00", "end_time": "18:00",
+                     "fuzzy": "", "note": "每天 9:00 至 18:00", "hint": ""},
+                    {"name": "笔试", "kind": "written", "start": "2027-03-14", "end": "2027-03-14", "time": "", "end_time": "",
+                     "fuzzy": "", "note": "", "hint": ""},
+                    {"name": "成绩公布", "kind": "scores", "start": "2027-04-11", "end": "2027-04-20", "time": "", "end_time": "",
+                     "fuzzy": "mid", "note": "", "hint": ""},
+                    {"name": "资格复审", "kind": "review", "start": "", "end": "", "time": "", "end_time": "", "fuzzy": "",
+                     "note": "带上学信网备案表", "hint": "上一届：4 月下旬"},
+                ]}
+
+    def test_export_and_import_round_trip(self):
+        template_id = logic.save_template(self.core, self.own_template())
+        saved = logic.template(self.core, template_id)
+        folder = Path(self.folder.name) / "out"
+        folder.mkdir()
+        first = logic.export_template(saved, folder)
+        second = logic.export_template(saved, folder)
+        self.assertEqual([first.name, second.name], ["某省考公 2027.route.json", "某省考公 2027 (2).route.json"])
+        data = json.loads(first.read_text(encoding="utf-8"))
+        self.assertEqual((data["roostfile"], data["format"], data["name"], data["year"], data["made"], data["color"]),
+                         ("route-template", 1, "某省考公 2027", "2027 年度", "2026-11-20", "#E9C46A"))
+        self.assertEqual(data["stations"], self.own_template()["stations"])
+        # Into another archive, and out again: the same file.
+        other = ArchiveCore(Path(self.folder.name) / "other")
+        self.addCleanup(other.close)
+        imported = logic.template(other, logic.import_template(other, first.read_bytes()))
+        self.assertEqual(logic.to_envelope(imported), data)
+        self.assertEqual(imported["preset"], "shengkao")
+        # A second import of the same name is kept apart.
+        again = logic.template(other, logic.import_template(other, first.read_text(encoding="utf-8")))
+        self.assertEqual(again["name"], "某省考公 2027 (2)")
+        # Built-ins export in the person's language.
+        words = {"Postgraduate exam": "考研", "Preliminary exam": "初试", "Class of 2027": "2027 届"}
+        exported = logic.to_envelope(logic.template(self.core, "kaoyan"), lambda text: words.get(text, text))
+        self.assertEqual((exported["name"], exported["year"]), ("考研", "2027 届"))
+        self.assertIn({"name": "初试", "kind": "prelim", "start": "2026-12-19", "end": "2026-12-20", "time": "", "end_time": "",
+                       "fuzzy": "", "note": "", "hint": ""}, exported["stations"])
+
+    def test_import_is_validated_strictly(self):
+        good = logic.to_envelope(self.own_template())
+
+        def variant(**changes):
+            data = json.loads(json.dumps(good))
+            data.update(changes)
+            return json.dumps(data, ensure_ascii=False)
+
+        station = dict(good["stations"][0])
+        bad = {
+            "not JSON": "{\"roostfile\": ",
+            "not UTF-8": b"\xff\xfe\x00garbage",
+            "a list": "[1, 2]",
+            "no kind": json.dumps({"format": 1, "name": "x"}),
+            "checklist": variant(roostfile="checklist-template"),
+            "other kind": variant(roostfile="photo-album"),
+            "newer format": variant(format=2),
+            "format as text": variant(format="1"),
+            "format as bool": variant(format=True),
+            "no name": variant(name="   "),
+            "name not text": variant(name=42),
+            "huge name": variant(name="长" * 81),
+            "huge note": variant(note="x" * 301),
+            "huge station name": variant(stations=[dict(station, name="站" * 81)]),
+            "huge station note": variant(stations=[dict(station, note="注" * 301)]),
+            "too many stations": variant(stations=[station] * 101),
+            "stations not a list": variant(stations={"name": "报名"}),
+            "station not an object": variant(stations=["报名"]),
+            "station field not text": variant(stations=[dict(station, start=20270120)]),
+            "too large": b" " * (logic.FILE_CAP + 1),
+        }
+        before = logic.templates(self.core)
+        for label, raw in bad.items():
+            with self.subTest(case=label):
+                with self.assertRaises(logic.TemplateError) as caught:
+                    logic.import_template(self.core, raw)
+                self.assertIn(str(caught.exception), WORDS)
+        self.assertEqual(logic.templates(self.core), before)  # Nothing changed.
+        self.assertEqual(str(self.capture(variant(roostfile="checklist-template"))),
+                         "This is a checklist template. Import it on the Checklists page.")
+        # Dates, times and parts of a month that make no sense are dropped, not fatal.
+        odd = variant(stations=[dict(station, start="2027-02-30", end="2027-03-02", time="25:00", end_time="9:7"),
+                                dict(station, start="2027-03-10", end="soon", fuzzy="sometime"),
+                                dict(station, start="", fuzzy="mid", time="9:00")], color="red")
+        tpl = logic.template(self.core, logic.import_template(self.core, odd))
+        self.assertEqual([(s["start"], s["end"], s["time"], s["end_time"], s["fuzzy"]) for s in tpl["stations"]],
+                         [("", "", "", "", ""), ("2027-03-10", "2027-03-10", "9:00", "18:00", ""), ("", "", "", "", "")])
+        self.assertEqual(tpl["color"], "")
+        self.assertEqual(len(logic.templates(self.core)), len(before) + 1)
+
+    def capture(self, raw):
+        try:
+            logic.parse_template(raw)
+        except logic.TemplateError as error:
+            return error
+        return None
+
+    def test_builtins_can_be_edited_restored_and_hidden(self):
+        shipped = logic.template(self.core, "kaoyan")
+        self.assertFalse(shipped["overridden"])
+        edited = dict(shipped, name="考研（本校版）", stations=shipped["stations"][:3])
+        edited["stations"][0] = dict(edited["stations"][0], start="2027-10-09", end="2027-10-12")
+        self.assertEqual(logic.save_template(self.core, edited), "builtin:kaoyan")
+        now = logic.template(self.core, "kaoyan")
+        self.assertTrue(now["overridden"])
+        self.assertEqual((now["name"], len(now["stations"]), now["stations"][0]["start"]), ("考研（本校版）", 3, "2027-10-09"))
+        self.assertEqual(sum(1 for tpl in logic.templates(self.core) if tpl["builtin"] == "kaoyan"), 1)
+        route_id = logic.add_route(self.core, "kaoyan")
+        self.assertEqual(len(next(r for r in logic.routes(self.core) if r["id"] == route_id)["stations"]), 3)
+        logic.restore_default(self.core, "kaoyan")
+        self.assertEqual(logic.template(self.core, "kaoyan"), logic.builtin_template("kaoyan"))
+        logic.set_hidden(self.core, "qimo")
+        self.assertNotIn("builtin:qimo", [tpl["id"] for tpl in logic.templates(self.core, include_hidden=False)])
+        self.assertTrue(logic.template(self.core, "qimo")["hidden"])
+        logic.set_hidden(self.core, "qimo", False)
+        self.assertIn("builtin:qimo", [tpl["id"] for tpl in logic.templates(self.core, include_hidden=False)])
+        # Own templates come first, can be renamed through a save, and deleted.
+        own = logic.save_template(self.core, self.own_template())
+        self.assertEqual(logic.templates(self.core)[0]["id"], own)
+        logic.save_template(self.core, dict(logic.template(self.core, own), name="改名后的模板"))
+        self.assertEqual(logic.template(self.core, own)["name"], "改名后的模板")
+        logic.delete_template(self.core, own)
+        self.assertIsNone(logic.template(self.core, own))
+        logic.delete_template(self.core, "builtin:cet")  # Built-ins are never deleted.
+        self.assertIsNotNone(logic.template(self.core, "cet"))
+
+    def test_routes_are_copies_of_their_template(self):
+        own = logic.save_template(self.core, self.own_template())
+        route_id = logic.add_route(self.core, own)
+        route = logic.routes(self.core)[0]
+        self.assertEqual((route["name"], route["cycle"], route["preset"], route["template"]), ("某省考公 2027", "2027 年度", "shengkao", own))
+        self.assertEqual([(s["name"], s["date_start"], s["time"], s["end_time"], s["fuzzy"], s["note"], s["hint"]) for s in route["stations"]],
+                         [("报名", "2027-01-20", "9:00", "18:00", "", "每天 9:00 至 18:00", ""), ("笔试", "2027-03-14", "", "", "", "", ""),
+                          ("成绩公布", "2027-04-11", "", "", "mid", "", ""), ("资格复审", "", "", "", "", "带上学信网备案表", "上一届：4 月下旬")])
+        changed = logic.template(self.core, own)
+        changed["stations"] = changed["stations"][:1]
+        changed["name"] = "改过的模板"
+        logic.save_template(self.core, changed)
+        route = next(r for r in logic.routes(self.core) if r["id"] == route_id)
+        self.assertEqual((route["name"], len(route["stations"])), ("某省考公 2027", 4))
+
+    def test_a_route_saved_as_a_template(self):
+        route_id = logic.add_route(self.core, logic.save_template(self.core, self.own_template()))
+        route = logic.routes(self.core)[0]
+        kept = logic.route_as_template(route, keep_dates=True)
+        self.assertEqual([s["start"] for s in kept["stations"]], ["2027-01-20", "2027-03-14", "2027-04-11", ""])
+        hints = logic.route_as_template(route, keep_dates=False, hint_text=lambda s: f"上一届：{s['date_start']}")
+        self.assertEqual([(s["start"], s["hint"]) for s in hints["stations"]],
+                         [("", "上一届：2027-01-20"), ("", "上一届：2027-03-14"), ("", "上一届：2027-04-11"), ("", "上一届：4 月下旬")])
+        self.assertEqual(hints["year"], "")
+        saved = logic.template(self.core, logic.save_template(self.core, kept))
+        self.assertEqual(saved["name"], "某省考公 2027 (2)")
+        self.assertEqual(route_id, logic.routes(self.core)[0]["id"])
+
+    def test_a_new_cycle_keeps_last_cycles_dates_as_hints(self):
+        old = logic.add_route(self.core, "kaoyan")
+        self.assertFalse(logic.needs_new_cycle(self.routes()[0]))
+        logic.TODAY = date(2027, 5, 1)  # Every dated station has passed.
+        route = logic.annotate(logic.routes(self.core))[0]
+        self.assertTrue(logic.needs_new_cycle(route))
+        new = logic.start_new_cycle(self.core, old)
+        self.assertEqual([r["id"] for r in logic.routes(self.core)], [new])
+        self.assertEqual([r["id"] for r in logic.routes(self.core, archived=True)], [old])  # Hidden, not deleted.
+        fresh = logic.routes(self.core)[0]
+        self.assertEqual((fresh["cycle"], fresh["previous_id"], fresh["name"]), ("Class of 2028", old, "Postgraduate exam"))
+        self.assertEqual(len(fresh["stations"]), 8)
+        self.assertTrue(all(not s["date_start"] and not s["draft"] for s in fresh["stations"]))
+        prelim = next(s for s in fresh["stations"] if s["kind"] == "prelim")
+        self.assertEqual(prelim["hint"], "Last cycle: 2026-12-19 to 2026-12-20")
+        scores = next(s for s in fresh["stations"] if s["kind"] == "scores")
+        self.assertEqual(scores["hint"], "Last cycle the national lines came out on Feb 28")  # Undated hints stay.
+        self.assertFalse(logic.needs_new_cycle(logic.annotate(logic.routes(self.core))[0]))
+        # Or every date moved on a year, as a draft until checked.
+        logic.set_archived(self.core, old, False)
+        drafted = logic.start_new_cycle(self.core, old, shift=True, archive=False, hint_text=lambda s: "上一届", cycle="2028 届")
+        self.assertEqual(len(logic.routes(self.core)), 3)
+        route = next(r for r in logic.routes(self.core) if r["id"] == drafted)
+        self.assertEqual(route["cycle"], "2028 届")
+        prelim = next(s for s in route["stations"] if s["kind"] == "prelim")
+        self.assertEqual((prelim["date_start"], prelim["date_end"], prelim["draft"], prelim["hint"]), ("2027-12-19", "2027-12-20", 1, "上一届"))
+        logic.update_station(self.core, prelim["id"], date_start="2027-12-25", date_end="2027-12-26")
+        confirmed = next(s for s in logic.routes(self.core) if s["id"] == drafted)["stations"]
+        self.assertEqual(next(s for s in confirmed if s["kind"] == "prelim")["draft"], 0)
+        # 29 February moves to the 28th.
+        leap = logic.add_route(self.core, "blank", "Leap")
+        logic.add_station(self.core, leap, "Exam", "exam", "2028-02-29")
+        moved = logic.start_new_cycle(self.core, leap, shift=True)
+        self.assertEqual(next(r for r in logic.routes(self.core) if r["id"] == moved)["stations"][0]["date_start"], "2029-02-28")
+        self.assertEqual(logic.bump_year("2027 届 / 2026 下半年"), "2028 届 / 2027 下半年")
+
+    def test_stations_can_be_reordered(self):
+        route_id = logic.add_route(self.core, "zhaopin")
+        ids = [s["id"] for s in logic.routes(self.core)[0]["stations"]]
+        self.assertTrue(logic.move_station(self.core, ids[0], 1))
+        self.assertEqual([s["id"] for s in logic.routes(self.core)[0]["stations"]][:2], [ids[1], ids[0]])
+        self.assertFalse(logic.move_station(self.core, ids[1], -1))  # Already first.
+        logic.update_station(self.core, ids[2], date_start="2026-12-01")
+        logic.update_station(self.core, ids[3], date_start="2026-12-05")
+        self.assertFalse(logic.move_station(self.core, ids[3], -1))  # Two dated stations stay in date order.
+        self.assertTrue(logic.move_station(self.core, ids[4], -1))
+        order = [s["id"] for s in logic.routes(self.core)[0]["stations"]]
+        self.assertEqual(order[2:5], [ids[2], ids[4], ids[3]])
+        self.assertEqual(route_id, logic.routes(self.core)[0]["id"])
+
+    def test_archives_from_the_first_release_gain_the_new_columns(self):
+        with self.core._write_lock, self.core._connect() as db:
+            db.executescript("""
+                DROP TABLE study_timeline_sources; DROP TABLE study_timeline_stations; DROP TABLE study_timeline_routes;
+                CREATE TABLE study_timeline_routes (id INTEGER PRIMARY KEY, preset TEXT NOT NULL DEFAULT 'blank', name TEXT NOT NULL,
+                    color TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+                CREATE TABLE study_timeline_stations (id INTEGER PRIMARY KEY, route_id INTEGER NOT NULL REFERENCES study_timeline_routes(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'custom', date_start TEXT NOT NULL DEFAULT '',
+                    date_end TEXT NOT NULL DEFAULT '', time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', fuzzy TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '', hint TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0, done_at REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL);
+                INSERT INTO study_timeline_routes(id,preset,name,color,position,created_at) VALUES(1,'guokao','Old','#8EC5E8',1,0);
+                INSERT INTO study_timeline_stations(route_id,name,kind,date_start,date_end,created_at) VALUES(1,'Written exam','written','2026-11-29','2026-11-29',0);
+            """)
+        logic.ensure_schema(self.core)
+        route = self.routes()[0]
+        self.assertEqual((route["name"], route["archived"], route["cycle"], route["stations"][0]["draft"]), ("Old", 0, "", 0))
+        self.assertEqual(logic.next_stop([route])[1]["kind"], "written")
+
+
+class PageTests(unittest.TestCase):
+    """The page in the real window, on a copy of the study demo, with today pinned."""
+
+    @classmethod
+    def setUpClass(cls):
+        import desktop_app as ui
+        from study_demo import prepare_study_demo, study_demo_dir
+        cls.ui = ui
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(ui.STYLE)
+        prepare_study_demo(ui.BASE, "zh")
+        cls.source = study_demo_dir(ui.BASE, "zh")
+
+    def setUp(self):
+        import fun
+        from i18n import set_language
+        self.fun = fun
+        logic.TODAY = DAY
+        scratch = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        copy = self.scratch / "study"
+        shutil.copytree(self.source, copy)
+        patcher = patch.object(self.ui, "study_demo_dir", lambda base, language: copy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.window = self.ui.ArchiveWindow(demo="study", language_override="zh")
+        self.window.setAttribute(self.ui.Qt.WA_DontShowOnScreen, True)
+        self.window.resize(1100, 700)
+        self.window.roo_say = MagicMock()
+        self.window.show()
+        self.app.processEvents()
+        self.addCleanup(set_language, "en")
+        self.page = self.window.study_pages["timeline"]
+        with self.window.core._write_lock, self.window.core._connect() as db:
+            db.execute("DELETE FROM study_timeline_routes")
+            db.execute("DELETE FROM study_timeline_meta")
+            db.execute("DELETE FROM study_timeline_dismissed")
+
+    def tearDown(self):
+        logic.TODAY = None
+        self.fun.set_reduced(False)
+        self.window.close()
+        self.app.processEvents()
+
+    def settle(self, rounds=20):
+        for _ in range(rounds):
+            self.app.processEvents()
+
+    def test_routes_countdown_suggestions_and_export(self):
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.window.core, key)
+        self.window.select_place("study:timeline")
+        self.settle()
+        page = self.page
+        self.assertTrue(page.isVisible())
+        self.assertEqual(len(page.routes), 3)
+        route, station, days = page.countdown.next
+        self.assertEqual((route["preset"], station["kind"], days), ("guokao", "written", 0))
+        self.assertIn("3", page.caption())
+        self.window.roo_say.assert_called_once()  # Exam day: Roo cheers, once.
+        page.refresh()
+        self.window.roo_say.assert_called_once()
+        self.assertTrue(page.map.hits)
+        self.assertGreater(page.map.width(), page.scroll.viewport().width() - 1)
+        # Dates from the demo's notices wait in the side panel.
+        kinds = {(o["preset"], o["kind"], o["mode"]) for o in page.offers}
+        self.assertIn(("shengkao", "written", "fill"), kinds)
+        self.assertIn(("guokao", "reg", "update"), kinds)
+        self.assertIn(("cet", "written", "new"), kinds)
+        cards = page.cards.findChildren(self.ui.QFrame, "tlCard")
+        self.assertEqual(len(cards), len(page.offers))
+        written = next(o for o in page.offers if o["preset"] == "shengkao" and o["kind"] == "written")
+        page.accept_offer(written)
+        self.settle()
+        shengkao = next(r for r in page.routes if r["preset"] == "shengkao")
+        filled = next(s for s in shengkao["stations"] if s["kind"] == "written")
+        self.assertEqual(filled["date_start"], "2027-03-14")
+        self.assertNotIn(written["signature"], [o["signature"] for o in page.offers if o["file_id"] == written["file_id"]])
+        # Clicking a station with a source shows the file; double-clicking opens it.
+        with patch.object(self.window, "select_file") as select, patch.object(self.window, "open_file") as opened:
+            page.station_clicked(shengkao, filled)
+            page.station_double_clicked(shengkao, filled)
+        select.assert_called_once_with(written["file_id"])
+        opened.assert_called_once_with(written["file_id"])
+        # Ticking a station off.
+        notice = shengkao["stations"][0]
+        page.tick(shengkao, notice, True)
+        self.assertEqual(next(r for r in page.routes if r["id"] == shengkao["id"])["stations"][0]["state"], "done")
+        # The picture is a new file in the chosen folder, and never overwrites one.
+        first = page.export_to(self.scratch)
+        second = page.export_to(self.scratch)
+        self.assertTrue(first.is_file() and second.is_file())
+        self.assertNotEqual(first, second)
+        from PySide6.QtGui import QImage
+        image = QImage(str(first))
+        self.assertGreater(image.width(), 800)
+
+    def test_reduced_motion_shows_the_final_frame(self):
+        self.fun.set_reduced(True)
+        logic.add_route(self.window.core, "kaoyan")
+        self.window.select_place("study:timeline")
+        self.settle()
+        self.assertEqual(self.page.countdown.tear, 1.0)
+        self.assertEqual(self.page.map.drawn, 1.0)
+        self.assertFalse(self.page.map.ticker.timer.isActive())
+        self.assertEqual(self.page.countdown.value(), 20)
+
+    def test_template_editor_station_editor_and_import(self):
+        import page_timeline as ui_page
+        from PySide6.QtCore import QDate, QMimeData, QPointF, QUrl
+        from PySide6.QtGui import QDropEvent
+        page = self.page
+        self.window.select_place("study:timeline")
+        self.settle()
+        # The station editor covers a part of a month, a range with times, and refuses a bad time.
+        dialog = ui_page.StationDialog(page, None, DAY)
+        dialog.name.setText("Results")
+        dialog.kind.setCurrentIndex(dialog.kind.findData("scores"))
+        dialog.mode.setCurrentIndex(ui_page.DATE_MODES.index("fuzzy"))
+        dialog.month.setDate(QDate(2027, 3, 1))
+        dialog.part.setCurrentIndex(dialog.part.findData("late"))
+        self.assertEqual({k: dialog.values()[k] for k in ("name", "kind", "start", "end", "fuzzy")},
+                         {"name": "Results", "kind": "scores", "start": "2027-03-21", "end": "2027-03-31", "fuzzy": "late"})
+        dialog.mode.setCurrentIndex(ui_page.DATE_MODES.index("range"))
+        dialog.start.setDate(QDate(2027, 1, 20))
+        dialog.end.setDate(QDate(2027, 1, 26))
+        dialog.time.setText("8:00")
+        dialog.end_time.setText("18:00")
+        dialog.hint.setText("上一届：1 月下旬")
+        values = dialog.values()
+        self.assertEqual((values["start"], values["end"], values["time"], values["end_time"], values["fuzzy"], values["hint"]),
+                         ("2027-01-20", "2027-01-26", "8:00", "18:00", "", "上一届：1 月下旬"))
+        dialog.show()
+        dialog.time.setText("8 o'clock")
+        dialog.check()
+        self.assertEqual(dialog.result(), 0)
+        self.assertTrue(dialog.problem.isVisible())
+        dialog.close()
+
+        # Editing a built-in through the template editor stores an override.
+        def edit(self):
+            self.name.setText("国考（我的版本）")
+            self.list.setCurrentRow(0)
+            self.move(1)
+            self.remove()
+            return ui_page.QDialog.Accepted
+
+        with patch.object(ui_page.TemplateDialog, "exec", edit):
+            page.edit_template(logic.template(self.window.core, "guokao"))
+        edited = logic.template(self.window.core, "guokao")
+        self.assertTrue(edited["overridden"])
+        self.assertEqual(edited["name"], "国考（我的版本）")
+        self.assertEqual(len(edited["stations"]), 7)
+        self.assertEqual([s["kind"] for s in edited["stations"][:2]], ["payment", "ticket"])  # Registration moved down, then removed.
+        self.assertNotIn("reg", [s["kind"] for s in edited["stations"]])
+        manager = ui_page.TemplateManager(page)
+        self.assertEqual(set(manager.rows), {tpl["id"] for tpl in logic.templates(self.window.core)})
+        manager.close()
+        # Import from a file, then a route from the imported template.
+        folder = self.scratch / "shared"
+        folder.mkdir()
+        envelope = {"roostfile": "route-template", "format": 1, "name": "某省考公（2027）", "year": "2027 年度",
+                    "note": "博主整理", "made": "2026-11-28", "color": "#F2A7C3", "stations": [
+                        {"name": "报名", "kind": "reg", "start": "2027-01-20", "end": "2027-01-26", "time": "", "end_time": "",
+                         "fuzzy": "", "note": "", "hint": ""},
+                        {"name": "笔试", "kind": "written", "start": "2027-03-14", "end": "2027-03-14", "time": "9:00", "end_time": "",
+                         "fuzzy": "", "note": "", "hint": ""}]}
+        good = folder / "某省考公.route.json"
+        good.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
+        template_id = page.import_file(good)
+        imported = logic.template(self.window.core, template_id)
+        self.assertEqual((imported["name"], len(imported["stations"])), ("某省考公（2027）", 2))
+        route_id = page.add_route(imported)
+        self.settle()
+        route = next(r for r in page.routes if r["id"] == route_id)
+        self.assertEqual((route["name"], route["cycle"], route["color"]), ("某省考公（2027）", "2027 年度", "#F2A7C3"))
+        self.assertEqual([s["date_start"] for s in route["stations"]], ["2027-01-20", "2027-03-14"])
+        # A bad file is explained and changes nothing; a dropped file imports like a picked one.
+        bad = folder / "bad.route.json"
+        bad.write_text(json.dumps(dict(envelope, roostfile="checklist-template")), encoding="utf-8")
+        count = len(logic.templates(self.window.core))
+        with patch.object(ui_page.QMessageBox, "warning") as warned:
+            self.assertIsNone(page.import_file(bad))
+        warned.assert_called_once()
+        self.assertIn("材料清单", warned.call_args[0][2])
+        self.assertEqual(len(logic.templates(self.window.core)), count)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(good))])
+        drop = QDropEvent(QPointF(20, 20), ui_page.Qt.CopyAction, mime, ui_page.Qt.LeftButton, ui_page.Qt.NoModifier)
+        page.dropEvent(drop)
+        self.assertIn("某省考公（2027） (2)", [tpl["name"] for tpl in logic.templates(self.window.core)])
+        # Exported from the page, the file is named after the template and never overwrites.
+        first = page.export_template(imported, folder)
+        second = page.export_template(imported, folder)
+        self.assertEqual((first.name, second.name), ("某省考公（2027）.route.json", "某省考公（2027） (2).route.json"))
+        self.assertEqual(json.loads(first.read_text(encoding="utf-8")), envelope)  # Round trip through the page.
+
+    def test_a_new_cycle_from_the_page(self):
+        import page_timeline as ui_page
+        old = logic.add_route(self.window.core, "kaoyan")
+        logic.TODAY = date(2027, 6, 1)
+        self.window.select_place("study:timeline")
+        self.settle()
+        route = self.page.routes[0]
+        self.assertTrue(logic.needs_new_cycle(route, date(2027, 6, 1)))
+        self.assertTrue(any(kind == "newcycle" for _, kind, _, _ in self.page.map.hits))
+        dialog = ui_page.NewCycleDialog(self.page, route)
+        self.assertEqual(dialog.cycle.text(), "2028 届")
+        with patch.object(dialog, "exec", return_value=ui_page.QDialog.Accepted):
+            new = self.page.new_cycle(route, dialog)
+        self.settle()
+        self.assertEqual([r["id"] for r in self.page.routes], [new])
+        fresh = self.page.routes[0]
+        self.assertEqual(fresh["cycle"], "2028 届")
+        prelim = next(s for s in fresh["stations"] if s["kind"] == "prelim")
+        self.assertEqual(prelim["hint"], "上一届：12 月 19 日 – 12 月 20 日")
+        self.assertEqual([r["id"] for r in logic.routes(self.window.core, archived=True)], [old])
+        # Save it as a template keeping only hints.
+        template_id = self.page.save_route_as_template(fresh, keep_dates=False)
+        saved = logic.template(self.window.core, template_id)
+        self.assertEqual(saved["name"], "考研 (2)")  # The built-in already reads 考研 in Chinese.
+        self.assertTrue(all(not s["start"] for s in saved["stations"]))
+
+    def test_empty_state_offers_presets(self):
+        self.window.select_place("study:timeline")
+        self.settle()
+        self.assertTrue(self.page.empty.isVisible())
+        self.assertFalse(self.page.map.isVisible())
+        self.page.add_route("cet")
+        self.settle()
+        self.assertFalse(self.page.empty.isVisible())
+        self.assertEqual(self.page.routes[0]["preset"], "cet")
+        self.assertEqual(self.page.countdown.value(), 13)
+
+
+if __name__ == "__main__":
+    unittest.main()

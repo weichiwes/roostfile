@@ -16,6 +16,18 @@ People do not open a file tool to browse. They reach for it in the middle of som
 
 **Fang, who keeps the family's papers.** Rarely uses a file tool, then urgently needs an ID photo, an insurance policy or a year of receipts for a claim. These are the most private files anyone owns.
 
+## Students, in more detail
+
+Wen turned out to be several people with different calendars. The research behind these is in the 2026-11 study ("大学生备考与求职资料需求"); the quotes are from interviews held in character, so they are hypotheses to test, not findings.
+
+- **Xiao, a second-year undergraduate.** 六级 in December and five finals. Old papers come as a zip inside a zip, the review outline arrives three times through QQ, WeChat and 学习通. Wants every course's files in one place with its exam date.
+- **Kao, retaking 考研.** Two years of 讲义 mixed together, tens of gigabytes of downloaded packs, and three days in March to compare eight schools and upload the same documents. Wants this year's edition recognised and last year's set aside.
+- **Gong, sitting 国考, 省考 and 选调.** Position tables, notices on many provincial sites, three recalled versions of the same paper, and a document review that wants a valid 学信网 report within days. Wants the dates out of the notices and a checklist that says what is missing.
+- **Zhi, applying for jobs.** Sixty applications, a dozen résumé versions, and the same certificate scans uploaded again and again. Wants to know which résumé went to which company.
+- **Bo, a PhD before review.** Eight hundred papers, a thesis in seventeen "finals", the supervisor's edits arriving through WeChat, and a 2026 rule that the writing process be traceable. Wants to prove which version was submitted, and to keep a confidential folder from connected tools.
+
+All five said a PowerShell install looks like malware and would stop them installing. That is the first thing to fix for students.
+
 ## Moments
 
 | Moment | Who | What they need | How it is answered |

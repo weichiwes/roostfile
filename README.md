@@ -17,6 +17,8 @@ A private file archive for your own computer. Add the folders you choose, then f
 ![Quick search](previews/windows/en-quick.png)
 
 - **Hand files to Roo.** A tiny chibi assistant stands on your desktop. Drop files or a folder on her and she reads them, pulling sheets from her folder as she works, then files each one in a collection named for its subject, such as Contract or Invoice. By default she keeps a copy and leaves the original where it is. Settings can have her move files into your library instead, sorted into a folder for each subject. Click her to search, drag her anywhere, or replace her with your own picture.
+- **Files from WeChat and QQ.** The folders where the desktop apps keep files you receive, including ones moved to another drive, are found and offered once. Only those folders are read, never chat history. A download of hundreds of files is one notice, then a count now and then.
+- **Inside zip files.** Names and document text inside a zip, and inside a zip within it, can be searched without unpacking.
 - **Connect your own tools.** An MCP server lets assistants and workflows search and read your archive, once you allow it in Settings.
 - **Index in place or keep a copy.** Choose per folder, and switch at any time. Folders you add are never moved, renamed or deleted.
 - **See what just arrived.** When a new file lands, a small bar appears at the top of the screen with Copy and Open. It never takes the keyboard, and it stays away during games and presentations.
@@ -34,6 +36,26 @@ A private file archive for your own computer. Add the folders you choose, then f
 - **Stay organised without being guessed at.** The sidebar lists file types and your own folders, level by level, both of which are certain. Tags and favorites survive updates, and follow a file that is renamed or moved.
 - **Start where you left off.** The deck opens on files you recently opened, copied or dragged out, with new arrivals around them.
 - **Interface in English or Simplified Chinese**, from Settings.
+
+## Study kit
+
+The "Study kit" heading in the sidebar holds four pages for students, built around the moments of CET-4/6, finals, the postgraduate entrance exam, civil-service exams, job applications and a thesis. To see them with made-up files, run `python desktop_app.py --demo-study`.
+
+- **Checklists**: gather the documents an application or review wants onto one stamp card. Pick a template, and likely files are suggested from your archive with the reason they matched; nothing is filled until you choose it. Each filled item gets a stamp, and a document with a validity date says whether it runs out before the deadline. Copy every ready file at once for an upload form, or export renamed copies to a folder. Originals are never touched.
+- **Version trees**: recognise the versions of one document across folders, such as thesis drafts including the one your supervisor sent back through WeChat, or a résumé tailored per company, and draw them as a branch graph with how much each version changed. Newer editions of notes and past papers retire the old ones, and identical copies are marked. Compare any two versions paragraph by paragraph. Mark one as submitted, and its checksum is kept so a later change is flagged; the timeline exports as a CSV for an AI-use statement.
+- **Exam routes**: each exam or application becomes a metro line, its registration, payment, exam and review dates the stations, with a countdown to the next one. Labelled dates found in your notices (such as "笔试时间：2027年3月14日") are offered as stations and added only when you choose. The map can be saved as a picture.
+- **Year in files**: what a term or year of files adds up to: how many arrived and from where, saves after midnight, the most revised document, how much was ever opened, a duplicates check-up and a few playful titles. It exports as one tall picture, with numbers only unless you choose to include file names.
+
+**Requirements change every year, so everything is editable.**
+
+- **Checklists**: each item's name, requirement note, matching keywords and its expiry and stamp checks can be changed, and items can be reordered.
+- **Exam routes**: every station's date, time, part of the month, 待公布 state and note can be changed. When a cycle ends, "start a new cycle" keeps the stations, clears the dates, and keeps last year's dates as hints, or shifts them a year as drafts to confirm.
+- **Version trees**: marks can have your own names.
+- **Templates**: built-in templates can be edited, restored or hidden. Your own templates can be made from scratch or from a list or route, and editing a template never changes what was already made from it.
+- **Sharing**: templates export as `.checklist.json` or `.route.json` files that others import with a button or by dropping the file in. Import reads data only and explains a bad file without changing anything.
+
+The celebrations (stamps, confetti, a flipping countdown) live only on these pages, and Reduce motion shows the final frame straight away.
+
 
 ## Make Roo your own
 
@@ -77,6 +99,8 @@ Roostfile includes a server for the [Model Context Protocol](https://modelcontex
 | `add_to_collection` | Adds files to a collection. Needs **Also let them add files to collections** |
 | `list_linked_files` | Lists the files linked to one file |
 | `link_files` | Links files together. Needs the same switch as `add_to_collection` |
+
+Under Sources, any folder can be kept from connected tools while staying searchable here, for confidential or private work.
 
 It runs over stdin and stdout, opens no network connection, and reaches only what is already in your archive. Both switches are read on every request, so turning one off works at once, even mid-session. No tool moves, changes or deletes a file.
 

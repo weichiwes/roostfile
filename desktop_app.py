@@ -40,11 +40,15 @@ from core import (
     read_table, remember_location,
 )
 from demo import demo_data_dir, prepare_demo
+from study_demo import prepare_study_demo, study_demo_dir
 from i18n import LANGUAGES, app_name, condition_label, language, set_language, t
 import ocr
 from assistant import FRAME_MS, NAP_AFTER, PASTIMES, SIZES, Assistant, clear_images, install_image, install_image_set
 import character
 from link_board import LinkBoard
+import fun
+from study_kit import available_pages
+from chat_inbox import chat_folders
 from pages import page_count, render_page
 from search_ux import KIND_EXTS, example_word, explain_matches, file_group, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
 from theme import (
@@ -82,6 +86,8 @@ LAUNCHING_EXTS = {
 }
 PICKER_ROWS = 40
 MAP_OFFERS = 5
+ARRIVAL_QUIET_SECONDS = 45  # A download of hundreds of files is one piece of news, not hundreds.
+AWAY_SECONDS = 3600
 MAX_LINKS_SHOWN = 3
 MATCH_LABELS = {"name": "Filename", "tags": "Tags", "body": "Text", "location": "Location", "info": "File details"}
 HOME_FILES = 9
@@ -133,6 +139,12 @@ STROKES = {
     "settings": '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
     "external": '<path d="M14 3h7v7m0-7-11 11M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/>',
     "copy": '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    "check": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 9 2 2 4-4M8 16h8"/>',
+    "branch": '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-6 3-11 6"/>',
+    "route": '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h7a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h7"/>',
+    "chart": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    "trophy": '<path d="M8 4h8v5a4 4 0 0 1-8 0ZM8 6H4a3 3 0 0 0 4 4M16 6h4a3 3 0 0 1-4 4M12 13v4M8 21h8M9 17h6"/>',
+    "inbox": '<path d="M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6Z"/>',
 }
 
 
@@ -243,6 +255,8 @@ def suggested_folders():
         path = QStandardPaths.writableLocation(location)
         if path and os.path.isdir(path):
             found.setdefault(os.path.normpath(path), title)
+    for folder in chat_folders():
+        found.setdefault(os.path.normpath(str(folder["path"])), "Files received in WeChat" if folder["app"] == "WeChat" else "Files received in QQ")
     return [(title, path) for path, title in found.items()]
 
 
@@ -1053,7 +1067,8 @@ class ArchiveWindow(QMainWindow):
         self.config = self.load_config()
         set_language(language_override or self.config.get("language", "en"))
         show_qt_words(language())
-        self.core = ArchiveCore(demo_data_dir(BASE, language()) if demo else self.data_root)
+        # demo="study" is a made-up student's computer, for the study kit.
+        self.core = ArchiveCore(study_demo_dir(BASE, language()) if demo == "study" else demo_data_dir(BASE, language()) if demo else self.data_root)
         self.setWindowTitle(app_name())
         self.resize(1360, 850)
         self.setMinimumSize(1100, 700)
@@ -1108,6 +1123,14 @@ class ArchiveWindow(QMainWindow):
         self.change_timer.setSingleShot(True)
         self.change_timer.timeout.connect(self.scan_changes)
         self.reduced_motion = bool(self.config.get("reduced_motion", False))
+        fun.set_reduced(self.reduced_motion)
+        self.study_pages = {}
+        self.pending_arrivals = []
+        self.last_arrival_note = 0.0
+        self.arrival_timer = QTimer(self)
+        self.arrival_timer.setSingleShot(True)
+        self.arrival_timer.timeout.connect(self.flush_arrivals)
+        self.away_until = 0.0
         self.query_timer = QTimer(self)
         self.query_timer.setSingleShot(True)
         self.query_timer.setInterval(120)
@@ -1204,6 +1227,9 @@ class ArchiveWindow(QMainWindow):
         self.pages.addWidget(self.list)
         self.pages.addWidget(self.build_empty_page())
         self.pages.addWidget(self.build_links_page())
+        for key, page in self.study_classes:
+            self.study_pages[key] = page(self)
+            self.pages.addWidget(self.study_pages[key])
         self.splitter.addWidget(self.content)
         self.build_details()
         self.splitter.addWidget(self.details)
@@ -1240,6 +1266,14 @@ class ArchiveWindow(QMainWindow):
         self.nav_buttons = {}
         for place, title, glyph in (("all", "All files", "grid"), ("used", "Recently used", "external"), ("recent", "Last 7 days", "clock"), ("favorites", "Favorites", "star"), ("links", "Links", "link")):
             self.add_nav(nav, place, t(title), glyph)
+        self.study_classes = available_pages()
+        if self.study_classes:
+            nav.addSpacing(16)
+            study_heading = label(t("Study kit"), "section")
+            study_heading.setContentsMargins(9, 0, 0, 6)
+            nav.addWidget(study_heading)
+            for key, page in self.study_classes:
+                self.add_nav(nav, f"study:{key}", t(page.title), page.glyph)
         nav.addSpacing(16)
         # Folders vary in number, so this part scrolls on a short window.
         places = QWidget()
@@ -1477,6 +1511,25 @@ class ArchiveWindow(QMainWindow):
         self.map_pages.addWidget(waiting)
         layout.addWidget(self.map_pages, 1)
         return self.links_page
+
+    def show_study(self, key):
+        page = self.study_pages[key]
+        self.pages.setCurrentWidget(page)
+        self.section_title.setText(t(page.title))
+        self.section_title.show()
+        self.collect_all.hide()
+        self.clear_filters.hide()
+        page.refresh()
+        self.set_page_caption(page.caption())
+
+    def set_page_caption(self, text):
+        self.result_count.setText(text)
+        self.result_count.setVisible(bool(text))
+
+    def roo_say(self, text, mood="happy", seconds=4):
+        if self.assistant and self.assistant.isVisible():
+            self.assistant.set_mood(mood, seconds)
+            self.assistant.say(text, seconds + 1)
 
     def show_map(self):
         graph = self.core.link_graph()
@@ -1819,7 +1872,7 @@ class ArchiveWindow(QMainWindow):
         counts = {"all": stats["total"], "used": stats["used"], "recent": self.core.count_since(week_ago), "favorites": stats["favorites"]}
         counts.update({place: count for place, _, _, count in collections + types + folders})
         for place, b in self.nav_buttons.items():
-            b.set_count(counts.get(place, 0))
+            b.set_count(None if place.startswith("study:") else counts.get(place, 0))
             b.setChecked(place == self.place)
         self.sources_button.set_count(stats["sources"] or None)
         has_sources = bool(stats["sources"])
@@ -1951,8 +2004,21 @@ class ArchiveWindow(QMainWindow):
             self.core.delete_collection(collection)
             self.refresh()
 
+    def missing_chat_folders(self):
+        """Chat apps' file folders on this computer that are not in the archive yet."""
+        if self.demo or self.config.get("chat_tip_done"):
+            return []
+        added = [os.path.normcase(os.path.normpath(source["path"])) for source in self.core.sources()]
+        return [folder for folder in chat_folders()
+                if not any(os.path.normcase(os.path.normpath(str(folder["path"]))).startswith(root) for root in added)]
+
     def next_tip(self):
         """One suggestion at a time, each offered once, when it has just become useful."""
+        if self.core.sources():
+            chats = self.missing_chat_folders()
+            if chats:
+                apps = t(" / ").join(dict.fromkeys(t(folder["app"]) for folder in chats))
+                return "chat", t("Found the folder where {apps} keeps files you receive. Add it, so they can be found too?", apps=apps), t("Add it"), ""
         if not self.config.get("words_tip_done") and ocr.available():
             word = example_word(self.core.ocr_texts())
             if word and self.core.search_page(word, limit=1)["total"]:
@@ -1973,14 +2039,23 @@ class ArchiveWindow(QMainWindow):
 
     def accept_tip(self):
         tip, word = self.tip_id, self.tip_word
+        chats = self.missing_chat_folders() if tip == "chat" else []
         self.dismiss_tip()
         if tip == "words":
             self.search.setText(word)
         elif tip == "autostart":
             set_autostart(True, autostart_command(BASE / "desktop_app.py"))
+        elif tip == "chat":
+            for folder in chats:
+                try:
+                    self.core.add_source(str(folder["path"]))
+                except (ValueError, OSError, RuntimeError):
+                    pass
+            self.refresh_stats()
+            self.start_scan()
 
     def dismiss_tip(self):
-        self.save_setting("words_tip_done" if self.tip_id == "words" else "autostart_asked", True)
+        self.save_setting({"words": "words_tip_done", "chat": "chat_tip_done"}.get(self.tip_id, "autostart_asked"), True)
         self.refresh_tip()
 
     def load_page(self, offset):
@@ -2064,10 +2139,10 @@ class ArchiveWindow(QMainWindow):
 
     def refresh_results(self, *args):
         query = self.search.text().strip()
-        if self.place == "links":
+        if self.place == "links" or self.place.startswith("study:"):
             if not query:
                 self.filter_row.hide()
-                self.show_map()
+                self.show_map() if self.place == "links" else self.show_study(self.place[6:])
                 return
             self.place = "all"  # Searching means looking through everything.
             self.refresh_stats()
@@ -2193,6 +2268,7 @@ class ArchiveWindow(QMainWindow):
 
     def set_reduced_motion(self, checked):
         self.reduced_motion = checked
+        fun.set_reduced(checked)
         self.deck.set_reduced_motion(checked)
         self.map.set_reduced_motion(checked)
         if self.assistant:
@@ -2575,9 +2651,26 @@ class ArchiveWindow(QMainWindow):
             self.island.present(row["name"], t("Copied. Ready to paste."), seconds=2)
 
     def announce_arrivals(self, file_ids):
-        """Only when it is news: not to someone already here, or in a game or presentation."""
-        if not self.island or not file_ids or not self.config.get("island", True) or self.isActiveWindow() or user_is_busy():
+        """Only when it is news: not to someone already here, or in a game or presentation.
+
+        A folder that keeps filling, such as a download of hundreds of files, gets one
+        note and then at most one more every ARRIVAL_QUIET_SECONDS, with the count.
+        """
+        if not self.island or not file_ids or not self.config.get("island", True):
             return
+        self.pending_arrivals += list(file_ids)
+        wait = self.last_arrival_note + ARRIVAL_QUIET_SECONDS - time.time()
+        if wait > 0:
+            if not self.arrival_timer.isActive():
+                self.arrival_timer.start(int(wait * 1000))
+            return
+        self.flush_arrivals()
+
+    def flush_arrivals(self):
+        file_ids, self.pending_arrivals = self.pending_arrivals, []
+        if not file_ids or self.isActiveWindow() or user_is_busy():
+            return
+        self.last_arrival_note = time.time()
         rows = [row for row in map(self.core.get_file, file_ids[-50:]) if row and not is_noise(row["relative_path"])]
         if rows:
             count = len(rows) + max(0, len(file_ids) - 50)
@@ -2686,6 +2779,14 @@ class ArchiveWindow(QMainWindow):
                 texts.addWidget(label(t("Only {files} from this folder", files=file_count(len(json.loads(source["picks"])))), "caption"))
             texts.addWidget(label(self.source_status(source), "warning" if source["status"] == "unavailable" else "caption"))
             row.addLayout(texts, 1)
+            readable = QCheckBox(t("Connected tools can read it"))
+            readable.setToolTip(t("Turn off for folders with private or confidential work. They stay searchable here."))
+            readable.setChecked(source["path"] not in self.config.get("mcp_hidden_sources", []))
+            def tools_may_read(checked, path=source["path"]):
+                hidden = [value for value in self.config.get("mcp_hidden_sources", []) if value != path]
+                self.save_setting("mcp_hidden_sources", hidden if checked else [*hidden, path])
+            readable.toggled.connect(tools_may_read)
+            row.addWidget(readable)
             mode = QComboBox()
             mode.addItems([t("Index in place"), t("Keep a copy")])
             mode.setCurrentIndex(1 if source["mode"] == "copy" else 0)
@@ -2821,7 +2922,7 @@ class ArchiveWindow(QMainWindow):
         """On show unless it was turned off, and out of the way during games and presentations."""
         if not self.assistant:
             return
-        if not self.config.get("assistant", True) or user_is_busy():
+        if not self.config.get("assistant", True) or user_is_busy() or time.time() < self.away_until:
             self.assistant.hide()
             self.assistant.bubble.hide()
         elif not self.assistant.isVisible():
@@ -2868,8 +2969,16 @@ class ArchiveWindow(QMainWindow):
         menu.addSeparator()
         if len(self.last_sorted) > 1:
             menu.addAction(t("Link the {files} I just sorted", files=file_count(len(self.last_sorted))), lambda: self.tie(self.last_sorted))
+        menu.addAction(t("Away for an hour, for a meeting or a timed test"), self.send_assistant_away)
         menu.addAction(t("Hide {name}", name=t("Roo")), lambda: self.show_assistant(False))
         return menu
+
+    def send_assistant_away(self):
+        """Sharing a window in a meeting is not full screen, so she cannot tell. This lets her step out."""
+        self.away_until = time.time() + AWAY_SECONDS
+        self.place_assistant()
+        QTimer.singleShot(AWAY_SECONDS * 1000 + 500, self.place_assistant)
+        self.show_status(t("{name} will be back in an hour.", name=t("Roo")), 4)
 
     def toggle_assistant_play(self):
         self.assistant.plays = not self.assistant.plays
@@ -3519,6 +3628,7 @@ class ArchiveWindow(QMainWindow):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--demo-study", action="store_true", help="A made-up student's files, for the study kit")
     parser.add_argument("--render", help="Render this application's widgets to a PNG and exit")
     parser.add_argument("--view", choices=["fan", "grid", "list"], default="fan")
     parser.add_argument("--query", default="")
@@ -3529,6 +3639,7 @@ def main():
     parser.add_argument("--width", type=int, default=1360)
     parser.add_argument("--height", type=int, default=850)
     args = parser.parse_args()
+    args.demo = "study" if args.demo_study else args.demo
     if os.name == "nt":
         import ctypes
         # Otherwise the taskbar files this window under python.exe and uses its icon.
@@ -3549,7 +3660,7 @@ def main():
     if args.demo:
         (BASE / ".demo-data").mkdir(exist_ok=True)
         probe = args.language or json_language(BASE / ".demo-data" / "ui-state.json")
-        prepare_demo(BASE, probe)
+        prepare_study_demo(BASE, probe or "zh") if args.demo == "study" else prepare_demo(BASE, probe)
     window = ArchiveWindow(demo=args.demo, language_override=args.language)
     window.resize(args.width, args.height)
     if args.render:

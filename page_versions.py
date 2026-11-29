@@ -1,0 +1,1137 @@
+"""Version trees: every save of one document, drawn as a branch graph.
+
+The rail lists families found across folders (study_versions does the finding).
+Opening one draws its branches in, oldest at the top; each card is a version
+hanging from the earlier version it most resembles. Selecting two shows what
+changed. A version can be marked as the copy sent for review, submitted or
+current, and the mark keeps the file's SHA-256, so a later change is noticed.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import math
+import threading
+import time
+
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QTextEdit,
+    QVBoxLayout, QWidget,
+)
+
+import fun
+import study_versions as sv
+from i18n import t
+from study_kit import StudyPage
+from theme import (
+    ACCENT, BG, FONT_FAMILIES, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET, HAIRLINE, HAIRLINE_STRONG,
+    RAISED, RAISED_HOVER, SELECTED, TEXT, TEXT_2, TEXT_3, WARNING,
+)
+
+CARD_W, CARD_H = 252.0, 76.0
+ROW_H = 108.0
+LANE_W = CARD_W + 64.0
+DOT_GAP = 16.0  # From a lane's dot to its card.
+PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
+LANE_COLORS = (ACCENT, FUN_SKY, FUN_PINK, FUN_VIOLET, FUN_GOLD)
+INTRO_MS = 1600
+EDGE_GROW = .24  # Seconds a branch takes to reach its card.
+CARD_POP = .3
+CIRCLE_SECONDS = .55
+MARK_NAMES = {"review": "Review copy", "submitted": "Submitted copy", "current": "Current copy"}
+CIRCLED = "review"  # Only the copy sent for review gets the hand-drawn circle.
+
+
+def mark_display(label):
+    """A mark's words: a built-in in the interface language, or what the person typed."""
+    return sv.mark_text(label, {key: t(text) for key, text in MARK_NAMES.items()})
+
+
+def color_dot(color, size=12):
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QRectF(size * .2, size * .2, size * .6, size * .6))
+    p.end()
+    return QIcon(pixmap)
+
+
+def _font(size, bold=False):
+    f = QFont()
+    f.setFamilies(FONT_FAMILIES)
+    f.setPixelSize(int(size))
+    f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+    return f
+
+
+def _date(value):
+    try:
+        return dt.datetime.fromtimestamp(float(value)).strftime("%Y.%m.%d")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _number(value):
+    return f"{int(value):,}"
+
+
+def _ease(x):
+    return fun.ease_out_cubic(max(0.0, min(1.0, x)))
+
+
+def partial_path(path: QPainterPath, share: float, steps=48) -> QPainterPath:
+    """The first share of a path by length, for lines that draw themselves."""
+    if share >= 1:
+        return path
+    result = QPainterPath()
+    if share <= 0:
+        return result
+    length = path.length()
+    count = max(2, int(steps * share) + 2)
+    for index in range(count):
+        at = path.pointAtPercent(path.percentAtLength(length * share * index / (count - 1)))
+        result.moveTo(at) if index == 0 else result.lineTo(at)
+    return result
+
+
+def marker_loop(path: QPainterPath, center: QPointF, tilt: float) -> QPainterPath:
+    """A wobbly frame with its corners worn round and a slight tilt, like a loop drawn in marker."""
+    points = [QPointF(path.elementAt(index).x, path.elementAt(index).y) for index in range(path.elementCount())]
+    points = points[::6]  # Fewer, longer strokes round off further.
+    for _ in range(4):  # Chaikin corner cutting.
+        cut = []
+        for index, point in enumerate(points):
+            after = points[(index + 1) % len(points)]
+            cut.append(point * .75 + after * .25)
+            cut.append(point * .25 + after * .75)
+        points = cut
+    angle = math.radians(tilt)
+    cos, sin = math.cos(angle), math.sin(angle)
+    result = QPainterPath()
+    for index, point in enumerate(points):
+        x, y = point.x() - center.x(), point.y() - center.y()
+        turned = QPointF(center.x() + x * cos - y * sin, center.y() + x * sin + y * cos)
+        result.moveTo(turned) if index == 0 else result.lineTo(turned)
+    result.closeSubpath()
+    return result
+
+
+def gap_text(seconds):
+    days = int(max(0.0, seconds) // 86400)
+    if days < 1:
+        return t("same day")
+    return t("+{count} days", count=days) if days > 1 else t("+1 day")
+
+
+def edition_text(version):
+    if not version.edition:
+        return ""
+    kind, number = version.edition
+    return t("{year} edition", year=number) if kind == "year" else t("Edition {number}", number=number)
+
+
+class _Results(QObject):
+    ready = Signal(int, object, object)
+
+
+class TreeCanvas(QWidget):
+    """One family, painted: lanes, branches, cards, marks and stamps."""
+
+    picked = Signal(int, bool)  # file id, adds a second selection
+    opened = Signal(int)
+    dragged = Signal(int)
+    menu = Signal(int, object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.family = None
+        self.marks = {}
+        self.selected = None
+        self.second = None
+        self.hover = None
+        self.clock = 1.0 * INTRO_MS / 1000  # Seconds into the intro; past the end means drawn.
+        self.circle_from = {}  # file id -> intro second its circle starts drawing
+        self.circle_share = {}  # file id -> share drawn, for a mark made after the intro
+        self.final_numbers = {}  # file id -> which "final" this one was, when there were several
+        self.press = None
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setMinimumSize(400, 300)
+        self._animation = None
+
+    # Layout ---------------------------------------------------------------
+
+    def content_size(self):
+        if not self.family:
+            return QSize(400, 300)
+        reach = 150 if self.circled() else 24  # Room for the tag beside a marked card, or a badge's overhang.
+        width = PAD_X * 2 + (self.family.lanes - 1) * LANE_W + DOT_GAP + CARD_W + reach
+        height = PAD_TOP + len(self.family.versions) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM
+        return QSize(int(width), int(height))
+
+    def offset_x(self):
+        width = self.content_size().width()
+        return max(PAD_X, (self.width() - width) / 2 + PAD_X)
+
+    def dot(self, version) -> QPointF:
+        return QPointF(self.offset_x() + version.lane * LANE_W, PAD_TOP + version.row * ROW_H + CARD_H / 2)
+
+    def card(self, version) -> QRectF:
+        at = self.dot(version)
+        return QRectF(at.x() + DOT_GAP, at.y() - CARD_H / 2, CARD_W, CARD_H)
+
+    def edge(self, version) -> QPainterPath:
+        parent = self.family.version(version.parent)
+        start, end = self.dot(parent), self.dot(version)
+        path = QPainterPath(start)
+        if abs(start.x() - end.x()) < 1:
+            path.lineTo(end)
+            return path
+        bend = start.y() + CARD_H / 2 + (ROW_H - CARD_H) / 2
+        path.lineTo(start.x(), bend - 16)
+        path.cubicTo(QPointF(start.x(), bend + 2), QPointF(end.x(), bend - 2), QPointF(end.x(), bend + 16))
+        path.lineTo(end)
+        return path
+
+    def version_at(self, point):
+        if not self.family:
+            return None
+        for version in self.family.versions:
+            if self.card(version).adjusted(-DOT_GAP - 6, -4, 4, 4).contains(point):
+                return version
+        return None
+
+    # Timing ---------------------------------------------------------------
+
+    def appear_at(self, version):
+        """The intro second a version's card lands."""
+        count = len(self.family.versions)
+        span = min(.8, .16 * count)
+        return .05 + (span * version.row / max(1, count - 1) if count > 1 else 0)
+
+    def drawn_by(self):
+        if not self.family or not self.family.versions:
+            return 0.0
+        return self.appear_at(self.family.versions[-1]) + CARD_POP
+
+    def circled(self):
+        return [file_id for file_id, record in self.marks.items() if record.get("label") == CIRCLED]
+
+    def set_family(self, family, marks, animate=True):
+        self.family = family
+        self.marks = marks or {}
+        self.selected = self.second = self.hover = None
+        self.setMinimumSize(self.content_size())
+        finals = [version.id for version in family.versions if version.final] if family else []
+        self.final_numbers = {file_id: number for number, file_id in enumerate(finals, 1)} if len(finals) > 1 else {}
+        self.circle_share = {}
+        self.circle_from = {}
+        for file_id in self.circled():
+            version = family.version(file_id) if family else None
+            if version:
+                self.circle_from[file_id] = max(self.appear_at(version) + CARD_POP, self.drawn_by() - .15)
+        self.play(animate)
+
+    def play(self, animate=True, start=0.0):
+        end = INTRO_MS / 1000
+        if self._animation is not None:
+            self._animation.stop()
+            self._animation = None
+        if not animate or fun.reduced():
+            self.clock = end + 10
+            self.update()
+            return
+        self.clock = start
+
+        def step(x):
+            self.clock = start + (end - start) * x
+            self.update()
+
+        def done():
+            self._animation = None
+            self.clock = end + 10
+            self.update()
+
+        self._animation = fun.tween(self, int((end - start) * 1000), step, done)
+
+    def draw_circle(self, file_id):
+        """A new mark: its circle draws itself around the card now, on its own clock."""
+        self.circle_from.pop(file_id, None)
+        self.circle_share[file_id] = 0.0
+        total = CIRCLE_SECONDS + .15
+
+        def step(x):
+            self.circle_share[file_id] = x * total / CIRCLE_SECONDS
+            self.update()
+
+        fun.tween(self, int(total * 1000), step)
+
+    # Painting -------------------------------------------------------------
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.fillRect(self.rect(), QColor(BG))
+        if not self.family:
+            return
+        for version in self.family.versions:
+            if version.parent is not None:
+                self.paint_edge(p, version)
+        for version in self.family.versions:
+            self.paint_dot(p, version)
+        for version in self.family.versions:
+            self.paint_card(p, version)
+        for version in self.family.versions:
+            if version.id in self.circled():
+                self.paint_circle(p, version)
+
+    def lane_color(self, version):
+        return QColor(LANE_COLORS[version.lane % len(LANE_COLORS)])
+
+    def paint_edge(self, p, version):
+        land = self.appear_at(version)
+        share = _ease((self.clock - (land - EDGE_GROW)) / EDGE_GROW)
+        if share <= 0:
+            return
+        color = self.lane_color(version)
+        pen = QPen(color, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        if version.copy_of is not None:
+            color = QColor(FUN_GOLD)
+            color.setAlphaF(.8)
+            pen = QPen(color, 1.6, Qt.CustomDashLine, Qt.RoundCap, Qt.RoundJoin)
+            pen.setDashPattern([3, 3])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(partial_path(self.edge(version), share))
+        if share > .6:
+            parent = self.family.version(version.parent)
+            at = self.dot(version)
+            p.setOpacity(min(1.0, (share - .6) / .4))
+            p.setFont(_font(11))
+            p.setPen(QColor(TEXT_3))
+            box = QRectF(at.x() - 82, at.y() - ROW_H / 2 - 9, 72, 18)
+            p.drawText(box, Qt.AlignRight | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
+            p.setOpacity(1.0)
+
+    def paint_dot(self, p, version):
+        grow = _ease((self.clock - self.appear_at(version)) / .18)
+        if grow <= 0:
+            return
+        at = self.dot(version)
+        color = self.lane_color(version) if version.copy_of is None else QColor(FUN_GOLD)
+        radius = 5.5 * fun.ease_out_back(min(1.0, grow), 2.4) if grow < 1 else 5.5
+        p.setPen(QPen(QColor(BG), 3))
+        p.setBrush(color)
+        p.drawEllipse(at, radius, radius)
+        if version.id in (self.selected, self.second):
+            p.setPen(QPen(color, 1.4))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(at, 9.5, 9.5)
+
+    def paint_card(self, p, version):
+        age = (self.clock - self.appear_at(version)) / CARD_POP
+        if age <= 0:
+            return
+        pop = fun.ease_out_back(min(1.0, age), 1.6) if age < 1 else 1.0
+        rect = self.card(version)
+        p.save()
+        p.translate(rect.left(), rect.center().y())
+        p.scale(.6 + .4 * pop, .6 + .4 * pop)
+        p.translate(-rect.left(), -rect.center().y())
+        p.setOpacity(min(1.0, age * 2.5))
+        selected = version.id == self.selected
+        second = version.id == self.second
+        fill = QColor(SELECTED if selected or second else RAISED_HOVER if version.id == self.hover else RAISED)
+        border = QColor(ACCENT if selected else FUN_SKY if second else HAIRLINE)
+        p.setPen(QPen(border, 1.2 if selected or second else 1))
+        p.setBrush(fill)
+        p.drawRoundedRect(rect, 9, 9)
+        dim = .5 if version.old and not selected else 1.0
+        p.setOpacity(p.opacity() * dim)
+        inner = rect.adjusted(14, 10, -14, -10)
+        record = self.marks.get(version.id)
+        chip_w = 0.0
+        chip, ink = "", None
+        if record:
+            chip = mark_display(record["label"])
+            ink = QColor(WARNING if record.get("state") in ("changed", "missing") else sv.mark_color(record["label"]))
+        elif version.id in self.final_numbers:
+            chip, ink = t("Final no. {count}", count=self.final_numbers[version.id]), QColor(FUN_GOLD)
+        if chip:
+            p.setFont(_font(11))
+            chip = QFontMetrics(p.font()).elidedText(chip, Qt.ElideRight, 118)
+            chip_w = QFontMetrics(p.font()).horizontalAdvance(chip) + 14
+            chip_rect = QRectF(inner.right() - chip_w, inner.top() - 1, chip_w, 18)
+            p.setPen(QPen(ink, 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(chip_rect, 5, 5)
+            p.drawText(chip_rect, Qt.AlignCenter, chip)
+            chip_w += 8
+        p.setFont(_font(13))
+        p.setPen(QColor(TEXT))
+        name_rect = QRectF(inner.left(), inner.top() - 2, inner.width() - chip_w, 20)
+        p.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(version.name, Qt.ElideMiddle, int(name_rect.width())))
+        p.setFont(_font(12))
+        p.setPen(QColor(TEXT_3))
+        folder = version.folder or t("Top folder")
+        room = inner.width() - (40 if version.old else 0)  # The stamp sits over the right side.
+        folder_rect = QRectF(inner.left(), inner.top() + 19, room, 18)
+        p.drawText(folder_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(folder, Qt.ElideMiddle, int(folder_rect.width())))
+        facts = [_date(version.mtime)]
+        if version.edition and version.copy_of is None:
+            facts.append(edition_text(version))
+        if version.copy_of is not None:
+            facts.append(t("Identical copy"))
+        elif version.parent is None:
+            facts.append(t("Starting point"))
+        elif version.changed is not None:
+            facts.append(t("Changed {count} characters", count=_number(version.changed)))
+        line = "  ·  ".join(fact for fact in facts if fact)
+        warn = record and record.get("state") in ("changed", "missing")
+        p.setPen(QColor(WARNING if warn else TEXT_2))
+        if warn:
+            line = t("Changed since marked") if record["state"] == "changed" else t("Missing since marked")
+        facts_rect = QRectF(inner.left(), inner.top() + 37, room, 18)
+        p.drawText(facts_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(line, Qt.ElideRight, int(facts_rect.width())))
+        p.restore()
+        stamp_age = (self.clock - self.appear_at(version) - .18) / .38
+        if version.old and stamp_age > 0:
+            x = min(1.0, stamp_age)
+            scale = 1.9 - .9 * fun.ease_out_back(x, 2.0)
+            fun.draw_stamp(p, QPointF(rect.right() - 16, rect.center().y() + 10), t("Retired"), TEXT_3, 15, -14, min(1.0, x * 2.5) * .95, scale)
+        if version.copies > 1 and version.copy_of is None and age > .4:
+            self.paint_badge(p, rect, t("You saved this {count} times", count=version.copies), min(1.0, (age - .4) * 2))
+
+    def paint_badge(self, p, rect, text, share):
+        p.save()
+        p.setFont(_font(11, bold=True))
+        width = QFontMetrics(p.font()).horizontalAdvance(text) + 18
+        center = QPointF(rect.right() - width / 2 + 10, rect.top() - 2)
+        p.translate(center)
+        p.rotate(5)
+        scale = fun.ease_out_back(share, 2.6) if share < 1 else 1.0
+        p.scale(scale, scale)
+        box = QRectF(-width / 2, -10, width, 20)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(FUN_GOLD))
+        p.drawRoundedRect(box, 10, 10)
+        p.setPen(QColor("#2B2410"))
+        p.drawText(box, Qt.AlignCenter, text)
+        p.restore()
+
+    def circle_path(self, version, seed, grow=0.0):
+        rect = self.card(version).adjusted(-10 - grow, -9 - grow, 10 + grow, 9 + grow)
+        return marker_loop(fun.wobble_path(rect, seed, 2.8), rect.center(), -1.2 + seed % 1.5)
+
+    def paint_circle(self, p, version):
+        if version.id in self.circle_share:
+            share = self.circle_share[version.id]
+        else:
+            share = (self.clock - self.circle_from.get(version.id, 0.0)) / CIRCLE_SECONDS
+        if share <= 0:
+            return
+        record = self.marks.get(version.id, {})
+        warn = record.get("state") in ("changed", "missing")
+        ink = QColor(WARNING if warn else FUN_RED)
+        seed = version.id * .37
+        loop = self.circle_path(version, seed)
+        # Drawn like a marker: once round, then a little past the start on a second, looser pass.
+        first = _ease(share / .85)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(ink, 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(partial_path(loop, first, 96))
+        if share > .8:
+            overshoot = self.circle_path(version, seed + 1.3, 2.5)
+            faded = QColor(ink)
+            faded.setAlphaF(.75)
+            p.setPen(QPen(faded, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(partial_path(overshoot, min(.14, (share - .8) * .7), 24))
+        if share > .7:
+            tag_share = min(1.0, (share - .7) / .3)
+            rect = self.card(version)
+            p.save()
+            p.translate(rect.right() + 18, rect.top() - 4)
+            p.rotate(-8)
+            scale = fun.ease_out_back(tag_share, 2.2) if tag_share < 1 else 1.0
+            p.scale(scale, scale)
+            p.setFont(_font(15, bold=True))
+            text = t("Changed after marking") if warn else t("The real final")
+            width = QFontMetrics(p.font()).horizontalAdvance(text)
+            p.setPen(QColor(0, 0, 0, 150))
+            p.drawText(QRectF(1.5, -9, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
+            p.setPen(ink)
+            p.drawText(QRectF(0, -10.5, width + 4, 24), Qt.AlignLeft | Qt.AlignVCenter, text)
+            arrow = QPainterPath(QPointF(-4, 6))
+            arrow.quadTo(QPointF(-12, 16), QPointF(-22, 14))
+            p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap))
+            p.drawPath(arrow)
+            p.drawLine(QPointF(-22, 14), QPointF(-16, 9))
+            p.drawLine(QPointF(-22, 14), QPointF(-15, 18))
+            p.restore()
+
+    # Input ----------------------------------------------------------------
+
+    def mousePressEvent(self, event):
+        version = self.version_at(event.position())
+        if event.button() == Qt.LeftButton and version:
+            self.press = (event.position(), version.id)
+            self.picked.emit(version.id, bool(event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)))
+        elif event.button() == Qt.RightButton and version:
+            self.picked.emit(version.id, False)
+            self.menu.emit(version.id, event.globalPosition().toPoint())
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.press and event.buttons() & Qt.LeftButton:
+            if (event.position() - self.press[0]).manhattanLength() >= QApplication.startDragDistance():
+                file_id = self.press[1]
+                self.press = None
+                self.dragged.emit(file_id)
+            return
+        version = self.version_at(event.position())
+        hover = version.id if version else None
+        if hover != self.hover:
+            self.hover = hover
+            self.setCursor(Qt.PointingHandCursor if version else Qt.ArrowCursor)
+            self.setToolTip(f"{version.name}\n{version.path}" if version else "")
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        self.press = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        version = self.version_at(event.position())
+        if version:
+            self.opened.emit(version.id)
+
+    def leaveEvent(self, event):
+        if self.hover is not None:
+            self.hover = None
+            self.update()
+
+    def keyPressEvent(self, event):
+        if not self.family:
+            return super().keyPressEvent(event)
+        ids = self.family.ids
+        if event.key() in (Qt.Key_Down, Qt.Key_Up):
+            index = ids.index(self.selected) if self.selected in ids else -1
+            index = min(len(ids) - 1, index + 1) if event.key() == Qt.Key_Down else max(0, index - 1)
+            self.picked.emit(ids[index], False)
+        elif event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.selected:
+            self.opened.emit(self.selected)
+        else:
+            super().keyPressEvent(event)
+
+
+class FamilyDelegate(QStyledItemDelegate):
+    """A family in the rail: its name, how many versions in how many folders, and a count."""
+
+    def sizeHint(self, option, index):
+        return QSize(220, 54)
+
+    def paint(self, p, option, index):
+        family = index.data(Qt.UserRole)
+        if family is None:
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(option.rect).adjusted(4, 2, -4, -2)
+        if option.state & QStyle.State_Selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(RAISED_HOVER))
+            p.drawRoundedRect(rect, 6, 6)
+        elif option.state & QStyle.State_MouseOver:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(RAISED))
+            p.drawRoundedRect(rect, 6, 6)
+        inner = rect.adjusted(10, 7, -10, -7)
+        count = str(len(family.versions))
+        p.setFont(_font(12))
+        count_w = QFontMetrics(p.font()).horizontalAdvance(count) + 14
+        badge = QRectF(inner.right() - count_w, inner.top() + 1, count_w, 20)
+        p.setPen(QPen(QColor(HAIRLINE_STRONG), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(badge, 6, 6)
+        p.setPen(QColor(TEXT_2))
+        p.drawText(badge, Qt.AlignCenter, count)
+        p.setFont(_font(13))
+        p.setPen(QColor(TEXT))
+        title_rect = QRectF(inner.left(), inner.top(), inner.width() - count_w - 8, 20)
+        p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(family.title, Qt.ElideRight, int(title_rect.width())))
+        p.setFont(_font(12))
+        notes = [t("{folders} folders", folders=family.folders) if family.folders > 1 else t("One folder")]
+        if family.copies:
+            notes.append(t("{count} identical", count=family.copies))
+        if any(version.old for version in family.versions):
+            notes.append(t("Has an old edition"))
+        p.setPen(QColor(TEXT_3))
+        meta = QRectF(inner.left(), inner.top() + 21, inner.width(), 18)
+        p.drawText(meta, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText("  ·  ".join(notes), Qt.ElideRight, int(meta.width())))
+        p.restore()
+
+
+class DiffPanel(QFrame):
+    """Two versions side by side in time: paragraphs removed in red, added in green."""
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("versionsDiff")
+        self.setStyleSheet(f"QFrame#versionsDiff {{ border-top:1px solid {HAIRLINE}; background:{BG}; }}")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(24, 12, 24, 12)
+        column.setSpacing(6)
+        row = QHBoxLayout()
+        self.heading = QLabel()
+        self.heading.setTextFormat(Qt.PlainText)
+        self.heading.setObjectName("detailTitle")
+        self.heading.setMinimumWidth(10)
+        row.addWidget(self.heading, 1)
+        close = QPushButton(t("Close comparison"))
+        close.setObjectName("quiet")
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(self.closed.emit)
+        row.addWidget(close)
+        column.addLayout(row)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.PlainText)
+        self.summary.setObjectName("caption")
+        column.addWidget(self.summary)
+        self.text = QTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setFrameShape(QFrame.NoFrame)
+        column.addWidget(self.text, 1)
+        self.result = None
+
+    def show_diff(self, old, new, old_text, new_text):
+        self.result = sv.diff(old_text, new_text)
+        summary = self.result["summary"]
+        self.heading.setText(t("{old} to {new}", old=old.name, new=new.name))
+        self.summary.setText(t("{added} paragraphs added  ·  {removed} removed  ·  {chars} characters changed",
+                               added=summary["added"], removed=summary["removed"], chars=_number(summary["chars"])))
+        self.text.setHtml(self.render(self.result))
+
+    @staticmethod
+    def render(result):
+        if not result["entries"]:
+            return f'<p style="color:{TEXT_3}">{html.escape(t("No text to compare"))}</p>'
+        colors = {"added": ("rgba(120,200,140,0.13)", "rgba(120,200,140,0.38)", "#A8DDB5", "+"),
+                  "removed": ("rgba(229,103,94,0.13)", "rgba(229,103,94,0.40)", "#F0A39C", "−")}
+        parts, waiting = [], 0
+
+        def flush():
+            if waiting:
+                parts.append(f'<p style="color:{TEXT_3}; margin:6px 0 6px 18px; font-size:12px">'
+                             f'{html.escape(t("{count} paragraphs unchanged", count=waiting))}</p>')
+
+        for entry in result["entries"]:
+            if entry["kind"] == "same":
+                waiting += 1
+                continue
+            flush()
+            waiting = 0
+            soft, strong, ink, sign = colors[entry["kind"]]
+            if entry.get("segments"):
+                body = "".join(f'<span style="background:{strong}; color:{TEXT}">{html.escape(text)}</span>' if changed else html.escape(text)
+                               for text, changed in entry["segments"])
+            else:
+                body = html.escape(entry["text"])
+            parts.append(f'<table width="100%" cellspacing="0" cellpadding="6" style="margin:2px 0; background:{soft}">'
+                         f'<tr><td width="18" style="color:{ink}">{sign}</td><td style="color:{TEXT_2}">{body}</td></tr></table>')
+        flush()
+        return "".join(parts)
+
+
+class Page(StudyPage):
+    key = "versions"
+    title = "Version trees"
+    glyph = "branch"
+
+    def __init__(self, host, parent=None):
+        super().__init__(host, parent)
+        self.found = []
+        self.shown = []
+        self.marks = {}
+        self.family = None
+        self.order = "versions"
+        self.generation = 0
+        self.loading = False
+        self.results = _Results(self)
+        self.results.ready.connect(self.loaded)
+        try:
+            sv.ensure_schema(host.core)
+        except Exception:  # A read-only archive still shows its families.
+            pass
+        self.build()
+
+    # Building -------------------------------------------------------------
+
+    def build(self):
+        shell = QHBoxLayout(self)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        rail = QFrame()
+        rail.setObjectName("versionsRail")
+        rail.setFixedWidth(256)
+        self.rail = rail
+        rail.setStyleSheet(f"QFrame#versionsRail {{ border-right:1px solid {HAIRLINE}; }}")
+        column = QVBoxLayout(rail)
+        column.setContentsMargins(0, 4, 12, 8)
+        column.setSpacing(8)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText(t("Filter families"))
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self.apply_filter)
+        column.addWidget(self.filter)
+        switch = QFrame()
+        switch.setObjectName("viewSwitch")
+        switch_row = QHBoxLayout(switch)
+        switch_row.setContentsMargins(2, 2, 2, 2)
+        switch_row.setSpacing(2)
+        self.sort_buttons = {}
+        for order, text in (("versions", t("Most versions")), ("recent", t("Latest saved"))):
+            choice = QPushButton(text)
+            choice.setObjectName("view")
+            choice.setCheckable(True)
+            choice.setChecked(order == self.order)
+            choice.setCursor(Qt.PointingHandCursor)
+            choice.clicked.connect(lambda checked=False, order=order: self.set_order(order))
+            switch_row.addWidget(choice, 1)
+            self.sort_buttons[order] = choice
+        column.addWidget(switch)
+        self.list = QListWidget()
+        self.list.setObjectName("versionsList")
+        self.list.setStyleSheet("QListWidget#versionsList { background:transparent; border:none; outline:none; }")
+        self.list.setItemDelegate(FamilyDelegate(self.list))
+        self.list.setMouseTracking(True)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.currentRowChanged.connect(self.pick_family)
+        column.addWidget(self.list, 1)
+        shell.addWidget(rail)
+
+        main = QWidget()
+        body = QVBoxLayout(main)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        header = QVBoxLayout()
+        header.setContentsMargins(24, 4, 0, 0)
+        header.setSpacing(2)
+        titles = header
+        self.heading = QLabel()
+        self.heading.setTextFormat(Qt.PlainText)
+        self.heading.setObjectName("detailTitle")
+        self.heading.setMinimumWidth(10)
+        titles.addWidget(self.heading)
+        facts = QHBoxLayout()
+        facts.setSpacing(12)
+        self.meta = QLabel()
+        self.meta.setTextFormat(Qt.PlainText)
+        self.meta.setObjectName("caption")
+        facts.addWidget(self.meta)
+        self.finals = QLabel()
+        self.finals.setTextFormat(Qt.PlainText)
+        self.finals.setStyleSheet(f"color:{FUN_GOLD}; font-size:12px;")
+        facts.addWidget(self.finals)
+        self.warning = QLabel()
+        self.warning.setTextFormat(Qt.PlainText)
+        self.warning.setObjectName("warning")
+        facts.addWidget(self.warning)
+        facts.addStretch()
+        titles.addLayout(facts)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 10, 0, 0)
+        actions.setSpacing(8)
+        self.mark_button = self.action(t("Mark as"), self.show_mark_menu)
+        self.compare_button = self.action(t("Compare with parent"), self.compare_with_parent)
+        self.export_button = self.action(t("Export timeline"), self.export_timeline)
+        for widget in (self.mark_button, self.compare_button, self.export_button):
+            actions.addWidget(widget)
+        actions.addSpacing(8)
+        self.hint = QLabel(t("Click a version to show it. Ctrl-click a second one to compare. Double-click to open."))
+        self.hint.setTextFormat(Qt.PlainText)
+        self.hint.setObjectName("caption")
+        self.hint.setMinimumWidth(10)
+        actions.addWidget(self.hint, 1)
+        actions.addStretch()
+        header.addLayout(actions)
+        body.addLayout(header)
+        body.addSpacing(4)
+
+        self.split = QSplitter(Qt.Vertical)
+        self.split.setHandleWidth(1)
+        self.split.setChildrenCollapsible(False)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setStyleSheet(
+            f"QScrollBar:horizontal {{ background:transparent; height:6px; margin:0; }}"
+            f"QScrollBar::handle:horizontal {{ background:{HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
+            "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
+            "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }")
+        self.scroll.setWidgetResizable(True)
+        self.canvas = TreeCanvas()
+        self.canvas.picked.connect(self.pick_version)
+        self.canvas.opened.connect(self.host.open_file)
+        self.canvas.dragged.connect(self.host.drag_file)
+        self.canvas.menu.connect(self.host.show_file_menu)
+        self.scroll.setWidget(self.canvas)
+        self.split.addWidget(self.scroll)
+        self.diff = DiffPanel()
+        self.diff.closed.connect(self.close_diff)
+        self.diff.hide()
+        self.split.addWidget(self.diff)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        body.addWidget(self.split, 1)
+        self.empty = QLabel()
+        self.empty.setTextFormat(Qt.PlainText)
+        self.empty.setObjectName("hint")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        body.addWidget(self.empty, 1)
+        self.empty.hide()
+        shell.addWidget(main, 1)
+        self.update_actions()
+
+    def action(self, text, callback):
+        widget = QPushButton(text)
+        widget.setCursor(Qt.PointingHandCursor)
+        widget.setFocusPolicy(Qt.TabFocus)
+        widget.clicked.connect(callback)
+        return widget
+
+    # Data -----------------------------------------------------------------
+
+    def refresh(self):
+        """Families come from a worker; the cache makes a revisit instant."""
+        self.generation += 1
+        generation = self.generation
+        self.loading = True
+        if not self.found:
+            self.show_empty(t("Lining up versions…"))
+        core = self.host.core
+
+        def work():
+            try:
+                found = sv.families(core)
+                states = sv.mark_states(core)
+            except Exception as error:  # Shown as an empty page rather than a crash.
+                found, states = [], {"error": str(error)}
+            self.results.ready.emit(generation, found, states)
+
+        threading.Thread(target=work, name="study-versions", daemon=True).start()
+
+    def loaded(self, generation, found, states):
+        if generation != self.generation:
+            return
+        self.loading = False
+        same = [family.ids for family in found] == [family.ids for family in self.found]
+        self.found = found
+        self.marks = {key: value for key, value in states.items() if key != "error"}
+        keep = self.family.key if self.family else None
+        self.fill_list(keep, animate=not same)
+        self.host.set_page_caption(self.caption())
+        changed = [record for record in self.marks.values() if record.get("state") == "changed"]
+        if changed:
+            self.host.show_status(t("A marked version was changed after it was marked."), 6)
+
+    def wait_loaded(self, seconds=10.0):
+        """Spins the event loop until the families arrive. For tests and scripted screenshots."""
+        deadline = time.monotonic() + seconds
+        while self.loading and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(.01)
+        QApplication.processEvents()
+        return not self.loading
+
+    def show_family(self, title, animate=True):
+        """Opens the first family with this title, as if it was clicked in the rail."""
+        for row, family in enumerate(self.shown):
+            if family.title == title:
+                self.list.blockSignals(True)
+                self.list.setCurrentRow(row)
+                self.list.blockSignals(False)
+                self.open_family(family, animate)
+                return family
+        return None
+
+    def version_named(self, name):
+        return next((version for version in self.family.versions if version.name == name), None) if self.family else None
+
+    def caption(self):
+        if not self.found:
+            return ""
+        return t("{count} families  ·  {files} versions", count=len(self.found), files=sum(len(family.versions) for family in self.found))
+
+    def set_order(self, order):
+        self.order = order
+        for key, choice in self.sort_buttons.items():
+            choice.setChecked(key == order)
+        self.fill_list(self.family.key if self.family else None, animate=False)
+
+    def apply_filter(self, *args):
+        self.fill_list(self.family.key if self.family else None, animate=False)
+
+    def fill_list(self, keep=None, animate=True):
+        self.shown = sv.filter_families(sv.sort_families(self.found, self.order), self.filter.text())
+        self.list.blockSignals(True)
+        self.list.clear()
+        for family in self.shown:
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, family)
+            item.setToolTip(family.title)
+            self.list.addItem(item)
+        self.list.blockSignals(False)
+        if not self.found:
+            self.show_empty(t("No versions to line up yet. When one document is saved under several names, in any folders, its versions line up here.")
+                            if not self.loading else t("Lining up versions…"))
+            return
+        if not self.shown:
+            self.family = None
+            self.show_empty(t("No family matches this filter."))
+            return
+        index = next((number for number, family in enumerate(self.shown) if family.key == keep), 0)
+        keep_open = self.family is not None and self.shown[index].key == self.family.key and not animate
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(index)
+        self.list.blockSignals(False)
+        if keep_open:
+            self.family = self.shown[index]
+            selected, second = self.canvas.selected, self.canvas.second
+            self.canvas.set_family(self.family, self.family_marks(), animate=False)
+            self.canvas.selected, self.canvas.second = selected, second
+            self.show_family_facts()
+        else:
+            self.open_family(self.shown[index], animate)
+
+    def pick_family(self, row):
+        if 0 <= row < len(self.shown):
+            self.open_family(self.shown[row], True)
+
+    def family_marks(self):
+        if not self.family:
+            return {}
+        return {file_id: record for file_id, record in self.marks.items() if self.family.version(file_id)}
+
+    def open_family(self, family, animate=True):
+        self.family = family
+        self.empty.hide()
+        self.split.show()
+        self.hint.setVisible(self.width() - self.rail.width() >= 760)
+        self.close_diff()
+        self.canvas.set_family(family, self.family_marks(), animate)
+        self.scroll.verticalScrollBar().setValue(0)
+        self.show_family_facts()
+
+    def show_family_facts(self):
+        family = self.family
+        self.heading.setText(family.title)
+        folders = family.folders
+        self.meta.setText(t("{count} versions in {folders} folders", count=len(family.versions), folders=folders) if folders > 1
+                          else t("{count} versions in one folder", count=len(family.versions)))
+        self.finals.setText(t("Final-draft evolutions: {count}", count=family.finals) if family.finals else "")
+        self.finals.setVisible(bool(family.finals))
+        changed = [record for record in self.family_marks().values() if record.get("state") in ("changed", "missing")]
+        self.warning.setText(t("A marked version changed after it was marked") if changed else "")
+        self.warning.setVisible(bool(changed))
+        self.update_actions()
+
+    def show_empty(self, text):
+        self.family = None
+        self.empty.setText(text)
+        self.empty.show()
+        self.split.hide()
+        self.hint.hide()
+        self.heading.setText("")
+        self.meta.setText("")
+        self.finals.hide()
+        self.warning.hide()
+        self.update_actions()
+
+    def update_actions(self):
+        version = self.family.version(self.canvas.selected) if self.family and self.canvas.selected else None
+        self.mark_button.setEnabled(version is not None)
+        self.compare_button.setEnabled(bool(version and version.parent is not None))
+        self.export_button.setEnabled(self.family is not None)
+
+    # Versions -------------------------------------------------------------
+
+    def pick_version(self, file_id, add):
+        if not self.family:
+            return
+        version = self.family.version(file_id)
+        if version is None:
+            return
+        if add and self.canvas.selected and self.canvas.selected != file_id:
+            self.canvas.second = file_id
+            self.canvas.update()
+            self.show_diff()
+            return
+        repeat = self.canvas.selected == file_id
+        self.canvas.selected, self.canvas.second = file_id, None
+        self.canvas.update()
+        self.diff.hide()
+        self.update_actions()
+        self.host.select_file(file_id)
+        if not repeat:
+            self.celebrate(version)
+
+    def celebrate(self, version):
+        rect = self.canvas.card(version)
+        at = QPointF(rect.center().x(), rect.top() - 6)
+        if version.copy_of is not None:
+            fun.float_text(self.canvas, t("Identical, byte for byte"), at, FUN_GOLD, 16)
+        elif version.changed:
+            fun.float_text(self.canvas, t("Changed {count} characters again", count=_number(version.changed)), at, FUN_GOLD, 18)
+
+    def select_versions(self, first, second=None):
+        """Selects one version, or two to compare. For tests and scripted screenshots too."""
+        self.pick_version(first, False)
+        if second is not None:
+            self.pick_version(second, True)
+
+    def compare_with_parent(self):
+        version = self.family.version(self.canvas.selected) if self.family and self.canvas.selected else None
+        if version and version.parent is not None:
+            self.canvas.second = version.parent
+            self.canvas.update()
+            self.show_diff()
+
+    def show_diff(self):
+        one, other = self.family.version(self.canvas.selected), self.family.version(self.canvas.second)
+        if not one or not other:
+            return
+        old, new = sorted((one, other), key=lambda version: (version.mtime, version.id))
+        texts = self.host.core.bodies([old.id, new.id])
+        self.diff.show_diff(old, new, texts.get(old.id, ""), texts.get(new.id, ""))
+        self.diff.show()
+        height = max(240, self.split.height() // 2)
+        self.split.setSizes([self.split.height() - height, height])
+        version = self.family.version(self.canvas.second)
+        rect = self.canvas.card(version)
+        self.scroll.ensureVisible(int(rect.center().x()), int(rect.center().y()), 40, 60)
+
+    def close_diff(self):
+        self.diff.hide()
+        if self.canvas.second is not None:
+            self.canvas.second = None
+            self.canvas.update()
+
+    # Marks ----------------------------------------------------------------
+
+    def show_mark_menu(self):
+        menu = QMenu(self)
+        file_id = self.canvas.selected
+        current = self.marks.get(file_id, {}).get("label")
+        saved = sv.mark_names(self.host.core)
+        for label in (*sv.LABELS, *(sv.CUSTOM + name for name in saved)):
+            choice = menu.addAction(color_dot(sv.mark_color(label)), mark_display(label))
+            choice.setCheckable(True)
+            choice.setChecked(label == current)
+            choice.triggered.connect(lambda checked=False, label=label: self.mark_version(file_id, label))
+        menu.addSeparator()
+        menu.addAction(t("New mark\u2026")).triggered.connect(lambda: self.ask_mark_name(file_id))
+        if saved:
+            forget = menu.addMenu(t("Forget a saved mark name"))
+            for name in saved:
+                forget.addAction(name).triggered.connect(lambda checked=False, name=name: self.forget_mark_name(name))
+        if current:
+            menu.addAction(t("Remove mark")).triggered.connect(lambda: self.unmark_version(file_id))
+        menu.exec(self.mark_button.mapToGlobal(self.mark_button.rect().bottomLeft()))
+
+    def ask_mark_name(self, file_id):
+        name, ok = QInputDialog.getText(self, t("New mark"), t("Name this mark, for example a blind review copy or one per company."))
+        return self.mark_custom(file_id, name) if ok else None
+
+    def mark_custom(self, file_id, name):
+        """Marks with a name the person typed. Typing a built-in's wording picks that built-in."""
+        name = sv.clean_mark_name(name)
+        if not name:
+            return None
+        builtin = next((label for label, text in MARK_NAMES.items() if t(text).casefold() == name.casefold()), None)
+        return self.mark_version(file_id, builtin or sv.custom_label(name))
+
+    def forget_mark_name(self, name):
+        sv.forget_mark_name(self.host.core, name)
+        self.host.show_status(t("{name} is no longer offered. Versions already marked keep it.", name=name), 5)
+
+    def mark_version(self, file_id, label):
+        if not self.family or not self.family.version(file_id):
+            return None
+        try:
+            record = sv.mark(self.host.core, file_id, label, self.family.ids)
+        except (OSError, ValueError):
+            self.host.show_status(t("Could not read this file to mark it."), 5)
+            return None
+        record["state"] = "same"
+        label = record["label"]
+        for other in self.family.ids:
+            if other != file_id and self.marks.get(other, {}).get("label") == label:
+                self.marks.pop(other)
+        self.marks[file_id] = record
+        self.canvas.marks = self.family_marks()
+        self.canvas.circle_from = {key: value for key, value in self.canvas.circle_from.items() if key in self.canvas.marks}
+        self.canvas.setMinimumSize(self.canvas.content_size())
+        if label == CIRCLED:
+            self.canvas.draw_circle(file_id)
+        else:
+            self.canvas.update()
+            rect = self.canvas.card(self.family.version(file_id))
+            fun.stamp(self.canvas, mark_display(label), QPointF(rect.right() - 54, rect.center().y() + 6), sv.mark_color(label), 16, -10)
+        self.show_family_facts()
+        when = dt.datetime.fromtimestamp(record["marked_at"]).strftime("%Y-%m-%d %H:%M")
+        self.host.show_status(t("Marked as {label}. SHA-256 {digest} kept, {time}.", label=mark_display(label), digest=record["sha256"][:12] + "…", time=when), 8)
+        self.host.roo_say(t("Fingerprint saved. If this file changes, you will know."), "happy", 4)
+        return record
+
+    def unmark_version(self, file_id):
+        sv.unmark(self.host.core, file_id)
+        self.marks.pop(file_id, None)
+        self.canvas.marks = self.family_marks()
+        self.canvas.update()
+        self.show_family_facts()
+        self.host.show_status(t("Mark removed"), 3)
+
+    # Export ---------------------------------------------------------------
+
+    def export_timeline(self):
+        if not self.family:
+            return None
+        folder = QFileDialog.getExistingDirectory(self, t("Choose a folder for the timeline"))
+        return self.export_to(folder) if folder else None
+
+    def export_to(self, folder):
+        headers = [t(text) for text in sv.HEADERS]
+        names = {label: t(MARK_NAMES[label]) for label in sv.LABELS}
+        filename = t("{title} version timeline {date}.csv", title=self.family.title, date=dt.date.today().isoformat())
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            path = sv.export_timeline(self.family, folder, filename, headers, self.family_marks(), names)
+        except OSError as error:
+            self.host.show_status(t("Could not save the timeline: {error}", error=error.strerror or str(error)), 6)
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.host.show_status(t("Timeline saved to {path}", path=str(path)), 8)
+        return path
+
+    def resizeEvent(self, event):
+        # Narrow windows give the tree the room: a slimmer rail, and the hint goes.
+        self.rail.setFixedWidth(256 if self.width() >= 980 else 196)
+        self.hint.setVisible(self.width() - self.rail.width() >= 760 and self.family is not None)
+        super().resizeEvent(event)
+
+    def hideEvent(self, event):
+        if self.canvas._animation is not None:
+            self.canvas.play(False)
+        super().hideEvent(event)

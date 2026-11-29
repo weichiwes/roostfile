@@ -1,0 +1,503 @@
+"""Version trees: finding families across folders, editions, parents, diffs, marks and the CSV timeline."""
+import csv
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import study_versions as sv
+from core import ArchiveCore
+
+DAY = 86400
+
+
+def row(file_id, name, folder="", size=None, mtime=None, path=None):
+    return {"id": file_id, "name": name, "relative_path": f"{folder}/{name}" if folder else name,
+            "path": path or f"/nowhere/{file_id}/{name}", "ext": os.path.splitext(name)[1], "size": size or 1000 + file_id,
+            "mtime": mtime if mtime is not None else 1_700_000_000 + file_id * DAY, "content_hash": "", "last_used": 0}
+
+
+class NameTests(unittest.TestCase):
+    def test_version_tails_come_off(self):
+        cases = {
+            "论文终稿.docx": "论文", "论文终稿-最新.docx": "论文", "论文-终稿-导师改2.docx": "论文",
+            "论文初稿.docx": "论文", "论文定稿(1).docx": "论文", "毕业论文_v3_老师批改.docx": "毕业论文",
+            "简历终版(2).pdf": "简历", "简历终版.pdf": "简历", "合同 - 副本.docx": "合同",
+            "肖四_2026版.pdf": "肖四", "肖四(1).pdf": "肖四", "查重报告_第3版.pdf": "查重报告",
+            "2027国考职位表.xlsx": "国考职位表", "Thesis final - advisor edits.docx": "Thesis",
+            "report v2 final.docx": "report", "Resume final (2).pdf": "Resume", "合同 2.docx": "合同",
+            "方案20261102.docx": "方案", "方案_2026-11-02.docx": "方案",
+        }
+        for name, base in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(sv.strong_base(name), base)
+
+    def test_names_that_are_not_versions_stay_whole(self):
+        for name in ("整改报告.docx", "2023年12月六级真题第2套.pdf", "2024年6月六级真题第1套.pdf", "第3周_高斯定理.pdf"):
+            with self.subTest(name=name):
+                self.assertEqual(sv.strong_base(name), os.path.splitext(name)[0])
+        self.assertEqual(sv.strong_base("2023年12月六级真题第2套(1).pdf"), "2023年12月六级真题第2套")
+
+    def test_company_and_role_tags_come_off_the_loose_base(self):
+        self.assertEqual(sv.strong_base("简历-字节.pdf"), "简历-字节")
+        self.assertEqual(sv.loose_base("简历-字节.pdf"), "简历")
+        self.assertEqual(sv.loose_base("简历_英文.pdf"), "简历")
+        self.assertEqual(sv.loose_base("简历-腾讯-后端.pdf"), "简历")
+
+    def test_generic_names_are_not_keys(self):
+        for base in ("新建 Microsoft Word 文档", "未命名", "a", "ab", "2026", "微信图片_20261102"):
+            with self.subTest(base=base):
+                self.assertEqual(sv.name_key(base), "")
+        self.assertEqual(sv.name_key("论文"), "论文")
+
+    def test_final_names(self):
+        self.assertTrue(sv.is_final_name("论文终稿-最新.docx"))
+        self.assertTrue(sv.is_final_name("Thesis FINAL.docx"))
+        self.assertFalse(sv.is_final_name("论文初稿.docx"))
+
+
+class EditionTests(unittest.TestCase):
+    def test_editions_from_names(self):
+        self.assertEqual(sv.edition_of("肖四_2026版.pdf"), ("year", 2026))
+        self.assertEqual(sv.edition_of("2027国考职位表.xlsx"), ("year", 2027))
+        self.assertEqual(sv.edition_of("查重报告_第3版.pdf"), ("ord", 3))
+        self.assertEqual(sv.edition_of("高数教材第三版.pdf"), ("ord", 3))
+        self.assertEqual(sv.edition_of("Calculus 2nd edition.pdf"), ("ord", 2))
+        self.assertIsNone(sv.edition_of("2023年12月六级真题第2套.pdf"))  # A date, not an edition.
+        self.assertIsNone(sv.edition_of("论文终稿.docx"))
+
+    def test_edition_from_first_lines(self):
+        text = "肖秀荣考研政治终极预测4套卷 2026版\n第一套"
+        self.assertEqual(sv.edition_of("肖四(1).pdf", text), ("year", 2026))
+        self.assertIsNone(sv.edition_of("公告.pdf", "报名时间：2026年10月15日"))
+
+    def test_older_editions_are_marked_old(self):
+        rows = [row(1, "肖四_2026版.pdf", "政治"), row(2, "肖四_2027版.pdf", "政治"), row(3, "肖四(1).pdf", "下载", size=1001)]
+        texts = {1: "肖秀荣 4套卷 2026版\n第一套 分析题 第34题\n马克思主义基本原理",
+                 2: "肖秀荣 4套卷 2027版\n第一套 分析题 第34题\n马克思主义基本原理",
+                 3: "肖秀荣 4套卷 2026版\n第一套 分析题 第34题\n马克思主义基本原理"}
+        families, info = sv.group(None, rows, texts)
+        self.assertEqual(len(families), 1)
+        family = sv.build_family(families[0], info)
+        old = {version.name: version.old for version in family.versions}
+        self.assertEqual(old, {"肖四_2026版.pdf": True, "肖四_2027版.pdf": False, "肖四(1).pdf": True})
+
+
+class DiffTests(unittest.TestCase):
+    def test_counts_and_paragraphs(self):
+        old = "第一章 绪论\n本文研究方法。\n第二章 相关工作"
+        new = "第一章 绪论\n本文研究改进方法。\n第二章 相关工作\n第三章"
+        result = sv.diff(old, new)
+        self.assertEqual(result["summary"]["added"], 2)
+        self.assertEqual(result["summary"]["removed"], 1)
+        self.assertEqual(result["summary"]["same"], 2)
+        self.assertEqual(result["summary"]["chars"], 5)  # 改进 typed, 第三章 added.
+        self.assertEqual(sv.changed_chars(old, new), 5)
+        edited = next(entry for entry in result["entries"] if entry["kind"] == "added" and entry.get("segments"))
+        self.assertIn(("改进", True), edited["segments"])
+        self.assertEqual(sv.changed_chars(old, old), 0)
+
+    def test_removed_and_replaced_paragraphs(self):
+        result = sv.diff("甲\n乙乙乙乙\n丙", "甲\n丙\n完全不同的一段话")
+        kinds = [entry["kind"] for entry in result["entries"]]
+        self.assertEqual(kinds.count("removed"), 1)
+        self.assertEqual(kinds.count("added"), 1)
+        self.assertEqual(result["summary"]["chars"], 4 + 8)
+
+    def test_whitespace_is_not_a_change_and_radicals_read_as_characters(self):
+        self.assertEqual(sv.changed_chars("个人简历\n教育背景", "  个人简历  \n\n教育背景"), 0)
+        self.assertEqual(sv.paragraphs("⼤学"), ["大学"])
+        self.assertEqual(sv.paragraphs("经历：某公司"), ["经历：某公司"])  # Full-width punctuation kept for display.
+
+
+class ParentTests(unittest.TestCase):
+    def test_a_fork_takes_a_new_lane(self):
+        trunk = "\n".join(f"第{i}节 这一节讨论检测算法的第{i}个方面，并给出实验数据。" for i in range(1, 9))
+        rows = [row(1, "方案.docx"), row(2, "方案-修改版.docx"), row(3, "方案-老师改.docx"), row(4, "方案-最新.docx")]
+        texts = {
+            1: trunk,
+            2: trunk + "\n新增一节：讨论在复杂电磁环境下的鲁棒性和改进方向。",
+            3: trunk.replace("实验数据", "仿真结果"),  # Grew from 1, not from 2.
+            4: trunk + "\n新增一节：讨论在复杂电磁环境下的鲁棒性和改进方向。\n再加一段总结。",
+        }
+        families, info = sv.group(None, rows, texts)
+        family = sv.build_family(families[0], info)
+        parents = {version.id: version.parent for version in family.versions}
+        self.assertEqual(parents, {1: None, 2: 1, 3: 1, 4: 2})
+        lanes = {version.id: version.lane for version in family.versions}
+        self.assertEqual(lanes[1], lanes[2])
+        self.assertEqual(lanes[2], lanes[4])
+        self.assertNotEqual(lanes[3], lanes[1])
+        self.assertEqual(family.lanes, 2)
+        self.assertEqual([version.row for version in family.versions], [0, 1, 2, 3])
+        self.assertEqual(family.version(2).changed, sv.changed_chars(texts[1], texts[2]))
+
+    def test_lanes_are_reused_once_a_branch_ends(self):
+        family = sv.Family("f1", "x", [sv.Version(i, f"{i}.docx", "", "", ".docx", 1, i) for i in range(1, 6)])
+        for child, parent in ((2, 1), (3, 1), (4, 2), (5, 4)):
+            family.version(child).parent = parent
+        family.version(3).copy_of = 1  # A repeat copy never carries the trunk.
+        sv.layout(family)
+        self.assertEqual([family.version(i).lane for i in range(1, 6)], [0, 0, 1, 0, 0])
+
+    def test_unrelated_text_with_one_name_stays_apart_across_folders(self):
+        rows = [row(1, "笔记.docx", "高数"), row(2, "笔记.docx", "物理")]
+        texts = {1: "二重积分的计算方法与换元法，极坐标下的面积元素。", 2: "高斯定理：通过闭合曲面的电通量与包围的电荷成正比。"}
+        families, _ = sv.group(None, rows, texts)
+        self.assertEqual(families, [])
+
+    def test_same_text_under_unrelated_names(self):
+        body = "\n".join(f"第{i}段 低信噪比条件下的信号检测问题与改进算法的推导过程。" for i in range(6))
+        rows = [row(1, "毕业设计.docx", "a"), row(2, "交给导师的.docx", "b")]
+        families, _ = sv.group(None, rows, {1: body, 2: body + "\n致谢"})
+        self.assertEqual(len(families), 1)
+
+
+class DemoArchiveTests(unittest.TestCase):
+    """The study demo: a made-up student's files."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        from study_demo import prepare_study_demo
+        cls.app = QApplication.instance() or QApplication([])
+        source = prepare_study_demo(ROOT, "zh")
+        cls.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.copy = Path(cls.folder.name) / "archive"
+        shutil.copytree(source, cls.copy, ignore=shutil.ignore_patterns("vault"))
+        cls.core = ArchiveCore(cls.copy)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def family_of(self, name):
+        for family in sv.families(self.core):
+            if any(version.name == name for version in family.versions):
+                return family
+        return None
+
+    def names(self, family):
+        return {version.name for version in family.versions}
+
+    def test_families_found_across_folders(self):
+        found = sv.families(self.core)
+        thesis = self.family_of("论文终稿.docx")
+        self.assertEqual(self.names(thesis), {"论文初稿.docx", "论文终稿.docx", "论文终稿-最新.docx", "论文-终稿-导师改2.docx", "论文-终稿-导师改3.docx"})
+        self.assertIn("WeChat Files/wxid_demo/FileStorage/File/2026-11", {version.folder for version in thesis.versions})
+        self.assertEqual(thesis.title, "论文")
+        self.assertEqual(thesis.finals, 4)
+        resume = self.family_of("简历终版.pdf")
+        self.assertEqual(self.names(resume), {"简历终版.pdf", "简历终版(2).pdf", "简历-字节.pdf"})
+        self.assertIsNone(self.family_of("简历_英文.pdf"))  # Same base, different text.
+        for unrelated in ("2024年6月六级真题第1套.pdf", "在读证明.pdf", "本科成绩单_盖章.pdf", "2027年度中央机关公务员招考公告.pdf",
+                          "某省2027年度考试录用公务员公告.pdf", "查重报告_第3版.pdf", "AIGC检测报告.pdf"):
+            with self.subTest(name=unrelated):
+                self.assertIsNone(self.family_of(unrelated))
+        self.assertEqual(len(found), 5)
+        self.assertTrue(all(version.ext.lower() in sv.VERSIONED_EXTS for family in found for version in family.versions))
+
+    def test_identical_copies(self):
+        papers = self.family_of("2023年12月六级真题第2套(1).pdf")
+        self.assertEqual(len(papers.versions), 3)
+        self.assertEqual(papers.copies, 2)
+        self.assertTrue(all(version.copies == 3 for version in papers.versions))
+        first = papers.versions[0]
+        self.assertTrue(all(version.copy_of == first.id and version.changed == 0 for version in papers.versions[1:]))
+
+    def test_editions_and_parents_in_the_demo(self):
+        xiaosi = self.family_of("肖四_2027版.pdf")
+        by_name = {version.name: version for version in xiaosi.versions}
+        self.assertTrue(by_name["肖四_2026版.pdf"].old)
+        self.assertFalse(by_name["肖四_2027版.pdf"].old)
+        self.assertTrue(by_name["肖四(1).pdf"].old)
+        self.assertEqual(by_name["肖四(1).pdf"].parent, by_name["肖四_2026版.pdf"].id)  # The copy, not the newer edition.
+        self.assertEqual(by_name["肖四_2027版.pdf"].parent, by_name["肖四_2026版.pdf"].id)
+        self.assertEqual(xiaosi.lanes, 2)
+        thesis = self.family_of("论文终稿.docx")
+        order = [version.name for version in thesis.versions]
+        self.assertEqual(order, ["论文初稿.docx", "论文终稿.docx", "论文终稿-最新.docx", "论文-终稿-导师改2.docx", "论文-终稿-导师改3.docx"])
+        self.assertEqual([version.parent for version in thesis.versions], [None, *[version.id for version in thesis.versions[:-1]]])
+        self.assertTrue(all(version.changed > 0 for version in thesis.versions[1:]))
+
+    def test_cache_until_something_changes(self):
+        first = sv.families(self.core)
+        self.assertIs(sv.families(self.core), first)
+        self.assertIsNot(sv.families(self.core, use_cache=False), first)
+
+    def test_sort_and_filter(self):
+        found = sv.families(self.core)
+        self.assertEqual(sv.sort_families(found, "versions")[0].title, "论文")
+        recent = sv.sort_families(found, "recent")
+        self.assertEqual([family.newest for family in recent], sorted((family.newest for family in found), reverse=True))
+        self.assertEqual([family.title for family in sv.filter_families(found, "字节")], ["简历"])
+        self.assertEqual([family.title for family in sv.filter_families(found, "wechat 论文")], ["论文"])
+        self.assertEqual(len(sv.filter_families(found, "")), len(found))
+
+
+class MarkAndExportTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        base = Path(self.folder.name)
+        self.files = base / "files"
+        (self.files / "thesis").mkdir(parents=True)
+        (self.files / "chat").mkdir()
+        body = "\n".join(f"第{i}章 低信噪比条件下的信号检测方法研究，第{i}部分。" for i in range(1, 6))
+        self.paths = {
+            "draft": self.files / "thesis" / "论文终稿.md",
+            "advisor": self.files / "chat" / "论文-终稿-导师改2.md",
+        }
+        self.paths["draft"].write_text(body, encoding="utf-8")
+        self.paths["advisor"].write_text(body + "\n第6章 总结与展望。", encoding="utf-8")
+        now = time.time()
+        os.utime(self.paths["draft"], (now - 10 * DAY, now - 10 * DAY))
+        os.utime(self.paths["advisor"], (now - 2 * DAY, now - 2 * DAY))
+        self.core = ArchiveCore(base / "archive")
+        self.core.add_source(self.files, mode="index")
+        self.core.scan_all()
+        found = sv.families(self.core, use_cache=False)
+        self.assertEqual(len(found), 1)
+        self.family = found[0]
+        self.ids = {version.name: version.id for version in self.family.versions}
+
+    def test_mark_records_sha256_and_notices_a_change(self):
+        file_id = self.ids["论文-终稿-导师改2.md"]
+        record = sv.mark(self.core, file_id, "review", self.family.ids, now=1_800_000_000)
+        expected = hashlib.sha256(self.paths["advisor"].read_bytes()).hexdigest()
+        self.assertEqual(record["sha256"], expected)
+        stored = sv.marks(self.core)[file_id]
+        self.assertEqual((stored["label"], stored["sha256"], stored["marked_at"]), ("review", expected, 1_800_000_000))
+        self.assertEqual(sv.mark_states(self.core)[file_id]["state"], "same")
+        with open(self.paths["advisor"], "a", encoding="utf-8") as handle:  # A test file of our own.
+            handle.write("\n又改了一句。")
+        self.assertEqual(sv.mark_states(self.core)[file_id]["state"], "changed")
+        self.paths["advisor"].unlink()
+        self.assertEqual(sv.mark_states(self.core)[file_id]["state"], "missing")
+
+    def test_one_version_per_label_in_a_family(self):
+        draft, advisor = self.ids["论文终稿.md"], self.ids["论文-终稿-导师改2.md"]
+        sv.mark(self.core, draft, "current", self.family.ids)
+        sv.mark(self.core, advisor, "current", self.family.ids)
+        self.assertEqual({key: value["label"] for key, value in sv.marks(self.core).items()}, {advisor: "current"})
+        sv.mark(self.core, draft, "review", self.family.ids)
+        self.assertEqual({key: value["label"] for key, value in sv.marks(self.core).items()}, {advisor: "current", draft: "review"})
+        sv.unmark(self.core, advisor)
+        self.assertEqual(set(sv.marks(self.core)), {draft})
+        with self.assertRaises(ValueError):
+            sv.mark(self.core, draft, "favourite", self.family.ids)
+
+    def test_custom_mark_is_set_moved_and_remembered(self):
+        draft, advisor = self.ids["论文终稿.md"], self.ids["论文-终稿-导师改2.md"]
+        label = sv.custom_label("  盲审版 ")
+        self.assertEqual(label, "custom:盲审版")
+        sv.mark(self.core, draft, label, self.family.ids, now=100)
+        sv.mark(self.core, draft, "custom:投递版-字节", self.family.ids, now=200)  # Replaces this version's mark.
+        sv.mark(self.core, advisor, "custom:盲审版", self.family.ids, now=300)
+        sv.mark(self.core, advisor, "custom:投递版-字节", self.family.ids, now=400)  # Moves it: one version per mark.
+        self.assertEqual({key: value["label"] for key, value in sv.marks(self.core).items()}, {advisor: "custom:投递版-字节"})
+        sv.mark(self.core, draft, "custom:盲审版", self.family.ids, now=500)
+        sv.mark(self.core, advisor, "review", self.family.ids)
+        self.assertEqual({key: sv.mark_text(value["label"]) for key, value in sv.marks(self.core).items()},
+                         {draft: "盲审版", advisor: "review"})
+        self.assertEqual(sv.mark_names(self.core), ["盲审版", "投递版-字节"])  # Most recently used first.
+        sv.remember_mark_name(self.core, "预答辩版", now=600)
+        self.assertEqual(sv.mark_names(self.core)[0], "预答辩版")
+        sv.forget_mark_name(self.core, "盲审版")
+        self.assertNotIn("盲审版", sv.mark_names(self.core))
+        self.assertEqual(sv.marks(self.core)[draft]["label"], "custom:盲审版")  # The version keeps its mark.
+        self.assertEqual(sv.mark_states(self.core)[draft]["state"], "same")
+        with self.assertRaises(ValueError):
+            sv.mark(self.core, draft, "custom:   ", self.family.ids)
+        self.assertEqual(len(sv.clean_mark_name("x" * 80)), sv.MAX_MARK_NAME)
+
+    def test_mark_colours_are_stable(self):
+        from theme import FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+        self.assertEqual(sv.mark_color("review"), FUN_RED)
+        names = ["盲审版", "预答辩版", "导师确认版", "投递版-字节", "投递版-腾讯", "开题版", "中期版", "Final for committee"]
+        colours = [sv.mark_color(sv.custom_label(name)) for name in names]
+        self.assertEqual(colours, [sv.mark_color(sv.custom_label(name)) for name in names])
+        self.assertTrue(set(colours) <= {FUN_GOLD, FUN_SKY, FUN_PINK, FUN_VIOLET})
+        self.assertGreater(len(set(colours)), 1)
+        self.assertEqual(sv.mark_color("custom:盲审版"), sv.mark_color(sv.custom_label(" 盲审版")))
+        # From the name alone: the same on every computer, not from Python's per-run hash.
+        import zlib
+        self.assertEqual(sv.mark_color("custom:盲审版"), sv.CUSTOM_COLORS[zlib.crc32("盲审版".encode("utf-8")) % 4])
+
+    def test_csv_uses_the_mark_text(self):
+        draft, advisor = self.ids["论文终稿.md"], self.ids["论文-终稿-导师改2.md"]
+        sv.mark(self.core, draft, "custom:预答辩版", self.family.ids)
+        sv.mark(self.core, advisor, "review", self.family.ids)
+        path = sv.export_timeline(self.family, Path(self.folder.name) / "out", "t.csv", marked=sv.marks(self.core), mark_names={"review": "送审版"})
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        self.assertEqual([line[5] for line in rows[1:]], ["预答辩版", "送审版"])
+
+    def test_marks_go_with_the_file_record(self):
+        draft = self.ids["论文终稿.md"]
+        sv.mark(self.core, draft, "submitted", self.family.ids)
+        with self.core._write_lock, self.core._connect() as db:
+            db.execute("DELETE FROM files WHERE id=?", (draft,))
+        self.assertEqual(sv.marks(self.core), {})
+
+    def test_csv_timeline(self):
+        advisor = self.ids["论文-终稿-导师改2.md"]
+        sv.mark(self.core, advisor, "review", self.family.ids)
+        out = Path(self.folder.name) / "export"
+        marked = sv.mark_states(self.core)
+        path = sv.export_timeline(self.family, out, "timeline.csv", marked=marked, mark_names={"review": "Review copy"})
+        self.assertEqual(path, out / "timeline.csv")
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        self.assertEqual(rows[0], list(sv.HEADERS))
+        self.assertEqual([line[0] for line in rows[1:]], ["论文终稿.md", "论文-终稿-导师改2.md"])
+        first, second = rows[1], rows[2]
+        self.assertEqual(first[1], "thesis")
+        self.assertEqual(second[1], "chat")
+        self.assertEqual(int(second[3]), self.paths["advisor"].stat().st_size)
+        self.assertEqual(second[4], hashlib.sha256(self.paths["advisor"].read_bytes()).hexdigest())
+        self.assertEqual(first[4], hashlib.sha256(self.paths["draft"].read_bytes()).hexdigest())
+        self.assertEqual((first[5], second[5]), ("", "Review copy"))
+        self.assertEqual(first[6], "")
+        self.assertEqual(int(second[6]), sv.changed_chars(self.paths["draft"].read_text(encoding="utf-8"), self.paths["advisor"].read_text(encoding="utf-8")))
+        self.assertEqual(second[7], "论文终稿.md")
+        self.assertRegex(first[2], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        again = sv.export_timeline(self.family, out, "timeline.csv")
+        self.assertEqual(again.name, "timeline (2).csv")  # Never overwrites.
+        self.assertTrue(path.exists())
+
+
+class QtSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import desktop_app as ui
+        from study_demo import prepare_study_demo
+        cls.ui = ui
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(ui.STYLE)
+        source = prepare_study_demo(ui.BASE, "zh")
+        cls.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.copy = Path(cls.folder.name) / "archive"
+        shutil.copytree(source, cls.copy, ignore=shutil.ignore_patterns("vault"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def setUp(self):
+        import fun
+        from i18n import set_language
+        self.fun = fun
+        self.addCleanup(set_language, "en")
+        self.addCleanup(fun.set_reduced, False)
+        with patch.object(self.ui, "study_demo_dir", lambda base, language: self.copy):
+            self.window = self.ui.ArchiveWindow(demo="study", language_override="zh")
+        self.window.setAttribute(self.ui.Qt.WA_DontShowOnScreen, True)
+        self.window.resize(1440, 900)
+        self.window.show()
+        self.app.processEvents()
+        self.addCleanup(self.window.close)
+
+    def test_page_shows_families_and_compares(self):
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        self.assertTrue(page.wait_loaded())
+        self.assertEqual(page.list.count(), 5)
+        self.assertIn("5", self.window.result_count.text())
+        family = page.show_family("简历")
+        self.assertEqual(page.canvas.family, family)
+        self.assertEqual(page.heading.text(), "简历")
+        with patch.object(self.window, "select_file") as selected:
+            page.select_versions(page.version_named("简历终版(2).pdf").id, page.version_named("简历-字节.pdf").id)
+            selected.assert_called_once()
+        self.assertTrue(page.diff.isVisible())
+        summary = page.diff.result["summary"]
+        self.assertGreater(summary["added"], 0)
+        self.assertIn(str(summary["chars"]), page.diff.summary.text())
+        self.assertIn("高并发消息队列", page.diff.text.toPlainText())
+        page.close_diff()
+        self.assertFalse(page.diff.isVisible())
+        page.filter.setText("肖四")
+        self.assertEqual(page.list.count(), 1)
+        page.filter.setText("")
+        image = page.canvas.grab().toImage()
+        self.assertFalse(image.isNull())
+
+    def test_mark_draws_and_export_writes_csv(self):
+        self.fun.set_reduced(True)
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        family = page.show_family("论文")
+        self.assertGreater(page.canvas.clock, 1.6)  # Reduced motion: the final frame at once.
+        target = page.version_named("论文-终稿-导师改2.docx")
+        page.select_versions(target.id)
+        self.assertTrue(page.mark_button.isEnabled())
+        record = page.mark_version(target.id, "review")
+        self.assertEqual(record["sha256"], hashlib.sha256(Path(target.path).read_bytes()).hexdigest())
+        self.assertIn(target.id, page.canvas.marks)
+        self.assertGreaterEqual(page.canvas.circle_share[target.id], 1.0)
+        self.assertEqual(sv.marks(self.window.core)[target.id]["label"], "review")
+        page.canvas.grab()
+        with tempfile.TemporaryDirectory() as out:
+            path = page.export_to(out)
+            self.assertTrue(path.exists())
+            with open(path, encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual(rows[0][0], "文件名")
+            self.assertEqual(len(rows), 1 + len(family.versions))
+            self.assertIn("送审版", [line[5] for line in rows])
+        page.unmark_version(target.id)
+        self.assertNotIn(target.id, sv.marks(self.window.core))
+
+    def test_custom_marks_get_a_tag_not_the_circle(self):
+        self.fun.set_reduced(True)
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        page.show_family("简历")
+        byte = page.version_named("简历-字节.pdf")
+        page.select_versions(byte.id)
+        record = page.mark_custom(byte.id, "投递版-字节")
+        self.assertEqual(record["label"], "custom:投递版-字节")
+        self.assertNotIn(byte.id, page.canvas.circled())
+        self.assertEqual(page.canvas.marks[byte.id]["label"], "custom:投递版-字节")
+        self.assertIn("投递版-字节", sv.mark_names(self.window.core))
+        first = page.version_named("简历终版.pdf")
+        self.assertEqual(page.mark_custom(first.id, " 送审版 ")["label"], "review")  # The built-in's own words pick it.
+        self.assertEqual(page.canvas.circled(), [first.id])
+        page.mark_custom(first.id, "投递版-字节")  # Moved: the other version loses it.
+        self.assertNotIn(byte.id, page.marks)
+        self.assertEqual(page.marks[first.id]["label"], "custom:投递版-字节")
+        page.canvas.grab()
+        with tempfile.TemporaryDirectory() as out:
+            with open(page.export_to(out), encoding="utf-8-sig", newline="") as handle:
+                self.assertIn("投递版-字节", [line[5] for line in csv.reader(handle)])
+        page.forget_mark_name("投递版-字节")
+        self.assertNotIn("投递版-字节", sv.mark_names(self.window.core))
+        page.unmark_version(first.id)
+
+    def test_intro_animation_runs_and_ends(self):
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        page.show_family("肖四", animate=True)
+        self.assertLess(page.canvas.clock, 1.0)
+        deadline = time.monotonic() + 3
+        while page.canvas._animation is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertIsNone(page.canvas._animation)
+        self.assertGreater(page.canvas.clock, 1.6)
+
+
+if __name__ == "__main__":
+    unittest.main()

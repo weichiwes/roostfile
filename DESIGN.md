@@ -76,6 +76,26 @@ Roo exists because handing something over is easier than filing it. She is the o
 
 Connected tools are off by default and split into reading and changing, because the person giving access should see exactly what they are giving. The warning that a tool may send text online sits beside the switch, and it stays there: this is the one place in the interface that states a data boundary, because here it is a risk rather than a claim.
 
+## The study kit
+
+Students are the first people the archive is shaped around (see [docs/users.md](docs/users.md)). Their year runs on deadlines: 四六级, finals, 考研, 考公, 秋招 and a thesis, with two peaks from September to December and from February to May. The study kit is a set of pages under one sidebar heading, each answering one of their moments: a list of documents to hand in, which version is which, what is due next, and what a term of files adds up to.
+
+**This is the one loud part of the interface.** The archive stays quiet, because it is a tool reached for in the middle of something else. The study kit is somewhere people come to on purpose, often under pressure, and the moments it marks are small wins: the last certificate found, a station passed, a thesis version sealed. Those moments get stamps, confetti, numbers that count up and lines that draw themselves, in the playful colours `FUN_*` in `theme.py`. The chrome around them stays the same dark neutral, so the celebration has something to stand out against.
+
+**Fun never waits.** An effect plays over a result that is already on screen and never takes the mouse or the keyboard. One-off effects last under two seconds; gentle loops such as a pulsing station stop when the page is hidden. Reduce motion shows every final frame at once. All of it goes through `fun.py`, so one switch governs it.
+
+**Jokes are about the situation, never the person.** "这份你存了 3 遍" and "终稿进化次数：14" laugh at the mess everyone shares. Nothing scolds, and nothing is said about how hard someone is working.
+
+**A picture someone shares shows numbers, not names.** The year in files and the exam routes can be saved as images for 朋友圈 or 小红书. By default they leave out file and folder names; including them is a choice made each time.
+
+**Suggestions wait for a click.** A checklist suggests which file is the ID card, an exam notice offers its dates, a version tree guesses which files are one document. None of it is applied until the person confirms, for the same reason the sidebar does not guess categories.
+
+**Built-in content is a starting point.** Requirements and dates change every year and differ by province, school and company, so every template, item, station and mark can be changed, and templates travel as small JSON files. A shipped date always says which cycle it belongs to, and a new cycle keeps last year's dates only as hints, never as facts.
+
+**Logic lives apart from Qt.** Each page keeps its rules in `study_<key>.py`, with no Qt import, so the same rules can serve the Mac and iPad versions.
+
+Chat apps are where most of a student's files arrive, so the archive looks for WeChat's and QQ's file folders by their known layout and offers to add them once. Only those file folders are read, never chat history. A download of hundreds of files is one arrival notice and then a count, at most once every 45 seconds. Roo can step away for an hour, because sharing a window in a meeting is not full screen and she cannot tell. Any folder can be kept from connected tools while staying searchable here.
+
 See [docs/users.md](docs/users.md) for who this is for.
 
 Finding a file is rarely the end of the job. A file can be dragged out or copied with `Ctrl C`, and both hand over a copy, so an original can never be moved by accident.

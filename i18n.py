@@ -339,6 +339,33 @@ ZH = {
     "Cloud placeholder: the content is not on this computer yet, so it was not read or copied.": "云盘占位文件：内容尚未下载到本机，未读取或复制。",
 }
 
+
+def _study_words():
+    """Each study kit page keeps its wording in words_<key>.py, merged here."""
+    import importlib
+    from pathlib import Path
+    for path in sorted(Path(__file__).resolve().parent.glob("words_*.py")):
+        ZH.update(importlib.import_module(path.stem).WORDS)
+
+
+ZH.update({
+    # Study kit
+    "Study kit": "备考工具",
+    # Files from chat apps, and quieter notices
+    "WeChat": "微信",
+    "QQ": "QQ",
+    " / ": "、",
+    "Files received in WeChat": "微信接收的文件",
+    "Files received in QQ": "QQ 接收的文件",
+    "Found the folder where {apps} keeps files you receive. Add it, so they can be found too?": "找到了{apps}保存接收文件的文件夹。要接入吗？接入后收到的文件也能搜到。",
+    "Add it": "接入",
+    "Connected tools can read it": "允许连接的工具读取",
+    "Turn off for folders with private or confidential work. They stay searchable here.": "涉密或私人的文件夹可以关掉，在这里照样能搜到。",
+    "Away for an hour, for a meeting or a timed test": "先回避一小时（开会或计时刷题时）",
+    "{name} will be back in an hour.": "{name}一小时后回来。",
+})
+_study_words()
+
 _language = "en"
 
 

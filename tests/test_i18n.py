@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 import i18n
 from i18n import ZH, condition_label, t
 
-UI_SOURCES = ("desktop_app.py", "visual_widgets.py")
+UI_SOURCES = ("desktop_app.py", "visual_widgets.py", "study_kit.py", "fun.py", *sorted(path.name for path in ROOT.glob("page_*.py")))
 CJK = re.compile(r"[\u3400-\u9fff]")
 
 
@@ -45,6 +45,18 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(missing, [])
         for name in ("Documents", "Images", "Spreadsheets", "Media", "Code", "Other"):
             self.assertIn(name, ZH)
+
+    def test_study_pages_agree_on_shared_wording(self):
+        """Each page brings its own words; the same English must mean the same Chinese everywhere."""
+        import importlib
+        tree = ast.parse((ROOT / "i18n.py").read_text(encoding="utf-8"))
+        base = next(ast.literal_eval(node.value) for node in ast.walk(tree)
+                    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "ZH")
+        seen = dict(base)
+        for path in sorted(ROOT.glob("words_*.py")):
+            for english, chinese in importlib.import_module(path.stem).WORDS.items():
+                with self.subTest(source=path.name, text=english):
+                    self.assertEqual(seen.setdefault(english, chinese), chinese)
 
     def test_placeholders_match(self):
         for english, chinese in ZH.items():
