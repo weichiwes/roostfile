@@ -3659,8 +3659,12 @@ def main():
         return 0
     if args.demo:
         (BASE / ".demo-data").mkdir(exist_ok=True)
-        probe = args.language or json_language(BASE / ".demo-data" / "ui-state.json")
-        prepare_study_demo(BASE, probe or "zh") if args.demo == "study" else prepare_demo(BASE, probe)
+        state = BASE / ".demo-data" / "ui-state.json"
+        if args.demo == "study" and not args.language:
+            # The made-up student studies in China, so her files open in Chinese unless a language was chosen.
+            args.language = json_language(state) if state.is_file() and '"language"' in state.read_text(encoding="utf-8", errors="ignore") else "zh"
+        probe = args.language or json_language(state)
+        prepare_study_demo(BASE, probe) if args.demo == "study" else prepare_demo(BASE, probe)
     window = ArchiveWindow(demo=args.demo, language_override=args.language)
     window.resize(args.width, args.height)
     if args.render:

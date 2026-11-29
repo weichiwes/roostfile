@@ -39,7 +39,7 @@ A private file archive for your own computer. Add the folders you choose, then f
 
 ## Study kit
 
-The "Study kit" heading in the sidebar holds four pages for students, built around the moments of CET-4/6, finals, the postgraduate entrance exam, civil-service exams, job applications and a thesis. To see them with made-up files, run `python desktop_app.py --demo-study`.
+The "Study kit" heading in the sidebar holds four pages for students, built around the moments of CET-4/6, finals, the postgraduate entrance exam, civil-service exams, job applications and a thesis. To see them with made-up files, double-click `demo-study.cmd` (or run `python desktop_app.py --demo-study`).
 
 - **Checklists**: gather the documents an application or review wants onto one stamp card. Pick a template, and likely files are suggested from your archive with the reason they matched; nothing is filled until you choose it. Each filled item gets a stamp, and a document with a validity date says whether it runs out before the deadline. Copy every ready file at once for an upload form, or export renamed copies to a folder. Originals are never touched.
 - **Version trees**: recognise the versions of one document across folders, such as thesis drafts including the one your supervisor sent back through WeChat, or a résumé tailored per company, and draw them as a branch graph with how much each version changed. Newer editions of notes and past papers retire the old ones, and identical copies are marked. Compare any two versions paragraph by paragraph. Mark one as submitted, and its checksum is kept so a later change is flagged; the timeline exports as a CSV for an AI-use statement.
