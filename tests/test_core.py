@@ -1273,6 +1273,27 @@ nas:/export on /Volumes/my files (nfs, nodev)
         self.core.scan_all(only={str(self.source): [os.path.join(os.pardir, "没选的文件夹", "私密.txt")]})
         self.assertEqual(self.names(), [])
 
+    @unittest.skipUnless(os.name == "nt", "Junctions exist only on Windows.")
+    def test_a_junction_never_leads_out_of_the_chosen_folder(self):
+        """On Windows anyone can make a junction without special rights, unlike a symbolic link,
+        so the same boundary is checked with one: a full scan, change notices through it, and
+        choosing the junction itself as a folder."""
+        import _winapi
+        outside = self.base / "没选的文件夹"
+        outside.mkdir()
+        (outside / "私密.txt").write_text("不该读到", encoding="utf-8")
+        (self.source / "能读.txt").write_text("可以", encoding="utf-8")
+        junction = self.source / "联接"
+        _winapi.CreateJunction(str(outside), str(junction))
+        self.core.add_source(self.source)
+        self.core.scan_all()
+        self.core.scan_all(only={str(self.source): ["联接"]})
+        self.core.scan_all(only={str(self.source): [os.path.join("联接", "私密.txt")]})
+        self.assertEqual(self.names(), ["能读.txt"])
+        self.assertEqual(self.core.search_page("不该读到")["total"], 0)
+        with self.assertRaises(ValueError):
+            self.core.add_source(junction)
+
     def test_freeing_up_cloud_space_keeps_what_was_read(self):
         (self.source / "云端.txt").write_text("押金两个月", encoding="utf-8")
         (self.source / "扫描.png").write_bytes(b"not really a picture")

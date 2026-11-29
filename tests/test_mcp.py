@@ -205,32 +205,56 @@ class ProtocolTests(Base):
 class OfficialClientTests(Base):
     """The reference client over a real pipe: what Claude Desktop and others are built on."""
 
+    # The client runs in its own Python. The app blocks every socket for the rest of its process
+    # (offline.py), and asyncio needs a local socket pair, so once another test has imported the
+    # window, a client in this process could not even start its event loop.
+    CLIENT = r"""
+import asyncio, json, sys
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+async def session(server_file, data, study_tools):
+    server = StdioServerParameters(command=sys.executable, args=[server_file, "--data", data])
+    async with stdio_client(server) as (reading, writing), ClientSession(reading, writing) as client:
+        await client.initialize()
+        tools = await client.list_tools()
+        found = await client.call_tool("search_files", {"query": "押金"})
+        file_id = json.loads(found.content[0].text)["files"][0]["id"]
+        replies = {
+            "text": await client.call_tool("read_file_text", {"file_id": file_id}),
+            "collections": await client.call_tool("list_collections", {}),
+            "files": await client.call_tool("list_collection_files", {"collection": "工作"}),
+            "added": await client.call_tool("add_to_collection", {"collection": "家", "file_ids": [file_id]}),
+            "wrong": await client.call_tool("read_file_text", {"file_id": 99999}),
+        }
+        for name in study_tools:
+            replies[name] = await client.call_tool(name, {})
+        return {"tools": [tool.name for tool in tools.tools],
+                "replies": {key: {"error": bool(reply.is_error), "text": reply.content[0].text} for key, reply in replies.items()}}
+
+print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]))), ensure_ascii=False))
+"""
+
     def test_the_official_client_can_use_every_read_tool(self):
         self.allow(mcp=True, mcp_write=True)
         collection = self.core.create_collection("工作")
         self.core.collect(collection, [row["id"] for row in self.core.search_page("周报")["rows"]])
-
-        async def session():
-            server = StdioServerParameters(command=sys.executable, args=[str(Path(mcp_server.__file__)), "--data", str(self.data)], env=dict(os.environ))
-            async with stdio_client(server) as (reading, writing), ClientSession(reading, writing) as client:
-                await client.initialize()
-                tools = await client.list_tools()
-                found = await client.call_tool("search_files", {"query": "押金"})
-                file_id = json.loads(found.content[0].text)["files"][0]["id"]
-                text = await client.call_tool("read_file_text", {"file_id": file_id})
-                collections = await client.call_tool("list_collections", {})
-                files = await client.call_tool("list_collection_files", {"collection": "工作"})
-                added = await client.call_tool("add_to_collection", {"collection": "家", "file_ids": [file_id]})
-                wrong = await client.call_tool("read_file_text", {"file_id": 99999})
-                return tools, text, collections, files, added, wrong
-
-        tools, text, collections, files, added, wrong = asyncio.run(session())
-        self.assertEqual({tool.name for tool in tools.tools}, {tool["name"] for tool in mcp_server.TOOLS})
-        self.assertIn("押金两个月", json.loads(text.content[0].text)["text"])
-        self.assertEqual(json.loads(collections.content[0].text)["collections"][0]["name"], "工作")
-        self.assertEqual(json.loads(files.content[0].text)["files"][0]["name"], "周报.txt")
-        self.assertEqual(json.loads(added.content[0].text)["added"], 1)
-        self.assertTrue(wrong.is_error)
+        study_tools = ["upcoming_deadlines", "checklist_status", "version_families", "term_summary"] if mcp_server.EXTENSION else []
+        environment = dict(os.environ, PYTHONPATH=os.pathsep.join(path for path in sys.path if path), PYTHONIOENCODING="utf-8")
+        done = subprocess.run([sys.executable, "-c", self.CLIENT, str(Path(mcp_server.__file__)), str(self.data), json.dumps(study_tools)],
+                              capture_output=True, text=True, encoding="utf-8", timeout=120, env=environment)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        replies = result["replies"]
+        self.assertEqual(set(result["tools"]), {tool["name"] for tool in mcp_server.ALL_TOOLS})
+        self.assertIn("押金两个月", json.loads(replies["text"]["text"])["text"])
+        self.assertEqual(json.loads(replies["collections"]["text"])["collections"][0]["name"], "工作")
+        self.assertEqual(json.loads(replies["files"]["text"])["files"][0]["name"], "周报.txt")
+        self.assertEqual(json.loads(replies["added"]["text"])["added"], 1)
+        self.assertTrue(replies["wrong"]["error"])
+        for name in study_tools:  # The study kit's tools answer the reference client too, with JSON it can read.
+            self.assertFalse(replies[name]["error"], replies[name]["text"])
+            json.loads(replies[name]["text"])
 
 
 class RobustnessTests(Base):

@@ -1,4 +1,5 @@
 """Native Qt integration tests, restricted to the synthetic demo archive."""
+import base64
 import itertools
 import json
 import math
@@ -25,6 +26,14 @@ from PySide6.QtTest import QTest
 from demo import prepare_demo
 from i18n import set_language, t
 from visual_widgets import _file_key, decode_cover
+
+
+# 32×32, red then blue, 50 ms a frame, looping: made once with Pillow and kept as bytes.
+TWO_FRAME_GIF = (
+    "R0lGODlhIAAgAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABQAAACwAAAAAIAAgAAAINQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzat"
+    "zIsaPHjyBDihxJsqTJkyhTqlzJUmRAACH5BAEFAAEALAAAAAAgACAAgQAA/wAAAAAAAAAAAAg1AAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOK"
+    "HEmypMmTKFOqXMlSZEAAOw=="
+)
 
 
 def pillow():
@@ -819,12 +828,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(assistant.picture().toImage().pixelColor(1, 1).name(), "#112233")
 
     def test_an_animated_picture_plays(self):
+        """Qt's own GIF reader plays it, so this runs in the packaged copy too, where Pillow is not installed."""
         assistant = self.assistant()
         path = Path(self.scratch) / "moving.gif"
-        Image = pillow()
-        if Image is None:
-            self.skipTest("Writing a GIF needs Pillow.")
-        Image.new("RGB", (32, 32), "red").save(path, save_all=True, append_images=[Image.new("RGB", (32, 32), "blue")], duration=50, loop=0)
+        path.write_bytes(base64.b64decode(TWO_FRAME_GIF))
         self.window.set_assistant_image(path)
         self.assertIn("idle", assistant.movies)
         self.wait_until(lambda: not assistant.picture().isNull())
