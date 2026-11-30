@@ -17,7 +17,7 @@ import time
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -28,8 +28,8 @@ from i18n import t
 from study_kit import StudyPage
 import theme
 
-CARD_W, CARD_H = 252.0, 76.0
-ROW_H = 108.0
+CARD_W, CARD_H = 252.0, 94.0
+ROW_H = 126.0
 COMPACT_CARD_W = 216.0
 DOT_GAP = 16.0  # From a lane's dot to its card.
 PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
@@ -40,6 +40,29 @@ LANE_TOKENS = ("ACCENT", "FUN_SKY", "FUN_PINK", "FUN_VIOLET", "FUN_GOLD")  # Rea
 def rgba(color, alpha):
     found = QColor(color)
     return f"rgba({found.red()},{found.green()},{found.blue()},{alpha:.2f})"
+
+
+REASONS = {
+    "same_name": "Same name  \u00b7  {share}% the same text",
+    "version_marker": "Same name but the version mark  \u00b7  {share}% the same text",
+    "tag": "Same name without the tag  \u00b7  {share}% the same text",
+    "digits": "Name differs only in numbers  \u00b7  {share}% the same text",
+    "text": "Different name  \u00b7  {share}% the same text",
+}
+
+
+def reason_text(version):
+    """Why a version is in its family, in words a person can check."""
+    if version.parent is None and not version.why:
+        return t("The earliest save in this family")
+    kind, similarity = version.why or ("text", version.similarity)
+    if kind == "identical":
+        return t("Identical copy")
+    if kind == "manual":
+        return t("You added it to this family")
+    if kind in ("same_name", "version_marker") and similarity <= 0:
+        return t("Same name in the same folder")
+    return t(REASONS.get(kind, REASONS["text"]), share=round(similarity * 100))
 
 
 def ink_on(fill):
@@ -156,6 +179,9 @@ class TreeCanvas(QWidget):
     opened = Signal(int)
     dragged = Signal(int)
     menu = Signal(int, object)
+    split_asked = Signal(int)  # "Not the same document" on the selected card
+    add_asked = Signal()  # the dashed slot under the tree
+    dropped = Signal(list)  # local paths dropped on the tree
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -170,6 +196,12 @@ class TreeCanvas(QWidget):
         self.final_numbers = {}  # file id -> which "final" this one was, when there were several
         self.press = None
         self.compact = False
+        self.leaving = {}  # file id -> 0..1, a card split off sliding out
+        self.arriving = {}  # file id -> 0..1, a card just added settling in
+        self.drop_hover = False
+        self.add_hover = False
+        self.split_hover = False
+        self.setAcceptDrops(True)
         self.lift = {}  # file id -> 0..1, how far a card has risen under the pointer
         self.squash = {}  # file id -> scale while pressed
         self._moves = {}
@@ -213,7 +245,7 @@ class TreeCanvas(QWidget):
     def content_size(self):
         if not self.family:
             return QSize(400, 300)
-        height = PAD_TOP + len(self.family.versions) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM
+        height = PAD_TOP + (len(self.family.versions) + 1) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM  # One row for the add slot.
         return QSize(int(self.width_needed(self.compact)), int(height))
 
     def offset_x(self):
@@ -239,6 +271,41 @@ class TreeCanvas(QWidget):
         path.cubicTo(QPointF(start.x(), bend + 2), QPointF(end.x(), bend - 2), QPointF(end.x(), bend + 16))
         path.lineTo(end)
         return path
+
+    def add_rect(self):
+        """The dashed slot under the last version: click to add a file, or drop one on it."""
+        at = QPointF(self.offset_x(), PAD_TOP + len(self.family.versions) * ROW_H + CARD_H / 2)
+        return QRectF(at.x() + DOT_GAP, at.y() - 26, self.card_w, 52)
+
+    def split_rect(self, version):
+        rect = self.card(version)
+        f = _font(11)
+        width = QFontMetrics(f).horizontalAdvance(t("Not the same document")) + 18
+        return QRectF(rect.right() - 10 - width, rect.bottom() - 26, width, 20)
+
+    def leave(self, file_id, done):
+        """A card split off slides out of the tree, then done() rebuilds the family."""
+        self.leaving[file_id] = 0.0
+
+        def step(x):
+            self.leaving[file_id] = x
+            self.update()
+
+        fun.tween(self, 420, step, done, QEasingCurve.InCubic)
+
+    def arrive(self, file_id):
+        """A card just added drops into its place with a gold ring."""
+        self.arriving[file_id] = 0.0
+
+        def step(x):
+            self.arriving[file_id] = x
+            self.update()
+
+        fun.tween(self, 650, step, lambda: self.arriving.pop(file_id, None))
+        version = self.family.version(file_id) if self.family else None
+        if version is not None:
+            rect = self.card(version)
+            fun.float_text(self, t("Joined the family"), QPointF(rect.center().x(), rect.top() - 6), theme.FUN_GOLD, 17)
 
     def version_at(self, point):
         if not self.family:
@@ -269,6 +336,7 @@ class TreeCanvas(QWidget):
         self.marks = marks or {}
         self.selected = self.second = self.hover = None
         self.lift, self.squash = {}, {}
+        self.leaving = {}
         viewport = self.parentWidget()
         self.fit(viewport.width() if viewport is not None else self.width())
         finals = [version.id for version in family.versions if version.final] if family else []
@@ -333,6 +401,21 @@ class TreeCanvas(QWidget):
         for version in self.family.versions:
             if version.id in self.circled():
                 self.paint_circle(p, version)
+        if self.clock >= self.drawn_by():
+            self.paint_add_slot(p)
+
+    def paint_add_slot(self, p):
+        rect = self.add_rect()
+        live = self.drop_hover or self.add_hover
+        ink = QColor(theme.ACCENT if live else theme.TEXT_3)
+        pen = QPen(ink, 1.2, Qt.CustomDashLine)
+        pen.setDashPattern([4, 3])
+        p.setPen(pen)
+        p.setBrush(QColor(theme.CARD) if live else Qt.NoBrush)
+        p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+        p.setFont(_font(12))
+        text = t("Drop it here: the same document") if self.drop_hover else t("+ Add a file that is the same document")
+        p.drawText(rect.adjusted(12, 0, -12, 0), Qt.AlignCenter, QFontMetrics(p.font()).elidedText(text, Qt.ElideRight, int(rect.width() - 24)))
 
     def lane_color(self, version):
         return QColor(getattr(theme, LANE_TOKENS[version.lane % len(LANE_TOKENS)]))
@@ -349,9 +432,12 @@ class TreeCanvas(QWidget):
             color.setAlphaF(.8)
             pen = QPen(color, 1.6, Qt.CustomDashLine, Qt.RoundCap, Qt.RoundJoin)
             pen.setDashPattern([3, 3])
+        gone = self.leaving.get(version.id, 0.0)
+        p.setOpacity(1 - gone)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawPath(partial_path(self.edge(version), share))
+        p.setOpacity(1.0)
         if share > .6:
             parent = self.family.version(version.parent)
             at = self.dot(version)
@@ -388,12 +474,23 @@ class TreeCanvas(QWidget):
         pop = fun.ease_out_back(min(1.0, age), 1.6) if age < 1 else 1.0
         rect = self.card(version)
         lift = self.lift.get(version.id, 0.0)
+        gone = self.leaving.get(version.id, 0.0)
+        come = self.arriving.get(version.id)
         scale = (.6 + .4 * pop) * self.squash.get(version.id, 1.0)
+        if come is not None:
+            scale *= 1 + .18 * (1 - fun.ease_out_back(come, 2.0))
         p.save()
-        p.translate(rect.left(), rect.center().y() - 3 * lift)
+        p.translate(rect.left() + 90 * gone, rect.center().y() - 3 * lift)
         p.scale(scale, scale)
         p.translate(-rect.left(), -rect.center().y())
-        p.setOpacity(min(1.0, age * 2.5))
+        p.setOpacity(min(1.0, age * 2.5) * (1 - gone) * (min(1.0, come * 3) if come is not None else 1.0))
+        if come is not None and come < 1:
+            ring = QColor(theme.FUN_GOLD)
+            ring.setAlphaF(.7 * (1 - come))
+            p.setPen(QPen(ring, 3))
+            p.setBrush(Qt.NoBrush)
+            grow = 4 + 10 * come
+            p.drawRoundedRect(rect.adjusted(-grow, -grow, grow, grow), theme.RADIUS + grow, theme.RADIUS + grow)
         selected = version.id == self.selected
         second = version.id == self.second
         if lift > 0:  # A soft shadow under a lifted card, and a glow in its branch's colour.
@@ -465,6 +562,22 @@ class TreeCanvas(QWidget):
             line = t("Changed since marked") if record["state"] == "changed" else t("Missing since marked")
         facts_rect = QRectF(inner.left(), inner.top() + 37, room, 18)
         p.drawText(facts_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(line, Qt.ElideRight, int(facts_rect.width())))
+        # Why it is here, so a person can judge, and on the selected card the way out.
+        why_room = room
+        if selected and len(self.family.versions) > 1:
+            pill = self.split_rect(version)
+            why_room = min(room, pill.left() - 8 - inner.left())
+            p.setFont(_font(11))
+            p.setPen(QPen(QColor(theme.FUN_RED if self.split_hover else theme.HAIRLINE_STRONG), 1))
+            p.setBrush(QColor(theme.CARD))
+            p.drawRoundedRect(pill, theme.RADIUS_SMALL, theme.RADIUS_SMALL)
+            p.setPen(QColor(theme.FUN_RED if self.split_hover else theme.TEXT_2))
+            p.drawText(pill, Qt.AlignCenter, t("Not the same document"))
+        p.setFont(_font(11))
+        manual = version.why and version.why[0] == "manual"
+        p.setPen(QColor(theme.ACCENT if manual else theme.TEXT_3))
+        why_rect = QRectF(inner.left(), inner.top() + 55, why_room, 18)
+        p.drawText(why_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(reason_text(version), Qt.ElideRight, int(why_rect.width())))
         p.restore()
         stamp_age = (self.clock - self.appear_at(version) - .18) / .38
         if version.old and stamp_age > 0:
@@ -575,6 +688,14 @@ class TreeCanvas(QWidget):
     # Input ----------------------------------------------------------------
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.family:
+            chosen = self.family.version(self.selected) if self.selected else None
+            if chosen and len(self.family.versions) > 1 and self.split_rect(chosen).contains(event.position()):
+                self.split_asked.emit(chosen.id)
+                return
+            if self.clock >= self.drawn_by() and self.add_rect().contains(event.position()):
+                self.add_asked.emit()
+                return
         version = self.version_at(event.position())
         if event.button() == Qt.LeftButton and version:
             self.press = (event.position(), version.id)
@@ -592,12 +713,19 @@ class TreeCanvas(QWidget):
                 self.press = None
                 self.dragged.emit(file_id)
             return
-        version = self.version_at(event.position())
+        point = event.position()
+        chosen = self.family.version(self.selected) if self.family and self.selected else None
+        split_hover = bool(chosen and len(self.family.versions) > 1 and self.split_rect(chosen).contains(point))
+        add_hover = bool(self.family) and self.add_rect().contains(point)
+        if (split_hover, add_hover) != (self.split_hover, self.add_hover):
+            self.split_hover, self.add_hover = split_hover, add_hover
+            self.update()
+        version = self.version_at(point)
         hover = version.id if version else None
+        self.setCursor(Qt.PointingHandCursor if version or add_hover else Qt.ArrowCursor)
         if hover != self.hover:
             self.set_hover(hover)
-            self.setCursor(Qt.PointingHandCursor if version else Qt.ArrowCursor)
-            self.setToolTip(f"{version.name}\n{version.path}" if version else "")
+            self.setToolTip(f"{version.name}\n{version.path}\n{reason_text(version)}" if version else "")
 
     def mouseReleaseEvent(self, event):
         self.press = None
@@ -613,6 +741,35 @@ class TreeCanvas(QWidget):
 
     def leaveEvent(self, event):
         self.set_hover(None)
+        if self.split_hover or self.add_hover:
+            self.split_hover = self.add_hover = False
+            self.update()
+
+    @staticmethod
+    def local_paths(mime):
+        return [url.toLocalFile() for url in mime.urls() if url.isLocalFile()] if mime.hasUrls() else []
+
+    def dragEnterEvent(self, event):
+        if self.family and self.local_paths(event.mimeData()):
+            event.acceptProposedAction()
+            self.drop_hover = True
+            self.update()
+
+    def dragMoveEvent(self, event):
+        if self.drop_hover:
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event):
+        self.drop_hover = False
+        self.update()
+
+    def dropEvent(self, event):
+        paths = self.local_paths(event.mimeData())
+        self.drop_hover = False
+        self.update()
+        if paths:
+            event.acceptProposedAction()
+            self.dropped.emit(paths)
 
     def keyPressEvent(self, event):
         if not self.family:
@@ -765,6 +922,59 @@ class DiffPanel(QFrame):
         return "".join(parts)
 
 
+class AddDialog(QDialog):
+    """Finds a document by name or words, to say it belongs to this family."""
+
+    def __init__(self, core, members, title, parent=None):
+        super().__init__(parent)
+        self.core, self.members, self.chosen = core, members, None
+        self.setWindowTitle(t("Same document as {family}", family=title))
+        self.setMinimumSize(460, 380)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(theme.SPACE * 2, theme.SPACE * 2, theme.SPACE * 2, theme.SPACE * 2)
+        column.setSpacing(theme.SPACE)
+        hint = QLabel(t("Search for the file that is another version of this document. It joins this family, whatever its name."))
+        hint.setTextFormat(Qt.PlainText)
+        hint.setWordWrap(True)
+        hint.setObjectName("caption")
+        column.addWidget(hint)
+        self.query = QLineEdit()
+        self.query.setPlaceholderText(t("Name or words in it"))
+        self.query.textChanged.connect(self.search)
+        column.addWidget(self.query)
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda item: self.pick(item))
+        column.addWidget(self.results, 1)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton(t("Cancel"))
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        self.add = QPushButton(t("Same document"))
+        self.add.setObjectName("primary")
+        self.add.clicked.connect(lambda: self.pick(self.results.currentItem()))
+        row.addWidget(self.add)
+        column.addLayout(row)
+        self.search("")
+
+    def search(self, text):
+        self.results.clear()
+        page = self.core.search_page(text.strip(), limit=60, relevance=bool(text.strip()))
+        for found in page["rows"]:
+            if found["id"] in self.members or str(found["ext"]).lower() not in sv.VERSIONED_EXTS:
+                continue
+            item = QListWidgetItem(f"{found['name']}    {sv._folder(found['relative_path']) or t('Top folder')}")
+            item.setData(Qt.UserRole, found["id"])
+            self.results.addItem(item)
+        if self.results.count():
+            self.results.setCurrentRow(0)
+
+    def pick(self, item):
+        if item is not None:
+            self.chosen = item.data(Qt.UserRole)
+            self.accept()
+
+
 class Page(StudyPage):
     key = "versions"
     title = "Version trees"
@@ -776,6 +986,8 @@ class Page(StudyPage):
         self.shown = []
         self.marks = {}
         self.family = None
+        self.keep_ids = None  # After a correction: reopen the family holding these files, quietly.
+        self.arriving = None  # A file just added, to settle in when the families come back.
         self.order = "versions"
         self.generation = 0
         self.loading = False
@@ -893,6 +1105,9 @@ class Page(StudyPage):
         self.canvas.opened.connect(self.host.open_file)
         self.canvas.dragged.connect(self.host.drag_file)
         self.canvas.menu.connect(self.host.show_file_menu)
+        self.canvas.split_asked.connect(self.split_version)
+        self.canvas.add_asked.connect(self.ask_add)
+        self.canvas.dropped.connect(self.join_paths)
         self.scroll.setWidget(self.canvas)
         self.scroll.viewport().installEventFilter(self)
         self.split.addWidget(self.scroll)
@@ -950,7 +1165,17 @@ class Page(StudyPage):
         self.found = found
         self.marks = {key: value for key, value in states.items() if key != "error"}
         keep = self.family.key if self.family else None
-        self.fill_list(keep, animate=not same)
+        if self.keep_ids:
+            holding = max(found, key=lambda family: len(set(family.ids) & self.keep_ids), default=None)
+            keep = holding.key if holding and set(holding.ids) & self.keep_ids else keep
+            self.keep_ids = None
+            self.fill_list(keep, animate=False, quiet=True)
+        else:
+            self.fill_list(keep, animate=not same)
+        if self.arriving is not None and self.family and self.family.version(self.arriving):
+            self.pick_version(self.arriving, False)
+            self.canvas.arrive(self.arriving)
+        self.arriving = None
         self.host.set_page_caption(self.caption())
         changed = [record for record in self.marks.values() if record.get("state") == "changed"]
         if changed:
@@ -993,7 +1218,7 @@ class Page(StudyPage):
     def apply_filter(self, *args):
         self.fill_list(self.family.key if self.family else None, animate=False)
 
-    def fill_list(self, keep=None, animate=True):
+    def fill_list(self, keep=None, animate=True, quiet=False):
         before = {family.key for family in self.shown}
         self.shown = sv.filter_families(sv.sort_families(self.found, self.order), self.filter.text())
         self.list.blockSignals(True)
@@ -1014,7 +1239,7 @@ class Page(StudyPage):
             self.show_empty(t("No family matches this filter."))
             return
         index = next((number for number, family in enumerate(self.shown) if family.key == keep), 0)
-        keep_open = self.family is not None and self.shown[index].key == self.family.key and not animate
+        keep_open = self.family is not None and (self.shown[index].key == self.family.key or quiet) and not animate
         self.list.blockSignals(True)
         self.list.setCurrentRow(index)
         self.list.blockSignals(False)
@@ -1022,7 +1247,8 @@ class Page(StudyPage):
             self.family = self.shown[index]
             selected, second = self.canvas.selected, self.canvas.second
             self.canvas.set_family(self.family, self.family_marks(), animate=False)
-            self.canvas.selected, self.canvas.second = selected, second
+            self.canvas.selected = selected if self.family.version(selected) else None
+            self.canvas.second = second if self.family.version(second) else None
             self.show_family_facts()
         else:
             self.open_family(self.shown[index], animate)
@@ -1098,6 +1324,53 @@ class Page(StudyPage):
         self.host.select_file(file_id)
         if not repeat:
             self.celebrate(version)
+
+    # Corrections -----------------------------------------------------------
+
+    def split_version(self, file_id):
+        """Not the same document: the card slides out, and the file is kept out of families from now on."""
+        if not self.family or not self.family.version(file_id):
+            return
+        version = self.family.version(file_id)
+        sv.split(self.host.core, file_id)
+        self.keep_ids = set(self.family.ids) - {file_id}
+        self.close_diff()
+        self.canvas.leave(file_id, self.refresh)
+        self.toast(t("{name} is now on its own. It will not be grouped again.", name=version.name), 4)
+
+    def join_file(self, file_id):
+        """Same document as this family: the file joins this family and settles into the tree."""
+        if not self.family:
+            return False
+        if self.family.version(file_id):
+            self.toast(t("Already in this family"), 2.6, check=False)
+            return False
+        row = self.host.core.get_file(file_id)
+        if not row or row["ext"].lower() not in sv.VERSIONED_EXTS:
+            self.toast(t("Only documents can join a version family."), 3, check=False)
+            return False
+        sv.join(self.host.core, file_id, self.family.versions[0].id)
+        self.keep_ids = set(self.family.ids) | {file_id}
+        self.arriving = file_id
+        self.refresh()
+        self.toast(t("{name} joined {family}.", name=row["name"], family=self.family.title), 3)
+        return True
+
+    def join_paths(self, paths):
+        known = [file_id for file_id in (sv.file_id_for_path(self.host.core, path) for path in paths) if file_id]
+        if not known:
+            self.toast(t("That file is not in the archive yet."), 3, check=False)
+            return
+        for file_id in known[:1]:  # One at a time, so each arrival is seen.
+            self.join_file(file_id)
+
+    def ask_add(self):
+        if not self.family:
+            return None
+        dialog = AddDialog(self.host.core, set(self.family.ids), self.family.title, self)
+        if dialog.exec() and dialog.chosen:
+            return self.join_file(dialog.chosen)
+        return None
 
     def celebrate(self, version):
         rect = self.canvas.card(version)
