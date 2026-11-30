@@ -1,0 +1,1229 @@
+"""Kaoyan sprint: countdown and timetable, what to bring, a shelf per subject, scores, landing.
+
+The top card counts down to the preliminary exam with flip digits; on exam days it
+shows the session under way or next, live. Below, six sections share one place:
+the timetable, the bag, the revision shelf, scores against last year's lines, the
+moment of landing (with a share card), and what comes after the exam.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from PySide6.QtCore import QDate, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+import fun
+import study_kaoyan as logic
+import theme
+from i18n import app_name, t
+from study_kit import StudyPage
+
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+SECTIONS = (("timetable", "Timetable"), ("bring", "What to bring"), ("shelf", "Revision shelf"),
+            ("scores", "Scores"), ("landing", "Ashore"), ("after", "After the exam"))
+CARD_W, CARD_H = 900, 1600  # The share card, tall like a phone screen.
+
+
+def month_day(day):
+    return t("{month}/{day}", month=day.month, day=day.day)
+
+
+def long_date(day):
+    return t("{month}/{day}/{year}", year=day.year, month=day.month, day=day.day)
+
+
+def hms(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def _label(text="", name=""):
+    result = QLabel(text)
+    result.setTextFormat(Qt.PlainText)
+    if name:
+        result.setObjectName(name)
+    return result
+
+
+def _button(text, callback=None, name=""):
+    result = QPushButton(text)
+    result.setCursor(Qt.PointingHandCursor)
+    if name:
+        result.setObjectName(name)
+    if callback:
+        result.clicked.connect(callback)
+    return result
+
+
+def style():
+    """The page's stylesheet in the palette in use; rebuilt on every theme switch."""
+    return f"""
+QFrame#kyCard {{ background:{theme.CARD}; border:none; border-radius:{theme.RADIUS}px; }}
+QFrame#kySession {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
+QFrame#kySession[now="true"] {{ background:{theme.SELECTED}; border:1px solid {theme.ACCENT}; }}
+QLabel#kyBig {{ font-size:19px; color:{theme.TEXT}; }}
+QLabel#kyTitle {{ font-size:16px; color:{theme.TEXT}; }}
+QLabel#kyText {{ font-size:13px; color:{theme.TEXT_2}; }}
+QLabel#kyNote {{ font-size:12px; color:{theme.TEXT_3}; }}
+QLabel#kyAccent {{ font-size:13px; color:{theme.ACCENT}; }}
+QLabel#kyWarn {{ font-size:13px; color:{theme.WARNING}; }}
+QLabel#kyTime {{ font-size:13px; color:{theme.ACCENT}; }}
+QPushButton#kyTab {{ background:transparent; border:none; border-radius:{theme.RADIUS_SMALL}px; padding:6px 12px; color:{theme.TEXT_2}; }}
+QPushButton#kyTab:hover {{ background:{theme.CARD_HOVER}; color:{theme.TEXT}; }}
+QPushButton#kyTab:checked {{ background:{theme.CARD}; color:{theme.TEXT}; }}
+QPushButton#kyTab:pressed {{ background:{theme.PRESSED}; padding-top:7px; padding-bottom:5px; }}
+QPushButton#kySoft {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; padding:6px 12px; color:{theme.TEXT}; }}
+QPushButton#kySoft:hover {{ background:{theme.RAISED_HOVER}; }}
+QPushButton#kySoft:pressed {{ background:{theme.PRESSED}; padding-top:7px; padding-bottom:5px; }}
+QPushButton#kySoft:disabled {{ color:{theme.TEXT_3}; }}
+QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
+QListWidget#kyShelf {{ background:transparent; border:none; outline:none; }}
+QListWidget#kyShelf::item {{ padding:6px 6px; border-radius:6px; color:{theme.TEXT}; }}
+QListWidget#kyShelf::item:hover {{ background:{theme.CARD_HOVER}; }}
+QListWidget#kyShelf::item:selected {{ background:{theme.SELECTED}; color:{theme.TEXT}; }}
+QSpinBox, QDateEdit {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 6px; color:{theme.TEXT}; }}
+QComboBox#kyPick {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 8px; color:{theme.TEXT}; min-width:120px; }}
+"""
+
+
+def _card():
+    frame = QFrame()
+    frame.setObjectName("kyCard")
+    return frame
+
+
+# ---------------------------------------------------------------- the flip counter
+
+class FlipCounter(QWidget):
+    """Split-flap digits: each changed character folds over to the new one when the page opens."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.text, self.old = "", ""
+        self.progress = 1.0
+        self.unit = ""
+        self.setMinimumSize(150, 104)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def set_text(self, text, unit="", flip=False):
+        text = str(text)
+        if flip and text != self.text and not fun.reduced():
+            self.old = self.text or "".join("0" if ch.isdigit() else ch for ch in text)
+            self.text = text
+            self.progress = 0.0
+
+            def step(x):
+                self.progress = x
+                self.update()
+
+            fun.tween(self, 900, step, curve=QEasingCurve.Linear)
+        else:
+            self.text, self.progress = text, 1.0
+        self.unit = unit
+        self._fit()
+        self.update()
+
+    def _fit(self):
+        width = sum(self._cell(ch) for ch in self.text) + max(0, len(self.text) - 1) * 6 + 4
+        self.setFixedSize(max(110, width), 104)
+
+    @staticmethod
+    def _cell(ch):
+        return 78 if ch == "✓" else 54 if ch.isdigit() else 18
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        old = self.old.rjust(len(self.text))[-len(self.text):] if self.old else self.text
+        x = 2.0
+        for index, ch in enumerate(self.text):
+            width = self._cell(ch)
+            box = QRectF(x, 2, width, 78)
+            if ch == "✓":  # Landed: a big tick on a card in the accent colour.
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(x, 2, 78, 78), 12, 12)
+                p.fillPath(path, QColor(theme.SELECTED))
+                p.setPen(QPen(QColor(theme.ACCENT), 7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                tick = QPainterPath(QPointF(x + 20, 42))
+                tick.lineTo(x + 34, 56)
+                tick.lineTo(x + 58, 26)
+                p.drawPath(tick)
+            elif not ch.isdigit():
+                p.setFont(fun.font(40, bold=True))
+                p.setPen(QColor(theme.TEXT_2))
+                p.drawText(box, Qt.AlignCenter, ch)
+            else:
+                share = max(0.0, min(1.0, (self.progress - index * .12) / .64)) if self.progress < 1 else 1.0
+                self._flap(p, box, old[index] if index < len(old) else ch, ch, share)
+            x += width + 6
+        if self.unit:
+            p.setFont(fun.font(12))
+            p.setPen(QColor(theme.TEXT_3))
+            p.drawText(QRectF(0, 82, self.width(), 20), Qt.AlignCenter, self.unit)
+
+    def _face(self, p, box, ch, half):
+        """One half of a digit card: "top" or "bottom"."""
+        p.save()
+        middle = box.center().y()
+        clip = QRectF(box.left(), box.top(), box.width(), middle - box.top()) if half == "top" else QRectF(box.left(), middle, box.width(), box.bottom() - middle)
+        p.setClipRect(clip)
+        path = QPainterPath()
+        path.addRoundedRect(box, 8, 8)
+        p.fillPath(path, QColor(theme.RAISED))
+        p.setFont(fun.font(52, bold=True))
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(box, Qt.AlignCenter, ch)
+        p.restore()
+
+    def _flap(self, p, box, old, new, share):
+        middle = box.center().y()
+        self._face(p, box, new, "top") if share >= .5 or old == new else self._face(p, box, old, "top")
+        self._face(p, box, old if share < 1 and old != new else new, "bottom")
+        if 0 < share < 1 and old != new:
+            p.save()
+            if share < .5:  # The old top half folds down toward the hinge...
+                scale = 1 - share * 2
+                p.translate(0, middle)
+                p.scale(1, scale)
+                p.translate(0, -middle)
+                self._face(p, box, old, "top")
+            else:  # ...and the new bottom half unfolds from it.
+                scale = (share - .5) * 2
+                p.translate(0, middle)
+                p.scale(1, scale)
+                p.translate(0, -middle)
+                self._face(p, box, new, "bottom")
+            p.restore()
+            if share >= .5:
+                self._face(p, box, new, "top")
+        p.setPen(QPen(QColor(theme.BG if not theme.is_light() else theme.HAIRLINE_STRONG), 1.4))
+        p.drawLine(QPointF(box.left(), middle), QPointF(box.right(), middle))
+
+
+# ---------------------------------------------------------------- the bag
+
+class BringList(QWidget):
+    """Things to bring, as rows to tick. Ticking one stamps it packed."""
+
+    ROW = 40
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.rows = []
+        self.hover = -1
+        self.pressed = -1
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_rows(self, rows):
+        self.rows = rows
+        self.setMinimumHeight(len(rows) * self.ROW + 4)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self):
+        return QSize(420, len(self.rows) * self.ROW + 4)
+
+    def row_at(self, y):
+        index = int(y // self.ROW)
+        return index if 0 <= index < len(self.rows) else -1
+
+    def row_rect(self, index):
+        return QRectF(0, index * self.ROW + 2, self.width(), self.ROW - 4)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        for index, row in enumerate(self.rows):
+            rect = self.row_rect(index)
+            if index == self.pressed:
+                p.fillRect(rect, QColor(theme.PRESSED))
+            elif index == self.hover:
+                path = QPainterPath()
+                path.addRoundedRect(rect, 8, 8)
+                p.fillPath(path, QColor(theme.CARD_HOVER))
+            box = QRectF(rect.left() + 10, rect.center().y() - 9, 18, 18)
+            if row["checked"]:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawRoundedRect(box, 5, 5)
+                p.setPen(QPen(QColor(theme.ON_ACCENT), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                tick = QPainterPath(QPointF(box.left() + 4, box.center().y()))
+                tick.lineTo(box.left() + 8, box.bottom() - 5)
+                tick.lineTo(box.right() - 4, box.top() + 5)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(tick)
+            else:
+                p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1.6))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(box, 5, 5)
+            p.setFont(fun.font(14))
+            p.setPen(QColor(theme.TEXT_3 if row["checked"] else theme.TEXT))
+            text = t(row["label"])
+            p.drawText(QRectF(box.right() + 12, rect.top(), rect.width() - 60, rect.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                       QFontMetrics(p.font()).elidedText(text, Qt.ElideRight, int(rect.width() - 70)))
+
+    def mouseMoveEvent(self, event):
+        index = self.row_at(event.position().y())
+        if index != self.hover:
+            self.hover = index
+            self.update()
+
+    def leaveEvent(self, event):
+        self.hover = -1
+        self.update()
+
+    def mousePressEvent(self, event):
+        index = self.row_at(event.position().y())
+        if index < 0:
+            return
+        if event.button() == Qt.RightButton:
+            self.page.item_menu(self.rows[index], event.globalPosition().toPoint())
+            return
+        self.pressed = index
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        index, self.pressed = self.pressed, -1
+        self.update()
+        if index >= 0 and event.button() == Qt.LeftButton and index == self.row_at(event.position().y()):
+            self.page.toggle_item(self.rows[index], self.row_rect(index).center())
+
+    def mouseDoubleClickEvent(self, event):
+        index = self.row_at(event.position().y())
+        if index >= 0:
+            self.page.rename_item(self.rows[index])
+
+
+# ---------------------------------------------------------------- the shelf
+
+class ShelfList(QListWidget):
+    """Files on one subject's shelf. Click shows a file, double-click opens it, drag takes a copy out."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.setObjectName("kyShelf")
+        self.setDragEnabled(True)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWordWrap(True)  # Columns are narrow: long names and the empty hint wrap instead of losing their end.
+        self.itemClicked.connect(lambda item: page.host.select_file(item.data(Qt.UserRole)))
+        self.itemDoubleClicked.connect(lambda item: page.host.open_file(item.data(Qt.UserRole)))
+
+    def startDrag(self, actions):
+        item = self.currentItem()
+        if item is not None and hasattr(self.page.host, "drag_file"):
+            self.page.host.drag_file(item.data(Qt.UserRole))
+
+
+# ---------------------------------------------------------------- the share card
+
+def render_share_card(portrait, school, day, palette_name):
+    """The ashore card: Roo with her hat, the word, an optional line the person typed, and the date. Nothing else."""
+    colors = theme.PALETTES.get(palette_name, theme.DARK)
+    image = QImage(CARD_W, CARD_H, QImage.Format_ARGB32_Premultiplied)
+    image.fill(QColor(colors["BG"]))
+    p = QPainter(image)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    panel = QRectF(60, 60, CARD_W - 120, CARD_H - 120)
+    path = QPainterPath()
+    path.addRoundedRect(panel, 48, 48)
+    p.fillPath(path, QColor(colors["CARD"]))
+    # Confetti dots in the playful colours, fixed so the card is the same every time.
+    for index in range(46):
+        x = 100 + (index * 173) % (CARD_W - 200)
+        y = 110 + (index * 97) % 430
+        color = QColor(colors[("FUN_RED", "FUN_GOLD", "FUN_SKY", "FUN_PINK", "FUN_VIOLET")[index % 5]])
+        color.setAlphaF(.55)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(x, y, 14, 8), 3, 3)
+    if portrait is not None and not portrait.isNull():
+        scaled = portrait.scaledToHeight(620, Qt.SmoothTransformation)
+        p.drawImage(QPointF((CARD_W - scaled.width()) / 2, 220), scaled)
+    else:  # Without Roo's picture, a mortarboard stands in.
+        p.setBrush(QColor(colors["TEXT"]))
+        cap = QPainterPath()
+        cx, cy = CARD_W / 2, 470
+        cap.moveTo(cx - 190, cy)
+        cap.lineTo(cx, cy - 90)
+        cap.lineTo(cx + 190, cy)
+        cap.lineTo(cx, cy + 90)
+        cap.closeSubpath()
+        p.drawPath(cap)
+        p.drawRoundedRect(QRectF(cx - 110, cy + 30, 220, 110), 30, 30)
+        p.setPen(QPen(QColor(colors["FUN_GOLD"]), 8, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx + 150, cy + 10), QPointF(cx + 150, cy + 150))
+    p.setPen(QColor(colors["FUN_RED"]))
+    p.setFont(fun.font(170, bold=True))
+    p.drawText(QRectF(0, 880, CARD_W, 240), Qt.AlignCenter, t("Ashore"))
+    if school:
+        p.setFont(fun.font(48))
+        p.setPen(QColor(colors["TEXT"]))
+        p.drawText(QRectF(110, 1130, CARD_W - 220, 160), Qt.AlignCenter | Qt.TextWordWrap, school)
+    p.setFont(fun.font(34))
+    p.setPen(QColor(colors["TEXT_2"]))
+    p.drawText(QRectF(0, 1320, CARD_W, 60), Qt.AlignCenter, long_date(day))
+    fun.draw_stamp(p, QPointF(CARD_W - 230, 1430), t("Ashore"), QColor(colors["FUN_RED"]), 30, -14, .85)
+    p.setFont(fun.font(22))
+    p.setPen(QColor(colors["TEXT_3"]))
+    p.drawText(QRectF(0, CARD_H - 120, CARD_W, 40), Qt.AlignCenter, app_name())
+    p.end()
+    return image
+
+
+# ---------------------------------------------------------------- dialogs
+
+class DatesDialog(QDialog):
+    def __init__(self, parent, setup):
+        super().__init__(parent)
+        self.setWindowTitle(t("Exam dates"))
+        self.setStyleSheet(style())
+        form = QFormLayout(self)
+        form.setContentsMargins(20, 18, 20, 14)
+        form.setSpacing(10)
+        first = logic.exam_days(setup)[0]
+        self.first = QDateEdit(QDate(first.year, first.month, first.day))
+        self.first.setCalendarPopup(True)
+        self.first.setDisplayFormat("yyyy-MM-dd")
+        form.addRow(t("First exam day"), self.first)
+        self.cycle = QLineEdit(t(setup.get("cycle") or ""))
+        self.cycle.setPlaceholderText(t("Such as Class of 2028"))
+        form.addRow(t("Cycle"), self.cycle)
+        self.has_score_day = QCheckBox(t("I know when scores come out"))
+        score_day = logic._day(setup.get("score_day"))
+        self.has_score_day.setChecked(bool(score_day))
+        form.addRow("", self.has_score_day)
+        fallback = score_day or date(first.year + 1, 2, 24)
+        self.score_day = QDateEdit(QDate(fallback.year, fallback.month, fallback.day))
+        self.score_day.setCalendarPopup(True)
+        self.score_day.setDisplayFormat("yyyy-MM-dd")
+        form.addRow(t("Scores out on"), self.score_day)
+        note = _label(t("The second day follows the first. The class of 2027 sits on Dec 19 and 20, 2026."), "kyNote")
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox()
+        buttons.addButton(t("Save"), QDialogButtonBox.AcceptRole).setObjectName("primary")
+        buttons.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+
+# ---------------------------------------------------------------- the page
+
+class Page(StudyPage):
+    key = "kaoyan"
+    title = "Kaoyan sprint"
+    glyph = "trophy"
+
+    def __init__(self, host, parent=None):
+        super().__init__(host, parent)
+        logic.ensure_schema(host.core)
+        self.setup = logic.settings(host.core)
+        self.shelf_cache = None
+        self.portrait_cache = None
+        self.pinned = None
+        self.sections = {}
+        self.setStyleSheet(style())
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 16, 8)
+        outer.setSpacing(8)
+        outer.addWidget(self._hero())
+        tabs = QHBoxLayout()
+        tabs.setSpacing(4)
+        self.tab_group = QButtonGroup(self)
+        self.tab_group.setExclusive(True)
+        self.tabs = {}
+        for index, (key, title) in enumerate(SECTIONS):
+            tab = _button(t(title), name="kyTab")
+            tab.setCheckable(True)
+            self.tab_group.addButton(tab, index)
+            tabs.addWidget(tab)
+            self.tabs[key] = tab
+        tabs.addStretch()
+        outer.addLayout(tabs)
+        self.stack = QStackedWidget()
+        for key, _ in SECTIONS:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            body = QWidget()
+            body.setObjectName("content")
+            getattr(self, f"_build_{key}")(body)
+            scroll.setWidget(body)
+            self.sections[key] = scroll
+            self.stack.addWidget(scroll)
+        outer.addWidget(self.stack, 1)
+        self.tab_group.idClicked.connect(self.show_section)
+        self.tabs["timetable"].setChecked(True)
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self.tick_clock)
+
+    # The top card -----------------------------------------------------
+
+    def _hero(self):
+        card = _card()
+        row = QHBoxLayout(card)
+        row.setContentsMargins(24, 16, 16, 16)
+        row.setSpacing(24)
+        self.counter = FlipCounter()
+        row.addWidget(self.counter, 0, Qt.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        self.hero_kicker = _label("", "kyNote")
+        self.hero_title = _label("", "kyBig")
+        self.hero_line = _label("", "kyText")
+        self.hero_note = _label(t("Times and rooms as on your admission ticket."), "kyNote")
+        for widget in (self.hero_kicker, self.hero_title, self.hero_line, self.hero_note):
+            widget.setWordWrap(True)
+            words.addWidget(widget)
+        words.addStretch()
+        row.addLayout(words, 1)
+        tools = QVBoxLayout()
+        tools.setSpacing(8)
+        tools.addWidget(_button(t("Exam dates..."), self.edit_dates, "kySoft"))
+        self.route_button = _button(t("Add to Exam routes"), self.add_to_routes, "kySoft")
+        tools.addWidget(self.route_button)
+        tools.addStretch()
+        row.addLayout(tools)
+        return card
+
+    def update_hero(self, flip=False):
+        where = logic.phase(self.setup, self.now())
+        days = logic.exam_days(self.setup)
+        self.hero_note.setVisible(where["phase"] not in ("landed", "after"))
+        dates = f"{long_date(days[0])} – {month_day(days[-1])}"
+        cycle = t(self.setup["cycle"]) if self.setup.get("cycle") else ""
+        self.hero_kicker.setText(" · ".join(part for part in (t("Preliminary exam"), cycle) if part))
+        if where["phase"] == "exam" and where["session"]:
+            session = where["session"]
+            subject = t(session["subject"])
+            if where["state"] == "now":
+                self.hero_title.setText(t("Now: {subject}", subject=subject))
+                self.hero_line.setText(t("Ends at {time}. Steady, you can do this.", time=session["end"].strftime("%H:%M")))
+                unit = t("left in this paper")
+            else:
+                self.hero_title.setText(t("Next: {subject}", subject=subject))
+                self.hero_line.setText(t("Starts at {time} on {day}.", time=session["start"].strftime("%H:%M"), day=month_day(session["start"].date())))
+                unit = t("until it starts")
+            self.counter.set_text(hms(where["seconds"]), unit, flip)
+            self.clock.start()
+        else:
+            self.clock.stop()
+            if where["phase"] == "landed":
+                landed = self.setup["landed"]
+                self.hero_title.setText(t("You made it ashore!"))
+                self.hero_line.setText(t("Landed on {day}. Roo is wearing the hat.", day=long_date(logic._day(landed["date"]))))
+                self.counter.set_text("✓", t("Ashore"), False)
+            elif where["phase"] == "after":
+                self.hero_title.setText(t("The exam is over. Well done!"))
+                self.hero_line.setText(t("Scores, the retest and transfers are under After the exam."))
+                self.counter.set_text("0", t("days to go"), flip)
+            else:
+                self.hero_title.setText(t("Tomorrow is the exam. Sleep well.") if where["phase"] == "eve"
+                                        else t("{days} days to the preliminary exam", days=where["days"]))
+                self.hero_line.setText(dates)
+                self.counter.set_text(str(max(0, where["days"])), t("days to go"), flip)
+        self.update_route_button()
+
+    def tick_clock(self):
+        if not self.isVisible():
+            self.clock.stop()
+            return
+        self.update_hero()
+
+    def now(self):
+        """Now; tests pin a moment with self.pinned, or a day with study_kaoyan.TODAY."""
+        if self.pinned is not None:
+            return self.pinned
+        if logic.TODAY:
+            return datetime.combine(logic.TODAY, datetime.now().time())
+        return datetime.now()
+
+    def update_route_button(self):
+        on = "timeline" in self.enabled()
+        self.route_button.setText(t("Add to Exam routes") if on else t("Add Exam routes with this exam"))
+
+    def enabled(self):
+        try:
+            return list(self.host.enabled_modules())
+        except Exception:
+            return []
+
+    # Sections -----------------------------------------------------------
+
+    def show_section(self, index):
+        key = SECTIONS[index][0]
+        self.stack.setCurrentIndex(index)
+        if key == "shelf":
+            self.fill_shelf()
+        if key == "landing":
+            self.fill_landing()
+
+    def select_section(self, key):
+        self.tabs[key].setChecked(True)
+        self.show_section([k for k, _ in SECTIONS].index(key))
+
+    def _section(self, body, title, note=""):
+        column = QVBoxLayout(body)
+        column.setContentsMargins(0, 8, 0, 8)
+        column.setSpacing(8)
+        if note:
+            text = _label(note, "kyNote")
+            text.setWordWrap(True)
+            column.addWidget(text)
+        return column
+
+    # Timetable
+
+    def _build_timetable(self, body):
+        column = self._section(body, "Timetable")
+        picks = _card()
+        grid = QGridLayout(picks)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        self.pickers = {}
+        for index, (slot, title) in enumerate(logic.SLOTS):
+            grid.addWidget(_label(t(title), "kyNote"), 0, index)
+            combo = QComboBox()
+            combo.setObjectName("kyPick")
+            combo.setEditable(True)
+            for choice in logic.CHOICES[slot]:
+                combo.addItem(t(choice), choice)
+            combo.setInsertPolicy(QComboBox.NoInsert)
+            combo.activated.connect(lambda _=0, s=slot: self.pick_subject(s))
+            combo.lineEdit().editingFinished.connect(lambda s=slot: self.pick_subject(s))
+            grid.addWidget(combo, 1, index)
+            self.pickers[slot] = combo
+        self.day3 = QCheckBox(t("A third day for a subject longer than three hours"))
+        self.day3.toggled.connect(self.toggle_day3)
+        grid.addWidget(self.day3, 2, 0, 1, 2)
+        self.day3_subject = QLineEdit()
+        self.day3_subject.setPlaceholderText(t("Such as Architectural design (6 hours)"))
+        self.day3_subject.editingFinished.connect(self.save_day3)
+        grid.addWidget(self.day3_subject, 2, 2, 1, 2)
+        column.addWidget(picks)
+        self.days_row = QHBoxLayout()
+        self.days_row.setSpacing(8)
+        column.addLayout(self.days_row)
+        note = _label(t("Times and rooms as on your admission ticket. Some subjects use a third day; your school's notice decides."), "kyNote")
+        note.setWordWrap(True)
+        column.addWidget(note)
+        column.addStretch()
+
+    def fill_timetable(self):
+        for slot, combo in self.pickers.items():
+            value = self.setup["subjects"].get(slot, "")
+            index = combo.findData(value)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+            else:
+                combo.setEditText(value)
+        self.day3.blockSignals(True)
+        self.day3.setChecked(bool(self.setup.get("day3")))
+        self.day3.blockSignals(False)
+        self.day3_subject.setText(self.setup.get("day3_subject") or "")
+        self.day3_subject.setEnabled(bool(self.setup.get("day3")))
+        while self.days_row.count():
+            widget = self.days_row.takeAt(0).widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        where = logic.phase(self.setup, self.now())
+        current = where["session"]["slot"] if where.get("session") else None
+        for day in logic.timetable(self.setup):
+            card = _card()
+            box = QVBoxLayout(card)
+            box.setContentsMargins(16, 12, 16, 12)
+            box.setSpacing(8)
+            box.addWidget(_label(f"{month_day(day['date'])} {t(WEEKDAYS[day['date'].weekday()])}", "kyTitle"))
+            for session in day["sessions"]:
+                tile = QFrame()
+                tile.setObjectName("kySession")
+                tile.setProperty("now", session["slot"] == current)
+                inner = QVBoxLayout(tile)
+                inner.setContentsMargins(12, 8, 12, 8)
+                inner.setSpacing(2)
+                inner.addWidget(_label(f"{session['start']:%H:%M}–{session['end']:%H:%M}", "kyTime"))
+                inner.addWidget(_label(t(session["title"]), "kyNote"))
+                inner.addWidget(_label(t(session["subject"]), "kyTitle"))
+                box.addWidget(tile)
+            box.addStretch()
+            self.days_row.addWidget(card, 1)
+
+    def pick_subject(self, slot):
+        combo = self.pickers[slot]
+        text = combo.currentText().strip()
+        index = combo.findText(text)
+        value = combo.itemData(index) if index >= 0 else text
+        if value and value != self.setup["subjects"].get(slot):
+            self.setup = logic.save_settings(self.host.core, subjects={slot: value})
+            self.shelf_cache = None
+            self.fill_timetable()
+
+    def toggle_day3(self, on):
+        self.setup = logic.save_settings(self.host.core, day3=bool(on))
+        self.fill_timetable()
+        self.update_hero()
+
+    def save_day3(self):
+        self.setup = logic.save_settings(self.host.core, day3_subject=self.day3_subject.text().strip()[:40])
+        self.fill_timetable()
+
+    # Bring
+
+    def _build_bring(self, body):
+        column = self._section(body, "What to bring", t("Rules differ by exam site; check your admission ticket and the site's notice."))
+        card = _card()
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(12, 12, 12, 12)
+        inner.setSpacing(8)
+        top = QHBoxLayout()
+        self.bring_count = _label("", "kyTitle")
+        top.addWidget(self.bring_count)
+        top.addStretch()
+        top.addWidget(_button(t("Reset for day two"), self.reset_items, "kySoft"))
+        inner.addLayout(top)
+        self.bring = BringList(self)
+        inner.addWidget(self.bring)
+        add = QHBoxLayout()
+        self.new_item = QLineEdit()
+        self.new_item.setPlaceholderText(t("Add something, such as Glasses"))
+        self.new_item.returnPressed.connect(self.add_item)
+        add.addWidget(self.new_item, 1)
+        add.addWidget(_button(t("Add"), self.add_item, "kySoft"))
+        inner.addLayout(add)
+        hint = _label(t("Double-click to rename, right-click to remove."), "kyNote")
+        inner.addWidget(hint)
+        column.addWidget(card)
+        column.addStretch()
+
+    def fill_bring(self):
+        rows = logic.items(self.host.core)
+        self.bring.set_rows(rows)
+        done = sum(1 for row in rows if row["checked"])
+        self.bring_count.setText(t("{done} of {total} packed", done=done, total=len(rows)))
+
+    def toggle_item(self, row, at=None):
+        logic.tick(self.host.core, row["id"], not row["checked"])
+        self.fill_bring()
+        if not row["checked"]:
+            fun.stamp(self.bring, t("Packed"), at=at, size=16)
+            rows = logic.items(self.host.core)
+            if rows and all(item["checked"] for item in rows):
+                fun.confetti(self.bring)
+
+    def add_item(self):
+        if logic.add_item(self.host.core, self.new_item.text()):
+            self.new_item.clear()
+            self.fill_bring()
+
+    def rename_item(self, row):
+        text, accepted = QInputDialog.getText(self, t("Rename"), t("Item"), text=t(row["label"]))
+        if accepted and text.strip() and text.strip() != t(row["label"]):
+            logic.rename_item(self.host.core, row["id"], text)
+            self.fill_bring()
+
+    def item_menu(self, row, position):
+        menu = QMenu(self)
+        menu.addAction(t("Rename...")).triggered.connect(lambda: self.rename_item(row))
+        menu.addAction(t("Remove")).triggered.connect(lambda: (logic.remove_item(self.host.core, row["id"]), self.fill_bring()))
+        menu.addSeparator()
+        menu.addAction(t("Bring back the usual items")).triggered.connect(lambda: (logic.restore_items(self.host.core), self.fill_bring()))
+        menu.exec(position)
+
+    def reset_items(self):
+        logic.reset_items(self.host.core)
+        self.fill_bring()
+        fun.float_text(self.bring, t("Ready for day two"), color=theme.ACCENT, size=16)
+
+    # Shelf
+
+    def _build_shelf(self, body):
+        column = self._section(body, "Revision shelf", t("Books and papers from your archive, by subject. The newest edition comes first; older ones are greyed out."))
+        own = QHBoxLayout()
+        own.addWidget(_label(t("Own subject keywords"), "kyNote"))
+        self.own_words = QLineEdit()
+        self.own_words.setPlaceholderText(t("Such as 860, Signals and systems, Zheng Junli"))
+        self.own_words.editingFinished.connect(self.save_own_words)
+        own.addWidget(self.own_words, 1)
+        column.addLayout(own)
+        self.shelf_row = QHBoxLayout()
+        self.shelf_row.setSpacing(8)
+        column.addLayout(self.shelf_row, 1)
+
+    def fill_shelf(self):
+        self.own_words.setText(", ".join(self.setup.get("own_keywords") or []))
+        if self.shelf_cache is None:
+            self.shelf_cache = logic.shelves(self.host.core, self.setup)
+        while self.shelf_row.count():
+            widget = self.shelf_row.takeAt(0).widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.shelf_lists = {}
+        for shelf in self.shelf_cache:
+            if shelf["key"] == "own" and not shelf["keywords"]:
+                continue
+            card = _card()
+            card.setMinimumWidth(170)
+            box = QVBoxLayout(card)
+            box.setContentsMargins(12, 12, 12, 8)
+            box.setSpacing(4)
+            count = sum(len(group["files"]) for group in shelf["groups"])
+            box.addWidget(_label(t(shelf["title"]), "kyTitle"))
+            box.addWidget(_label(t("{count} files", count=count) if count != 1 else t("{count} file", count=count), "kyNote"))
+            listing = ShelfList(self)
+            for group in shelf["groups"]:
+                for item in group["files"]:
+                    suffix = ""
+                    if item["edition"]:
+                        suffix = t("older") if item["older"] else t("newest") if item["newest"] else ""
+                    entry = QListWidgetItem(item["name"] + (f"  · {suffix}" if suffix else ""))
+                    entry.setData(Qt.UserRole, item["id"])
+                    entry.setToolTip(f"{group['keyword']} · {item.get('relative_path') or item['name']}")
+                    if item["older"]:
+                        entry.setForeground(QColor(theme.TEXT_3))
+                    listing.addItem(entry)
+            if not count:
+                empty = QListWidgetItem(t("Nothing yet. Add a folder with your books."))
+                empty.setFlags(Qt.NoItemFlags)
+                listing.addItem(empty)
+            box.addWidget(listing, 1)
+            self.shelf_lists[shelf["key"]] = listing
+            self.shelf_row.addWidget(card, 1)
+
+    def save_own_words(self):
+        words = [word.strip() for word in self.own_words.text().replace("，", ",").split(",") if word.strip()][:12]
+        if words != (self.setup.get("own_keywords") or []):
+            self.setup = logic.save_settings(self.host.core, own_keywords=words)
+            self.shelf_cache = None
+            self.fill_shelf()
+
+    # Scores
+
+    def _build_scores(self, body):
+        column = self._section(body, "Scores", t("Your estimate, then your real scores. Lines from last year are only a guide; they move every year."))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        mine = _card()
+        grid = QGridLayout(mine)
+        grid.setContentsMargins(16, 12, 16, 12)
+        grid.setVerticalSpacing(8)
+        self.score_boxes, self.score_gaps, self.score_names = {}, {}, {}
+        for index, (slot, title) in enumerate(logic.SLOTS):
+            name = _label("", "kyText")
+            self.score_names[slot] = name
+            grid.addWidget(name, index, 0)
+            spin = QSpinBox()
+            spin.setMaximumWidth(120)
+            spin.setRange(-1, 150)
+            spin.setSpecialValueText("–")
+            spin.valueChanged.connect(lambda value, s=slot: self.save_score(s, value))
+            grid.addWidget(spin, index, 1)
+            gap = _label("", "kyNote")
+            grid.addWidget(gap, index, 2)
+            self.score_boxes[slot], self.score_gaps[slot] = spin, gap
+        self.score_total = _label("", "kyBig")
+        grid.addWidget(self.score_total, len(logic.SLOTS), 0, 1, 3)
+        row.addWidget(mine, 1)
+        lines = _card()
+        form = QFormLayout(lines)
+        form.setContentsMargins(16, 12, 16, 12)
+        form.setSpacing(8)
+        self.target_school = QLineEdit()
+        self.target_major = QLineEdit()
+        self.target_school.editingFinished.connect(self.save_target)
+        self.target_major.editingFinished.connect(self.save_target)
+        form.addRow(t("Target school"), self.target_school)
+        form.addRow(t("Major"), self.target_major)
+        self.line_boxes = {}
+        for key, title in (("retest_total", "Last year's retest line"), ("national_total", "National line, total"),
+                           ("national_100", "National line, 100-point papers"), ("national_150", "National line, 150-point papers")):
+            spin = QSpinBox()
+            spin.setMaximumWidth(120)
+            spin.setRange(-1, 500)
+            spin.setSpecialValueText("–")
+            spin.valueChanged.connect(lambda value, k=key: self.save_line(k, value))
+            form.addRow(t(title), spin)
+            self.line_boxes[key] = spin
+        self.table_button = _button(t("Pick a line from a table in your files..."), self.pick_table_line, "kySoft")
+        form.addRow(self.table_button)
+        self.line_source = _label("", "kyNote")
+        self.line_source.setWordWrap(True)
+        form.addRow(self.line_source)
+        row.addWidget(lines, 1)
+        column.addLayout(row)
+        self.score_words = _label("", "kyText")
+        self.score_words.setWordWrap(True)
+        column.addWidget(self.score_words)
+        column.addStretch()
+
+    def fill_scores(self):
+        summary = logic.score_summary(self.setup)
+        for row in summary["rows"]:
+            spin = self.score_boxes[row["slot"]]
+            spin.blockSignals(True)
+            spin.setMaximum(row["full"])
+            spin.setValue(-1 if row["score"] is None else row["score"])
+            spin.blockSignals(False)
+            self.score_names[row["slot"]].setText(f"{t(row['subject'])} / {row['full']}")
+            gap = row["gap"]
+            self.score_gaps[row["slot"]].setText("" if gap is None else t("{points} over the line", points=gap) if gap >= 0
+                                                 else t("{points} short of the line", points=-gap))
+        total = summary["total"]
+        self.score_total.setText(t("Total {total} / {full}", total=total, full=summary["full_total"]) if total is not None else t("Total: not yet"))
+        target = self.setup.get("target") or {}
+        for widget, key in ((self.target_school, "school"), (self.target_major, "major")):
+            if not widget.hasFocus():
+                widget.setText(target.get(key) or "")
+        for key, spin in self.line_boxes.items():
+            spin.blockSignals(True)
+            spin.setValue(-1 if target.get(key) in (None, "") else int(target[key]))
+            spin.blockSignals(False)
+        self.line_source.setText(t("From {file}", file=target["source"]) if target.get("source") else "")
+        self.score_words.setText(self.score_message(summary))
+
+    def score_message(self, summary):
+        if summary["total"] is None:
+            return t("Type an estimate after the exam; it only stays here.")
+        words = []
+        gap = summary["retest_gap"]
+        if gap is not None:
+            words.append(t("{points} above last year's retest line. Nicely done.", points=gap) if gap >= 0
+                         else t("{points} below last year's retest line. Lines change every year, and transfers are a real path.", points=-gap))
+        gap = summary["national_gap"]
+        if gap is not None:
+            words.append(t("{points} above the national line.", points=gap) if gap >= 0
+                         else t("{points} below the national line this time. Whatever comes next, this work still counts.", points=-gap))
+        short = [row for row in summary["rows"] if row["gap"] is not None and row["gap"] < 0]
+        if short:
+            words.append(t("Single-paper lines to watch: {subjects}.", subjects=", ".join(t(row["subject"]) for row in short)))
+        return " ".join(words) or t("Add last year's lines to see where you stand.")
+
+    def save_score(self, slot, value):
+        self.setup = logic.save_settings(self.host.core, scores={slot: None if value < 0 else value})
+        self.fill_scores()
+
+    def save_line(self, key, value):
+        self.setup = logic.save_settings(self.host.core, target={key: None if value < 0 else value})
+        self.fill_scores()
+
+    def save_target(self):
+        self.setup = logic.save_settings(self.host.core, target={"school": self.target_school.text().strip()[:60],
+                                                                 "major": self.target_major.text().strip()[:60]})
+        self.fill_scores()
+
+    def table_options(self):
+        """(file, line) pairs from score tables in the archive."""
+        from core import read_table
+        options = []
+        for row in logic.score_tables(self.host.core):
+            path = row.get("archive_path") or row.get("path")
+            if path:
+                options += [(row, line) for line in logic.table_lines(read_table(path, str(row.get("ext", "")).lower()))[:20]]
+        return options
+
+    def pick_table_line(self):
+        options = self.table_options()
+        menu = QMenu(self)
+        if not options:
+            menu.addAction(t("No score tables found in your files.")).setEnabled(False)
+        for row, line in options:
+            label = " · ".join(str(part) for part in (line["school"], line["major"], line["year"], line["value"]) if part)
+            menu.addAction(label).triggered.connect(lambda _=False, r=row, l=line: self.use_table_line(r, l))
+        menu.exec(self.table_button.mapToGlobal(self.table_button.rect().bottomLeft()))
+
+    def use_table_line(self, row, line):
+        self.setup = logic.save_settings(self.host.core, target={
+            "school": line["school"] or self.setup["target"].get("school", ""), "major": line["major"] or self.setup["target"].get("major", ""),
+            "retest_total": line["value"], "source": row["name"]})
+        self.fill_scores()
+        fun.float_text(self.table_button, t("Line filled in"), color=theme.ACCENT, size=15)
+
+    # Landing
+
+    def _build_landing(self, body):
+        column = self._section(body, "Ashore")
+        self.land_card = _card()
+        inner = QVBoxLayout(self.land_card)
+        inner.setContentsMargins(16, 16, 16, 16)
+        inner.setSpacing(8)
+        self.land_title = _label("", "kyBig")
+        inner.addWidget(self.land_title)
+        self.land_text = _label("", "kyText")
+        self.land_text.setWordWrap(True)
+        inner.addWidget(self.land_text)
+        self.land_form = QWidget()
+        form = QFormLayout(self.land_form)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.land_school = QLineEdit()
+        self.land_school.setPlaceholderText(t("Optional"))
+        self.land_major = QLineEdit()
+        self.land_major.setPlaceholderText(t("Optional"))
+        form.addRow(t("School"), self.land_school)
+        form.addRow(t("Major"), self.land_major)
+        inner.addWidget(self.land_form)
+        buttons = QHBoxLayout()
+        self.land_button = _button(t("I made it ashore"), self.land, "primary")
+        self.unland_button = _button(t("Remove the ashore mark"), self.unland, "quiet")
+        buttons.addWidget(self.land_button)
+        buttons.addWidget(self.unland_button)
+        buttons.addStretch()
+        inner.addLayout(buttons)
+        column.addWidget(self.land_card)
+        self.share_card = _card()
+        share = QHBoxLayout(self.share_card)
+        share.setContentsMargins(16, 16, 16, 16)
+        share.setSpacing(16)
+        self.preview = QLabel()
+        self.preview.setFixedSize(180, 320)
+        share.addWidget(self.preview)
+        options = QVBoxLayout()
+        options.setSpacing(8)
+        options.addWidget(_label(t("Share card"), "kyTitle"))
+        explain = _label(t("Only what you choose goes on it: the word, Roo with her hat, the date, and a line of your own if you like."), "kyNote")
+        explain.setWordWrap(True)
+        options.addWidget(explain)
+        self.share_line_on = QCheckBox(t("Add a line of my own"))
+        self.share_line = QLineEdit()
+        self.share_line.setPlaceholderText(t("Such as See you in spring"))
+        self.share_line_on.toggled.connect(self.update_preview)
+        self.share_line.textChanged.connect(self.update_preview)
+        options.addWidget(self.share_line_on)
+        options.addWidget(self.share_line)
+        self.share_palette = QComboBox()
+        self.share_palette.setObjectName("kyPick")
+        for key, title in (("current", "Like the app"), ("light", "Light"), ("dark", "Dark")):
+            self.share_palette.addItem(t(title), key)
+        self.share_palette.currentIndexChanged.connect(self.update_preview)
+        options.addWidget(self.share_palette)
+        self.share_button = _button(t("Save share card..."), lambda: self.save_share_card(), "primary")
+        options.addWidget(self.share_button)
+        options.addStretch()
+        share.addLayout(options, 1)
+        column.addWidget(self.share_card)
+        column.addStretch()
+
+    def fill_landing(self):
+        landed = self.setup.get("landed")
+        self.land_form.setVisible(not landed)
+        self.land_button.setVisible(not landed)
+        self.unland_button.setVisible(bool(landed))
+        self.share_card.setVisible(bool(landed))
+        if landed:
+            self.land_title.setText(t("You made it ashore!"))
+            where = " · ".join(part for part in (landed.get("school"), landed.get("major")) if part)
+            self.land_text.setText(t("Marked on {day}.", day=long_date(logic._day(landed["date"]))) + (f" {where}" if where else ""))
+            if not self.share_line.text() and landed.get("school"):
+                self.share_line.setText(landed["school"])
+            self.update_preview()
+        else:
+            self.land_title.setText(t("Got your offer?"))
+            self.land_text.setText(t("Once the school lists you for admission, mark it here. Roo puts on her hat, and a share card unlocks."))
+
+    def portrait(self):
+        if self.portrait_cache is None:
+            maker = getattr(self.host, "roo_portrait", None)
+            try:
+                self.portrait_cache = maker(620, ["hat"]) if maker else None
+            except Exception:
+                self.portrait_cache = None
+        return self.portrait_cache
+
+    def card_image(self):
+        landed = self.setup.get("landed") or {}
+        palette = self.share_palette.currentData()
+        palette = theme.name if palette == "current" else palette
+        line = self.share_line.text().strip()[:40] if self.share_line_on.isChecked() else ""
+        return render_share_card(self.portrait(), line, logic._day(landed.get("date")) or logic.today(), palette)
+
+    def update_preview(self, *_):
+        if not self.setup.get("landed"):
+            return
+        image = self.card_image()
+        self.preview.setPixmap(QPixmap.fromImage(image.scaled(180, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+
+    def land(self):
+        logic.land(self.host.core, self.land_school.text(), self.land_major.text(), logic.today())
+        self.setup = logic.settings(self.host.core)
+        self.fill_landing()
+        self.update_hero()
+        self.roo("roo_celebrate", "landed")
+        self.roo("roo_refresh")
+        fun.confetti(self, count=110)
+        fun.stamp(self.land_card, t("Ashore"), size=26)
+        self.host.show_status(t("Congratulations! The share card is ready."), 6)
+
+    def unland(self):
+        if QMessageBox.question(self, t("Remove the ashore mark"), t("Remove the ashore mark? Roo takes off her hat. You can mark it again later.")) != QMessageBox.Yes:
+            return
+        self.do_unland()
+
+    def do_unland(self):
+        logic.unland(self.host.core)
+        self.setup = logic.settings(self.host.core)
+        self.fill_landing()
+        self.update_hero()
+        self.roo("roo_refresh")
+
+    def save_share_card(self, folder=None):
+        folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the share card"))
+        if not folder:
+            return None
+        base = f"{t('Ashore')} {logic.today().isoformat()}"
+        path = Path(folder) / f"{base}.png"
+        number = 2
+        while path.exists():
+            path = Path(folder) / f"{base} ({number}).png"
+            number += 1
+        if not self.card_image().save(str(path), "PNG"):
+            self.host.show_status(t("Could not save the picture."), 6)
+            return None
+        fun.stamp(self.share_card, t("Saved"), size=22)
+        self.host.show_status(t("Saved {name}", name=path.name), 6)
+        return path
+
+    def roo(self, name, *args):
+        call = getattr(self.host, name, None)
+        if call:
+            try:
+                call(*args)
+            except Exception:
+                pass
+
+    # After
+
+    def _build_after(self, body):
+        column = self._section(body, "After the exam")
+        for key, title, words, label, action in (
+            ("checklist", "Retest and transfer checklist", "Documents a retest or a transfer usually asks for, on a stamp card.", "Start the checklist", self.start_checklist),
+            ("stations", "Scores, retest and transfer on your route", "Adds the stations after the exam to the kaoyan line in Exam routes.", "Add the stations", self.add_after_stations),
+        ):
+            card = _card()
+            inner = QHBoxLayout(card)
+            inner.setContentsMargins(16, 12, 16, 12)
+            words_box = QVBoxLayout()
+            words_box.addWidget(_label(t(title), "kyTitle"))
+            text = _label(t(words), "kyNote")
+            text.setWordWrap(True)
+            words_box.addWidget(text)
+            status = _label("", "kyAccent")
+            words_box.addWidget(status)
+            inner.addLayout(words_box, 1)
+            button = _button(t(label), action, "kySoft")
+            inner.addWidget(button, 0, Qt.AlignVCenter)
+            setattr(self, f"after_{key}_status", status)
+            setattr(self, f"after_{key}_button", button)
+            column.addWidget(card)
+        column.addStretch()
+
+    def fill_after(self):
+        import study_checklist
+        made = any(entry["template"] == logic.RETEST_TEMPLATE for entry in study_checklist.lists(self.host.core))
+        self.after_checklist_status.setText(t("Already started") if made else "")
+        self.after_checklist_button.setText(t("Open the checklist") if made else t("Start the checklist"))
+
+    def _turn_on(self, key):
+        if key not in self.enabled():
+            setter = getattr(self.host, "set_module_enabled", None)
+            if setter:
+                setter(key, True)
+
+    def start_checklist(self):
+        self._turn_on("checklist")
+        list_id, created = logic.start_retest_checklist(self.host.core)
+        self.fill_after()
+        self.host.show_status(t("Started the retest and transfer checklist.") if created else t("The checklist is already there."), 5)
+        if created:
+            fun.float_text(self.after_checklist_button, t("Started"), color=theme.ACCENT, size=15)
+        else:
+            opener = getattr(self.host, "open_module", None)
+            if opener:
+                opener("checklist")
+        return list_id, created
+
+    def add_after_stations(self):
+        self._turn_on("timeline")
+        added = logic.add_after_stations(self.host.core, self.setup)
+        self.after_stations_status.setText(t("{count} stations added", count=added) if added else t("Already on your route"))
+        return added
+
+    # Routes and dates -----------------------------------------------------
+
+    def add_to_routes(self):
+        self._turn_on("timeline")
+        route_id, created = logic.add_to_routes(self.host.core, self.setup)
+        self.update_route_button()
+        self.host.show_status(t("Added the exam to Exam routes.") if created else t("Exam routes already has it; the dates are in step."), 5)
+        fun.float_text(self.route_button, t("On the map"), color=theme.ACCENT, size=15)
+        return route_id, created
+
+    def edit_dates(self):
+        dialog = DatesDialog(self, self.setup)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        first = dialog.first.date().toPython()
+        cycle = dialog.cycle.text().strip()
+        if cycle == t(self.setup.get("cycle") or ""):
+            cycle = self.setup.get("cycle") or ""
+        self.setup = logic.save_settings(self.host.core, day1=first.isoformat(), day2=(first + timedelta(days=1)).isoformat(), cycle=cycle[:40],
+                                         score_day=dialog.score_day.date().toPython().isoformat() if dialog.has_score_day.isChecked() else "")
+        self.refresh()
+        self.roo("roo_refresh")
+
+    # Page ---------------------------------------------------------------
+
+    def refresh(self):
+        self.setup = logic.settings(self.host.core)
+        self.update_hero()
+        self.fill_timetable()
+        self.fill_bring()
+        self.fill_scores()
+        self.fill_after()
+        if self.stack.currentWidget() is self.sections["shelf"]:
+            self.shelf_cache = None
+            self.fill_shelf()
+        if self.stack.currentWidget() is self.sections["landing"]:
+            self.fill_landing()
+        if self.isVisible():
+            self.host.set_page_caption(self.caption())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self.update_hero(flip=True))
+
+    def caption(self):
+        where = logic.phase(self.setup, self.now())
+        if where["phase"] == "landed":
+            return t("Ashore")
+        if where["phase"] == "exam":
+            return t("Exam days")
+        if where["phase"] == "after":
+            return t("The exam is over")
+        return t("{days} days to go", days=where["days"])
+
+    def apply_theme(self):
+        self.setStyleSheet(style())
+        self.portrait_cache = None
+        if self.stack.currentWidget() is self.sections["shelf"]:
+            self.fill_shelf()
+        self.fill_timetable()
+        self.update_preview()
+        for widget in (self.counter, self.bring):
+            widget.update()

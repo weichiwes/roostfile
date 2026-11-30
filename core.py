@@ -47,7 +47,7 @@ MAX_GRAPH_LINKS = 2000
 NEARBY_SECONDS = 3600
 ARCHIVE_FILE = "archive.sqlite3"
 LOCATION_FILE = "data-location.txt"
-STUDY_MODULES = ("study_checklist", "study_versions", "study_timeline", "study_report")
+STUDY_MODULES = ("study_checklist", "study_versions", "study_timeline", "study_report", "study_kaoyan")
 
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".rst", ".tex",
