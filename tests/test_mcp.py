@@ -17,7 +17,7 @@ import importlib.util
 import traceback
 import mcp_server
 from core import ArchiveCore
-from mcp_server import NOT_ALLOWED, MAX_TEXT, Server, serve
+from mcp_server import NOT_ALLOWED, MAX_TEXT, PASSAGE, READ_TEXT, SNIPPET, Server, serve
 from _vendor import prepare
 
 # The official client is a development dependency: a copy without it skips that test. A copy that
@@ -44,6 +44,9 @@ class Base(unittest.TestCase):
         (source / "租房合同.txt").write_text("房东与租客的约定，押金两个月", encoding="utf-8")
         (source / "周报.txt").write_text("这周做完了首页", encoding="utf-8")
         (source / "长文.txt").write_text("字" * (MAX_TEXT + 10), encoding="utf-8")
+        # A long note whose answer sits deep inside, the case where reading everything wastes context.
+        filler = "今天按计划复习。\n" * 1200
+        (source / "复习笔记.txt").write_text(filler + "英语二作文模板：图表作文先写趋势。" + filler + "作文 结尾要点题。" + filler, encoding="utf-8")
         self.outside = self.root / "没有收录.txt"
         self.outside.write_text("这份没有加入资料库", encoding="utf-8")
         core = ArchiveCore(self.data)
@@ -108,17 +111,69 @@ class ToolTests(Base):
         self.assertFalse(text["more"])
 
     def test_results_are_capped(self):
-        self.assertEqual(len(self.call("search_files", query="", limit=1000)[0]["files"]), 3)
+        self.assertEqual(len(self.call("search_files", query="", limit=1000)[0]["files"]), 4)
         self.assertEqual(len(self.call("search_files", query="", limit=1)[0]["files"]), 1)
 
-    def test_long_text_comes_back_in_parts(self):
+    def test_long_text_comes_back_in_small_parts(self):
         file_id = self.call("search_files", query="长文")[0]["files"][0]["id"]
         first = self.call("read_file_text", file_id=file_id)[0]
-        self.assertEqual(len(first["text"]), MAX_TEXT)
+        self.assertEqual(len(first["text"]), READ_TEXT)
+        self.assertEqual(first["next_offset"], READ_TEXT)
         self.assertTrue(first["more"])
+        most = self.call("read_file_text", file_id=file_id, max_chars=10 ** 9)[0]
+        self.assertEqual(len(most["text"]), MAX_TEXT)
         rest = self.call("read_file_text", file_id=file_id, offset=MAX_TEXT)[0]
         self.assertEqual(len(rest["text"]), 10)
         self.assertFalse(rest["more"])
+        self.assertNotIn("next_offset", rest)
+
+    def test_search_shows_the_matching_words_not_the_whole_file(self):
+        entry = self.call("search_files", query="图表作文")[0]["files"][0]
+        self.assertEqual(entry["name"], "复习笔记.txt")
+        self.assertIn("图表作文", entry["snippet"])
+        self.assertLessEqual(len(entry["snippet"]), SNIPPET + 2)
+        self.assertIn("押金", self.call("search_files", query="合同")[0]["files"][0]["snippet"])
+
+    def test_a_reply_stays_small(self):
+        reply = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": {"name": "search_files", "arguments": {"query": "复习", "limit": 50}}})
+        text = reply["result"]["content"][0]["text"]
+        self.assertNotIn(": ", text)  # Compact JSON.
+        self.assertLess(len(text), 1000)
+
+    def test_reading_by_query_returns_only_the_passages(self):
+        file_id = self.call("search_files", query="作文")[0]["files"][0]["id"]
+        found = self.call("read_file_text", file_id=file_id, query="作文")[0]
+        self.assertEqual(found["matches"], 3)  # Two close together share a passage.
+        self.assertNotIn("text", found)
+        self.assertEqual(len(found["passages"]), 2)
+        self.assertIn("图表作文先写趋势", found["passages"][0]["text"])
+        self.assertIn("结尾要点题", found["passages"][1]["text"])
+        self.assertLess(sum(len(passage["text"]) for passage in found["passages"]), 4 * PASSAGE + 60)
+        self.assertFalse(found["more"])
+        # Any one of the words is enough.
+        self.assertEqual(self.call("read_file_text", file_id=file_id, query="ＡＢ 趋势")[0]["matches"], 1)
+        # A tight budget leaves the next passage for a second call.
+        first = self.call("read_file_text", file_id=file_id, query="作文", max_chars=PASSAGE * 2 + 20)[0]
+        self.assertEqual(len(first["passages"]), 1)
+        self.assertTrue(first["more"])
+        second = self.call("read_file_text", file_id=file_id, query="作文", offset=first["next_offset"])[0]
+        self.assertIn("结尾要点题", second["passages"][0]["text"])
+        self.assertEqual(self.call("read_file_text", file_id=file_id, query="没有这个词")[0]["passages"], [])
+
+    def test_matches_packed_together_still_come_back_in_parts(self):
+        file_id = self.call("search_files", query="长文")[0]["files"][0]["id"]
+        first = self.call("read_file_text", file_id=file_id, query="字", max_chars=500)[0]
+        self.assertEqual(len(first["passages"]), 1)
+        self.assertLessEqual(len(first["passages"][0]["text"]), 502)
+        self.assertEqual(first["next_offset"], 500)
+
+    def test_the_tools_tell_an_ai_how_to_read_sparingly(self):
+        read = next(tool for tool in mcp_server.TOOLS if tool["name"] == "read_file_text")
+        self.assertIn("query", read["inputSchema"]["properties"])
+        self.assertIn("max_chars", read["inputSchema"]["properties"])
+        self.assertIn("save context", read["description"])
+        self.assertIn("snippet", next(tool for tool in mcp_server.TOOLS if tool["name"] == "search_files")["description"])
 
     def test_only_what_is_in_the_archive_can_be_reached(self):
         self.assertEqual(self.call("search_files", query="没有收录")[0]["total"], 0)

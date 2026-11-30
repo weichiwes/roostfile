@@ -94,8 +94,8 @@ Roostfile includes a server for the [Model Context Protocol](https://modelcontex
 
 | Tool | What it does |
 | --- | --- |
-| `search_files` | Finds files by words in names, text and tags |
-| `read_file_text` | Reads a file's text, including words read from images, in parts |
+| `search_files` | Finds files by words in names, text and tags, with a short snippet around each match |
+| `read_file_text` | Reads a file's text, including words read from images: 4,000 characters at a time, or with `query` only the passages that mention those words |
 | `list_collections` | Lists your collections |
 | `list_collection_files` | Lists the files in a collection |
 | `add_to_collection` | Adds files to a collection. Needs **Also let them add files to collections** |
@@ -108,6 +108,8 @@ Roostfile includes a server for the [Model Context Protocol](https://modelcontex
 | `zotero_lookup` | Which Zotero item an archived PDF belongs to |
 | `assign_to_checklist` | Puts a file in a checklist item. Needs the write switch |
 | `add_route_station` | Adds a station to a route. Needs the write switch |
+
+Everything a tool reads goes into the AI's context, and you pay for that context. So replies are kept small: search shows snippets rather than whole files, and the tools tell the AI to read only the passages it needs.
 
 Under Sources, any folder can be kept from connected tools while staying searchable here, for confidential or private work.
 

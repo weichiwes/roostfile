@@ -15,25 +15,38 @@ import sys
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 from offline import enforce_offline
-from core import ArchiveCore, data_location
+from core import ArchiveCore, _normal, data_location, query_terms
 
 NAME = "roostfile"
 VERSION = "0.1.0"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
-MAX_TEXT = 20_000
+MAX_TEXT = 20_000  # The most one read_file_text call returns.
+READ_TEXT = 4_000  # What it returns when the tool does not ask for more.
+SNIPPET = 120  # Characters of matching text shown with each search result.
+PASSAGE = 160  # Characters kept on each side of a match, when reading by query.
+# Every reply lands in the connected AI's context, which the person pays for. So search
+# shows a short snippet per file, and reading starts small and can return just the
+# passages that match, instead of whole documents.
 NOT_ALLOWED = "Roostfile has not allowed this. Turn it on in Settings, under connected tools."
 TOOLS = (
-    {"name": "search_files", "description": "Search the archive by words in file names, text and tags. Chinese and English both work.",
+    {"name": "search_files",
+     "description": "Search the archive by words in file names, text and tags. Chinese and English both work. "
+                    "Each result has a short snippet around the match, which often answers the question without reading the file.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string", "description": "The words to look for"},
-         "limit": {"type": "integer", "description": f"Most results to return, up to {MAX_RESULTS}", "default": 10}}}},
-    {"name": "read_file_text", "description": "Read the text of a file found by search_files, including words read from images.",
+         "limit": {"type": "integer", "description": f"Most results to return, up to {MAX_RESULTS}. Keep it small.", "default": 10}}}},
+    {"name": "read_file_text",
+     "description": "Read the text of a file found by search_files, including words read from images. "
+                    "To save context, pass query to get only the passages that mention those words. "
+                    f"Without it, {READ_TEXT} characters come back at a time; continue from next_offset only if you need more.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "required": ["file_id"], "properties": {
          "file_id": {"type": "integer"},
-         "offset": {"type": "integer", "description": "Character to start from", "default": 0}}}},
+         "query": {"type": "string", "description": "Return only the passages around these words"},
+         "offset": {"type": "integer", "description": "Character to start from", "default": 0},
+         "max_chars": {"type": "integer", "description": f"Most characters to return, up to {MAX_TEXT}", "default": READ_TEXT}}}},
     {"name": "list_collections", "description": "List the collections the person has made.",
      "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}},
     {"name": "list_collection_files", "description": "List the files in one collection.",
@@ -64,6 +77,66 @@ def _extension():
 
 EXTENSION = _extension()
 ALL_TOOLS = TOOLS + tuple(EXTENSION.TOOLS if EXTENSION else ())
+
+
+def _compact(text):
+    return " ".join(str(text).split())
+
+
+def _normal_index(text):
+    """The text as search sees it, and for each of its characters the original position."""
+    normal = _normal(text)
+    if len(normal) == len(text):
+        return normal, None  # Nothing changed length, so positions line up.
+    pieces, where = [], []
+    for position, char in enumerate(text):
+        folded = _normal(char)
+        pieces.append(folded)
+        where.extend([position] * len(folded))
+    return "".join(pieces), where
+
+
+def _passages(text, terms, side, budget, start=0):
+    """The stretches of text around each match, merged where they overlap, until budget characters are used.
+
+    Returns the passages (each with its offset in the original text), how many matches there are
+    from start on, and where to continue when the budget ran out first.
+    """
+    normal, where = _normal_index(text)
+    at = (lambda index: index) if where is None else (lambda index: where[min(index, len(where) - 1)] if where else 0)
+    spans = []
+    for term in dict.fromkeys(terms):
+        index = normal.find(term)
+        while index >= 0:
+            first, last = at(index), at(index + len(term) - 1) + 1
+            if first >= start:
+                spans.append((first, last))
+            index = normal.find(term, index + max(1, len(term)))
+    spans.sort()
+    merged = []
+    for first, last in spans:
+        low, high = max(start, first - side), min(len(text), last + side)
+        if merged and low <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], high)
+        else:
+            merged.append([low, high])
+    passages, used, next_offset = [], 0, None
+    for low, high in merged:
+        if used >= budget:
+            next_offset = low
+            break
+        piece = _compact(text[low:high])
+        if used + len(piece) > budget:
+            if passages:
+                next_offset = low  # The whole passage comes next time.
+                break
+            # One passage longer than the budget, from many matches close together: send its start.
+            # Compacting only shortens text, so low + budget is never past what was sent.
+            piece, high = piece[:budget], low + budget
+            next_offset = high
+        passages.append({"offset": low, "text": ("…" if low else "") + piece + ("…" if high < len(text) else "")})
+        used += len(piece)
+    return {"matches": len(spans), "passages": passages, "next_offset": next_offset}
 
 
 class ToolError(Exception):
@@ -126,15 +199,38 @@ class Server:
         hidden = self.hidden_sources(core)
         page = core.search_page(str(query), limit=limit + (MAX_RESULTS if hidden else 0))
         total = page["total"] - sum(core.search_page(str(query), source_id=source, limit=1)["total"] for source in hidden)
-        return {"total": total, "files": [self.summary(row) for row in self.visible(core, page["rows"])][:limit]}
+        rows = self.visible(core, page["rows"])[:limit]
+        terms = query_terms(query)
+        bodies = core.bodies([row["id"] for row in rows]) if terms else {}
+        files = []
+        for row in rows:
+            entry = self.summary(row)
+            text = bodies.get(row["id"]) or row.get("text") or ""
+            snippet = _passages(text, terms, SNIPPET // 2, SNIPPET)["passages"] if terms else []
+            entry["snippet"] = snippet[0]["text"] if snippet else _compact(text[:SNIPPET * 2])[:SNIPPET]
+            files.append(entry)
+        return {"total": total, "files": files}
 
-    def read_file_text(self, file_id, offset=0):
+    def read_file_text(self, file_id, offset=0, max_chars=READ_TEXT, query=None):
         row = self.visible_file(self.archive(), file_id)
         if row is None:
             raise ToolError(f"There is no file with id {file_id}.")
         text = row.get("text") or ""
+        size = max(1, min(int(max_chars), MAX_TEXT))
         start = max(0, int(offset))
-        return {"name": row["name"], "text": text[start:start + MAX_TEXT], "length": len(text), "more": start + MAX_TEXT < len(text)}
+        terms = query_terms(query) if query else []
+        if terms:
+            found = _passages(text, terms, PASSAGE, size, start)
+            reply = {"name": row["name"], "length": len(text), "matches": found["matches"], "passages": found["passages"],
+                     "more": found["next_offset"] is not None}
+            if found["next_offset"] is not None:
+                reply["next_offset"] = found["next_offset"]
+            return reply
+        end = start + size
+        reply = {"name": row["name"], "text": text[start:end], "length": len(text), "more": end < len(text)}
+        if end < len(text):
+            reply["next_offset"] = end
+        return reply
 
     def list_collections(self):
         return {"collections": [{"name": row["name"], "files": row["count"]} for row in self.archive().collections()]}
@@ -222,7 +318,8 @@ class Server:
         elif method == "tools/call":
             try:
                 reply = self.call(params.get("name"), params.get("arguments") or {})
-                result = {"content": [{"type": "text", "text": json.dumps(reply, ensure_ascii=False)}], "isError": False}
+                # Compact JSON: every space would be paid for in the connected AI's context.
+                result = {"content": [{"type": "text", "text": json.dumps(reply, ensure_ascii=False, separators=(",", ":"))}], "isError": False}
             except ToolError as exc:
                 result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         else:
