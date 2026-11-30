@@ -57,7 +57,7 @@ class LogicTests(unittest.TestCase):
     def test_recommendations_follow_the_scenarios_and_skip_missing_modules(self):
         present = list(study_kit.MODULES)
         self.assertEqual(library.recommend(["cet"], present), ["timeline"])
-        self.assertEqual(library.recommend(["kaoyan"], present), ["timeline", "checklist", "versions"])
+        self.assertEqual(library.recommend(["kaoyan"], present), ["timeline", "checklist", "versions", "kaoyan"])
         self.assertEqual(library.recommend(["thesis"], present), ["timeline", "checklist", "versions", "connect"])
         self.assertEqual(library.recommend(["thesis"], ["timeline", "versions"]), ["timeline", "versions"])
         self.assertEqual(library.recommend([], present), [])
