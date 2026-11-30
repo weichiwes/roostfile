@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import random
 import shutil
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QWidget
 from character import Puppet, Rig
 from core import _assert_local_path
 from pages import image_reader
+import roo_props
 import theme
 
 MOODS = ("idle", "excited", "working", "happy")
@@ -163,6 +165,11 @@ class Assistant(QWidget):
         self.pictures = {}
         self.movies = {}
         self.bubble = Bubble()
+        self.props = ()  # What a module asked her to wear or hold (roo_props.PROPS). None at all by default.
+        self.cheer_until = 0.0  # Pom-poms out and bouncing for a moment, asked or not.
+        self.hat_until = 0.0  # The hat stays on a while after it lands, whatever was asked.
+        self.hat_dropped = 0.0
+        self.celebration = None
         self.size_name = "medium"
         self.sized = side_for(600, "medium")
         self.load_images()
@@ -246,6 +253,55 @@ class Assistant(QWidget):
             self.rig.step(0, mood)
         self.update()
 
+    def set_props(self, props):
+        props = tuple(name for name in roo_props.PROPS if name in set(props or ()))
+        if props != self.props:
+            self.props = props
+            self.update()
+
+    def shown_props(self):
+        now = time.monotonic()
+        props = set(self.props)
+        if now < self.cheer_until:
+            props.add("cheer")
+        if now < self.hat_until:
+            props.add("hat")
+        return tuple(name for name in roo_props.PROPS if name in props)
+
+    def hat_drop(self):
+        """0 when the hat is on her head, up to 1 while it is still falling onto it."""
+        if self.reduced_motion or not self.hat_dropped:
+            return 0.0
+        x = (time.monotonic() - self.hat_dropped) / .55
+        if x >= 1:
+            return 0.0
+        # Falls, lands, bounces once.
+        return (1 - x / .7) ** 2 if x < .7 else math.sin((x - .7) / .3 * math.pi) * .08
+
+    def drop_hat(self, keep=12):
+        """The hat falls onto her head, the end of a celebration."""
+        self.hat_dropped = time.monotonic()
+        self.hat_until = time.monotonic() + keep
+        self.update()
+
+    def celebrate(self, kind):
+        """A golden scroll and fireworks ("landed"), or a quick pom-pom bounce ("cheer"), in a see-through window around her."""
+        if not self.isVisible():
+            return None
+        if self.celebration is not None:
+            try:
+                self.celebration.close()
+            except RuntimeError:  # Already gone.
+                pass
+        if kind == "landed":
+            self.set_mood("excited", 3)
+        else:
+            self.cheer_until = time.monotonic() + 1.4
+            self.set_mood("happy", 2)
+        self.celebration = roo_props.Celebration(self.geometry(), kind, self.drop_hat if kind == "landed" else None).start()
+        self.celebration.destroyed.connect(lambda *args: setattr(self, "celebration", None))
+        return self.celebration
+
     def say(self, text, seconds=5):
         if self.isVisible():  # Hidden for a game or a presentation, so it keeps quiet too.
             self.bubble.say(text, QRectF(self.geometry()), seconds)
@@ -266,7 +322,8 @@ class Assistant(QWidget):
         self.maybe_play()
         # Sitting still needs few frames, and this runs all day.
         calm = self.mood == "idle" or self.mood in PASTIMES or self.mood == "napping"
-        if not calm or self.hop or pose.mix < 1 or pose.shut or not self.frame % 2:
+        moving_props = self.hat_drop() or time.monotonic() < self.cheer_until
+        if not calm or self.hop or pose.mix < 1 or pose.shut or moving_props or not self.frame % 2:
             self.update()
 
     def maybe_play(self):
@@ -326,11 +383,18 @@ class Assistant(QWidget):
         painter.translate(width / 2, height - side * .06 - lift)
         painter.rotate(tilt)
         painter.scale(2 - squash, squash)
+        props = self.shown_props()
+        still = self.reduced_motion
+        bouncing = self.mood in ("happy", "excited") or time.monotonic() < self.cheer_until
         if drawn:
             scaled = picture.size().scaled(round(side), round(height * .92), Qt.KeepAspectRatio)
-            painter.drawPixmap(QRectF(-scaled.width() / 2, -scaled.height(), scaled.width(), scaled.height()), picture, QRectF(picture.rect()))
+            box = QRectF(-scaled.width() / 2, -scaled.height(), scaled.width(), scaled.height())
+            painter.drawPixmap(box, picture, QRectF(picture.rect()))
+            if props:  # A person's own picture has no head to find: they sit at its top centre.
+                roo_props.paint(painter, roo_props.anchors_for_box(box), props, self.frame * FRAME_MS / 1000, still, bouncing,
+                                hat_drop=self.hat_drop())
         else:
-            self.puppet.draw(painter, side * FIGURE, self.rig.pose, self.devicePixelRatioF())
+            self.puppet.draw(painter, side * FIGURE, self.rig.pose, self.devicePixelRatioF(), props, still, bouncing, self.hat_drop())
 
     def enterEvent(self, event):
         self.hop = max(self.hop, .5)
@@ -429,4 +493,9 @@ class Assistant(QWidget):
 
     def closeEvent(self, event):
         self.bubble.close()
+        if self.celebration is not None:
+            try:
+                self.celebration.close()
+            except RuntimeError:
+                pass
         super().closeEvent(event)

@@ -48,7 +48,10 @@ from assistant import FRAME_MS, NAP_AFTER, PASTIMES, SIZES, Assistant, clear_ima
 import character
 from link_board import LinkBoard
 import fun
-from study_kit import MODULES, available_pages, clean_enabled
+import importlib
+import traceback
+import roo_props
+from study_kit import MODULES, ROO_PROPS, available_pages, clean_enabled
 from chat_inbox import chat_folders
 from pages import page_count, render_page
 from search_ux import KIND_EXTS, example_word, explain_matches, file_group, highlight_spans, parse_query, related_queries, resolve_filters, topic_of
@@ -88,6 +91,9 @@ ARRIVAL_QUIET_SECONDS = 45  # A download of hundreds of files is one piece of ne
 AWAY_SECONDS = 3600
 MAX_LINKS_SHOWN = 3
 MATCH_LABELS = {"name": "Filename", "tags": "Tags", "body": "Text", "location": "Location", "info": "File details"}
+ROO_EVERY_MS = 30 * 60 * 1000  # Roo asks the modules again this often, for countdowns.
+ROO_CLICK_GAP = 20  # Seconds between lines a click can bring.
+ROO_SAID_KEPT = 200  # Lines she has said, remembered so each is said once.
 HOME_FILES = 9
 HOME_USED = 5
 FILE_TYPES = (("Documents", "file"), ("Images", "image"), ("Spreadsheets", "table"), ("Media", "music"), ("Code", "code"), ("Other", "folder"))
@@ -655,6 +661,11 @@ class QuickSearch(QFrame):
         self.list.setFocusPolicy(Qt.NoFocus)
         self.list.activated.connect(lambda index: self.open())
         layout.addWidget(self.list)
+        self.pending = label("", "caption")  # Files that cannot be found yet because they are still being read.
+        self.pending.setContentsMargins(4, 0, 4, 0)
+        self.pending.setWordWrap(True)
+        self.pending.hide()
+        layout.addWidget(self.pending)
         self.hint = label("", "caption")
         self.hint.setContentsMargins(4, 0, 4, 0)
         layout.addWidget(self.hint)
@@ -705,10 +716,15 @@ class QuickSearch(QFrame):
             self.hint.setText(t('No results for "{query}". Showing "{other}" instead.', query=parsed["text"], other=replaced))
         elif rows:
             self.hint.setText(native_keys(t("Enter to open  ·  Ctrl C to copy  ·  Ctrl Enter to show in folder  ·  Esc to close")))
+        elif query and self.archive.pending_reads()["any"]:
+            self.hint.setText(t("Not read yet") + "  ·  " + t("Enter to look in the main window"))
         elif query:
             self.hint.setText(t('Nothing found for "{query}"', query=query) + "  ·  " + t("Enter to look in the main window"))
         else:
             self.hint.setText(t("Enter to add a folder in the main window"))
+        note = self.archive.pending_text()
+        self.pending.setText(note)
+        self.pending.setVisible(bool(note))
         self.adjustSize()
 
     def dismiss(self):
@@ -1541,6 +1557,8 @@ class ArchiveWindow(QMainWindow):
         fun.set_reduced(self.reduced_motion)
         fun.install_feedback(QApplication.instance())
         self.rail = bool(self.config.get("sidebar_rail", False))
+        self.scan_waiting = 0  # Files a running update was asked to read, when known.
+        self.pending_query = False  # A search came up short while files were waiting: run it again after reading.
         self.rail_animation = None
         self.study_pages = _ModulePages(self)
         self.library = None
@@ -1550,6 +1568,11 @@ class ArchiveWindow(QMainWindow):
         self.arrival_timer.setSingleShot(True)
         self.arrival_timer.timeout.connect(self.flush_arrivals)
         self.away_until = 0.0
+        # Roo's hidden cheering: only modules that are turned on are asked (roo_state, roo_click_line).
+        self.roo_offered = set()
+        self.roo_last_line = -1e9
+        self.roo_timer = None
+        self.roo_puppet = None
         self.query_timer = QTimer(self)
         self.query_timer.setSingleShot(True)
         self.query_timer.setInterval(120)
@@ -1647,6 +1670,11 @@ class ArchiveWindow(QMainWindow):
         self.content_layout.addSpacing(8)
         self.pages = FadeStack()
         self.content_layout.addWidget(self.pages, 1)
+        self.pending_note = label("", "caption")  # "3 new files are not read yet", under results that may be missing them.
+        self.pending_note.setContentsMargins(8, 8, 0, 0)
+        self.pending_note.setWordWrap(True)
+        self.pending_note.hide()
+        self.content_layout.addWidget(self.pending_note)
         self.model = FileModel(self.load_more, self.mark_used, self)
         self.build_fan_page()
         self.grid = self.make_view("grid")
@@ -2040,6 +2068,7 @@ class ArchiveWindow(QMainWindow):
             modules.append(key)
         self.save_setting("modules", modules)
         self.fill_module_nav()
+        self.roo_refresh()
         if not enabled and self.place == f"study:{key}":
             self.place = "library"
         self.refresh_stats()
@@ -2758,6 +2787,7 @@ class ArchiveWindow(QMainWindow):
             if not query:
                 self.filter_row.hide()
                 self.chip_row.hide()
+                self.pending_note.hide()
                 if self.place == "links":
                     self.show_map()
                 elif self.place == "library":
@@ -2817,6 +2847,9 @@ class ArchiveWindow(QMainWindow):
                 view.itemDelegate().reveal.start(shown_before)
         if self.selected_id and self.selected_id not in {r["id"] for r in self.rows} and (len(self.rows) >= total or self.search_args != previous):
             self.close_details()
+        note = self.pending_text() if self.rows else ""
+        self.pending_note.setText(note)
+        self.pending_note.setVisible(bool(note))
 
     def show_empty(self, query, parsed):
         """Says what actually happened, and offers the one step most likely to help."""
@@ -2831,6 +2864,12 @@ class ArchiveWindow(QMainWindow):
             action = t("Start with these folders") if folders else t("Add folder")
         elif self.place.startswith("collection:") and not query:
             title, hint, action = t("This collection is empty"), t("Right-click a file to add it, or search and add all the results."), None
+        elif query and self.pending_reads()["any"]:
+            # Not "nothing found": what they want may be among the files not read yet.
+            pending = self.pending_reads()
+            title, hint = t("Not read yet"), self.pending_text()
+            action = t("Read now") if pending["files"] and not self.scanning else None
+            self.pending_query = True
         elif query or filtered:
             title = t('Nothing found for "{query}"', query=query) if query else t("Nothing found")
             without = self.matches(view="all", source_id=None, folder=None, collection=None, **resolve_filters(parsed)) if filtered else 0
@@ -2860,7 +2899,7 @@ class ArchiveWindow(QMainWindow):
         self.empty_adds_folder = action == t("Add folder")
         self.empty_action.setVisible(action is not None)
         self.empty_action.setText(action or "")
-        self.empty_action.setObjectName("primary" if self.empty_adds_folder or folders else "button")
+        self.empty_action.setObjectName("primary" if self.empty_adds_folder or folders or action == t("Read now") else "button")
         self.empty_action.setIcon(icon("plus", theme.ON_ACCENT, 16) if self.empty_adds_folder else QIcon())
         repolish(self.empty_action)
 
@@ -2908,7 +2947,9 @@ class ArchiveWindow(QMainWindow):
         self.refresh()
 
     def empty_clicked(self):
-        if self.starter_boxes and self.starter.isVisibleTo(self.empty):
+        if self.empty_action.text() == t("Read now"):
+            self.read_now()
+        elif self.starter_boxes and self.starter.isVisibleTo(self.empty):
             self.start_with_folders()
         elif self.empty_adds_folder:
             self.add_source()
@@ -3534,6 +3575,8 @@ class ArchiveWindow(QMainWindow):
             pass  # The window has gone.
 
     def reading_progress(self, remaining):
+        if not remaining and self.search.text().strip() and not self.on_own_page():
+            self.refresh_in_place()  # The words just read may be what they searched for.
         if self.scanning:
             return
         if remaining:
@@ -3545,7 +3588,7 @@ class ArchiveWindow(QMainWindow):
 
     def start_assistant(self):
         self.assistant = Assistant(self.assistant_folder(), self.config.get("assistant_size", "medium"), self.reduced_motion)
-        self.assistant.clicked.connect(self.quick.toggle)
+        self.assistant.clicked.connect(self.roo_clicked)
         self.assistant.dropped.connect(self.organise_drop)
         self.assistant.menu_requested.connect(lambda position: popup(self.assistant_menu(), position))
         self.assistant.moved.connect(lambda position: self.save_setting("assistant_at", [position.x(), position.y()]))
@@ -3555,6 +3598,102 @@ class ArchiveWindow(QMainWindow):
         self.assistant_watch.timeout.connect(self.place_assistant)
         self.assistant_watch.start(3000)
         self.place_assistant()
+        self.roo_timer = QTimer(self)
+        self.roo_timer.timeout.connect(self.roo_refresh)
+        self.roo_timer.start(ROO_EVERY_MS)
+        self.roo_after_midnight()
+        self.roo_refresh()
+
+    # Roo's hidden cheering ----------------------------------------------------
+
+    def roo_modules(self):
+        """The study_<key> logic of each turned-on module, in sidebar order. A broken one is skipped."""
+        found = []
+        for key in self.enabled_modules():
+            try:
+                found.append((key, importlib.import_module(f"study_{key}")))
+            except Exception:  # A module mid-update must not take Roo down with it.
+                traceback.print_exc()
+        return found
+
+    def roo_ask(self, name, today=None):
+        """What each turned-on module that defines `name` answers today, skipping any that fail."""
+        # The time, not just the date, so an exam day can have a line for each session.
+        today = today or dt.datetime.now()
+        answers = []
+        for key, module in self.roo_modules():
+            ask = getattr(module, name, None)
+            if not callable(ask):
+                continue
+            try:
+                answers.append(ask(self.core, today))
+            except Exception:
+                traceback.print_exc()
+        return answers
+
+    def roo_quiet(self):
+        """She keeps her words to herself in a game or presentation, while away, and with reduced motion."""
+        return (self.assistant is None or not self.assistant.isVisible() or self.reduced_motion
+                or user_is_busy() or time.time() < self.away_until)
+
+    def roo_refresh(self, today=None):
+        """Asks the turned-on modules what Roo should wear and say. With none of them on, nothing changes."""
+        states = [state for state in self.roo_ask("roo_state", today) if isinstance(state, dict)]
+        self.roo_offered = {name for state in states for name in (state.get("props") or ()) if name in ROO_PROPS}
+        props = self.roo_offered - ({"hat"} if self.config.get("roo_hat_off") else set())
+        if self.assistant is not None:
+            self.assistant.set_props(props)
+        if not states or self.roo_quiet():
+            return
+        said = dict(self.config.get("roo_said") or {})
+        moods = [state.get("mood") for state in states]
+        mood = "excited" if "excited" in moods else "happy" if "happy" in moods else "idle"
+        for state in states:
+            key, text = str(state.get("say_key") or ""), state.get("say")
+            if text and key and key not in said:
+                self.assistant.say(t(text), 6)
+                said[key] = (today or dt.date.today()).isoformat()
+                # Only the newest keys are kept; a key is a day or an exam, so old ones never come back.
+                self.save_setting("roo_said", dict(sorted(said.items(), key=lambda item: item[1])[-ROO_SAID_KEPT:]))
+                break
+        if mood != "idle" and self.assistant.mood == "idle":
+            self.assistant.set_mood(mood, 3)
+
+    def roo_after_midnight(self):
+        """A new day can bring a new countdown line, so she asks again just after midnight."""
+        now = dt.datetime.now()
+        midnight = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(0, 0, 5))
+        QTimer.singleShot(int((midnight - now).total_seconds() * 1000), self, lambda: (self.roo_refresh(), self.roo_after_midnight()))
+
+    def roo_clicked(self):
+        """A click can bring a line from a turned-on module, at most every 20 seconds. Otherwise she opens search, as always."""
+        now = time.monotonic()
+        if now - self.roo_last_line >= ROO_CLICK_GAP and not self.roo_quiet():
+            line = next((text for text in self.roo_ask("roo_click_line") if text), None)
+            if line:
+                self.roo_last_line = now
+                self.assistant.say(t(line), 5)
+                self.assistant.set_mood("happy", 2)
+                return
+        self.quick.toggle()
+
+    def roo_celebrate(self, kind):
+        """"landed": a golden scroll, fireworks and the hat. "cheer": a quick pom-pom bounce. Skipped in a game or while away."""
+        if kind not in ("landed", "cheer") or self.assistant is None or not self.assistant.isVisible():
+            return
+        if user_is_busy() or time.time() < self.away_until:
+            return
+        self.assistant.celebrate(kind)
+
+    def roo_portrait(self, height, props=()):
+        """Roo standing with these props on a transparent background, for a share card."""
+        if self.roo_puppet is None:
+            self.roo_puppet = character.Puppet()
+        return roo_props.portrait(height, [name for name in props if name in ROO_PROPS], self.roo_puppet)
+
+    def toggle_roo_hat(self):
+        self.save_setting("roo_hat_off", not self.config.get("roo_hat_off", False))
+        self.roo_refresh()
 
     def place_assistant(self):
         """On show unless it was turned off, and out of the way during games and presentations."""
@@ -3604,6 +3743,8 @@ class ArchiveWindow(QMainWindow):
             choice = sizes.addAction(t(title), lambda checked=False, n=name: self.resize_assistant(n))
             choice.setCheckable(True)
             choice.setChecked(self.assistant.size_name == name)
+        if "hat" in self.roo_offered:  # Only once a module offers it: the hat is earned.
+            menu.addAction(t("Put on the landing hat") if self.config.get("roo_hat_off") else t("Take off the landing hat"), self.toggle_roo_hat)
         menu.addSeparator()
         if len(self.last_sorted) > 1:
             menu.addAction(t("Link the {files} I just sorted", files=file_count(len(self.last_sorted))), lambda: self.tie(self.last_sorted))
@@ -3826,6 +3967,58 @@ class ArchiveWindow(QMainWindow):
         known = self.changed_paths.get(folder, set())
         self.changed_paths[folder] = None if paths is None or known is None else known | set(paths)
         self.change_timer.start(CHANGE_SETTLE_MS)
+        self.update_pending()
+
+    # Files not read yet --------------------------------------------------------
+
+    def pending_reads(self):
+        """What cannot be found yet because it has not been read: new files noticed or being read, and pictures waiting for their words."""
+        new, unknown = 0, False
+        for paths in self.changed_paths.values():
+            if paths is None:
+                unknown = True
+            else:
+                new += sum(1 for path in paths if os.path.isfile(path))
+        if self.scanning:
+            new += self.scan_waiting
+            unknown = unknown or not self.scan_waiting
+        pictures = self.core.ocr_remaining() if self.hotkey and ocr.available() else 0  # Only while the reader runs.
+        return {"new": new, "unknown": unknown, "pictures": pictures, "files": bool(new or unknown), "any": bool(new or unknown or pictures)}
+
+    def pending_text(self):
+        """One honest line, or "" when nothing is waiting."""
+        pending = self.pending_reads()
+        lines = []
+        if pending["new"]:
+            lines.append(t("{count} new files are not read yet. They can be found once they are.", count=f"{pending['new']:,}"))
+        elif pending["unknown"]:
+            lines.append(t("New files are still being read. They can be found once they are."))
+        if pending["pictures"]:
+            lines.append(t("The words in {count} pictures are still being read.", count=f"{pending['pictures']:,}"))
+        return "  ".join(lines)
+
+    def read_now(self):
+        """Reads the waiting files at once instead of after the quiet moment, and searches again when done."""
+        self.pending_query = bool(self.search.text().strip())
+        if self.scanning:
+            return
+        self.change_timer.stop()
+        only, self.changed_paths = self.changed_paths, {}
+        if only and all(paths is not None and len(paths) <= MAX_CHANGED_PATHS for paths in only.values()):
+            self.scan_waiting = sum(1 for paths in only.values() for path in paths if os.path.isfile(path))
+            self.start_scan(only={folder: sorted(paths) for folder, paths in only.items()})
+        else:
+            self.start_scan()
+        self.update_pending()
+
+    def update_pending(self):
+        """Keeps the notes in step as notices arrive and reading ends. An empty search is run again."""
+        if self.pages.currentWidget() is self.empty and self.search.text().strip():
+            self.refresh_results()
+            return
+        note = self.pending_text()
+        self.pending_note.setText(note)
+        self.pending_note.setVisible(bool(note) and bool(self.rows) and not self.on_own_page())
 
     def scan_changes(self):
         """Files often arrive in a burst, so wait for a quiet moment, then look only where they changed."""
@@ -3841,6 +4034,7 @@ class ArchiveWindow(QMainWindow):
             self.auto_scan()
         elif self.changed_paths:
             only, self.changed_paths = self.changed_paths, {}
+            self.scan_waiting = sum(1 for paths in only.values() for path in paths if os.path.isfile(path))
             self.start_scan(automatic=True, only={folder: sorted(paths) for folder, paths in only.items()})
 
     def show_settings(self):
@@ -4203,6 +4397,8 @@ class ArchiveWindow(QMainWindow):
         self.scanning = True
         self.scan_automatic = automatic
         self.scan_partial = only is not None
+        if only is None:
+            self.scan_waiting = 0  # A full update: how many are new is not known until it is done.
         self.scan_refreshed = 0.0
         self.cancel.clear()
         if not automatic:
@@ -4237,6 +4433,12 @@ class ArchiveWindow(QMainWindow):
     def scan_finished(self, result):
         automatic = self.scan_automatic
         self.scanning = False
+        self.scan_waiting = 0
+        # With the window as context, so a window closed and deleted meanwhile is simply skipped.
+        QTimer.singleShot(0, self, self.update_pending)
+        if self.pending_query:  # Someone searched while it was reading: run their search again now.
+            self.pending_query = False
+            QTimer.singleShot(0, self, self.refresh_in_place)
         self.scan_automatic = False
         self.last_scan_end = time.monotonic()
         self.scan_button.setText(t("Update"))

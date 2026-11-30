@@ -44,6 +44,17 @@ def pillow():
     return Image
 
 
+class OwnSettingsWindow(ui.ArchiveWindow):
+    """The demo window with its own settings file, so other test runs sharing the demo cannot change it underneath."""
+
+    settings_file = None
+
+    def load_config(self):
+        if self.settings_file is not None:
+            self.config_file = self.settings_file
+        return super().load_config()
+
+
 def discard(app, window):
     """Deletes a closed window. Hundreds of them kept alive make every palette switch repolish them all."""
     window.deleteLater()
@@ -1543,6 +1554,71 @@ class DesktopTests(unittest.TestCase):
         called.assert_not_called()
         self.window.scanning = False
 
+    def arrive(self, name, text):
+        """A file lands in a watched folder: noticed, but not read yet."""
+        source = self.use_library({"old.txt": "already read"})
+        self.window.core.scan_all()
+        self.window.refresh()
+        (source / name).write_text(text, encoding="utf-8")
+        self.window.note_change(str(source), [str(source / name)])
+        self.addCleanup(self.window.change_timer.stop)
+        return source
+
+    def wait_for_scan(self):
+        deadline = time.monotonic() + 10
+        while self.window.scanning and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        for _ in range(3):
+            self.app.processEvents()
+
+    def test_a_search_for_a_file_not_read_yet_says_so_and_reads_it_now(self):
+        self.arrive("刚下载的准考证.txt", "考场 第三考场")
+        self.window.search.setText("准考证")
+        self.window.refresh_results()
+        self.assertIs(self.window.pages.currentWidget(), self.window.empty)
+        self.assertEqual(self.window.empty_title.text(), t("Not read yet"))  # Not "nothing found".
+        self.assertEqual(self.window.empty_hint.text(), t("{count} new files are not read yet. They can be found once they are.", count="1"))
+        self.assertEqual(self.window.empty_action.text(), t("Read now"))
+        self.assertFalse(self.window.empty_action.isHidden())
+        self.window.empty_action.click()
+        self.assertTrue(self.window.scanning)
+        self.assertEqual(self.window.changed_paths, {})
+        self.wait_for_scan()
+        self.assertEqual([row["name"] for row in self.window.rows], ["刚下载的准考证.txt"])  # The search ran again by itself.
+        self.assertIsNot(self.window.pages.currentWidget(), self.window.empty)
+        self.assertTrue(self.window.pending_note.isHidden())
+
+    def test_results_carry_a_quiet_note_while_files_wait(self):
+        self.arrive("新的.txt", "内容")
+        self.window.search.setText("old")
+        self.window.refresh_results()
+        self.assertTrue(self.window.rows)
+        self.assertFalse(self.window.pending_note.isHidden())
+        self.assertIn("1", self.window.pending_note.text())
+
+    def test_nothing_is_said_when_nothing_waits(self):
+        self.use_library({"old.txt": "already read"})
+        self.window.core.scan_all()
+        self.window.search.setText("nowhere to be found")
+        self.window.refresh_results()
+        self.assertEqual(self.window.pending_text(), "")
+        self.assertEqual(self.window.empty_title.text(), t('Nothing found for "{query}"', query="nowhere to be found"))
+        self.window.search.setText("old")
+        self.window.refresh_results()
+        self.assertTrue(self.window.pending_note.isHidden())
+
+    def test_quick_search_notes_files_not_read_yet(self):
+        self.arrive("刚下载的准考证.txt", "考场")
+        quick = self.open_quick()
+        self.type_quick(quick, "准考证")
+        self.assertFalse(quick.pending.isHidden())
+        self.assertEqual(quick.pending.text(), self.window.pending_text())
+        self.assertTrue(quick.hint.text().startswith(t("Not read yet")))
+        self.window.changed_paths = {}
+        self.type_quick(quick, "old")
+        self.assertTrue(quick.pending.isHidden())
+
     def open_quick(self):
         quick = StayingQuickSearch(self.window)
         quick.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
@@ -2453,7 +2529,12 @@ class ShellTests(unittest.TestCase):
         self.addCleanup(self.forget_shell_state)
 
     def open_window(self):
-        window = ui.ArchiveWindow(demo=True, language_override=self.language)
+        if not getattr(self, "settings", None):
+            folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+            self.addCleanup(folder.cleanup)
+            self.settings = Path(folder.name) / "ui-state.json"
+            self.settings.write_text('{"greeted": true}', encoding="utf-8")
+        window = type("ShellWindow", (OwnSettingsWindow,), {"settings_file": self.settings})(demo=True, language_override=self.language)
         window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
         window.show()
         self.app.processEvents()
@@ -2741,7 +2822,7 @@ class ShellThemeTests(ShellTests):
         self.window.show_settings()
         self.assertEqual(seen, {"theme": "light", "checked": True, "style": True, "open": True})
         self.assertEqual(self.window.config["appearance"], "light")
-        self.assertEqual(self.window.load_config().get("appearance"), "light", self.window.config_file)
+        self.assertEqual(self.window.load_config().get("appearance"), "light")
 
     def test_dark_again_looks_exactly_like_dark(self):
         self.window.set_reduced_motion(True)  # Nothing mid-flight in either picture.

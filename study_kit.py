@@ -92,6 +92,7 @@ class Host(Protocol):
     #                              "say_key": an id said at most once (e.g. "kaoyan-daily-2026-11-30"),
     #                              "mood": "happy" | "excited" | "idle"}
     #   roo_click_line(core, today) -> text or None   (when someone clicks her; the window limits how often)
+    # today is a datetime (the window passes now()), so call .date() before comparing with dates.
     # Text is English source, translated with t() by the window.
     def roo_refresh(self) -> None: ...  # Asks the modules again now, after their data changed.
     def roo_celebrate(self, kind: str) -> None: ...  # "landed" (golden scroll and fireworks) or "cheer".
