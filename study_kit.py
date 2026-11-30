@@ -54,7 +54,13 @@ MODULES = {
                "glyph": "chart", "groups": ("review",), "scenarios": ()},
     "connect": {"title": "Connected apps", "summary": "WeChat, cloud drives, Zotero, calendars, notes and AI assistants, in one place.",
                 "glyph": "link", "groups": ("connect",), "scenarios": ("thesis",)},
+    "kaoyan": {"title": "Kaoyan sprint", "summary": "The exam countdown and timetable, what to bring, a shelf per subject, your scores, and Roo cheering you on.",
+               "glyph": "trophy", "groups": ("exam",), "scenarios": ("kaoyan",)},
 }
+
+# Roo's props, drawn over her (or a person's own picture) by the window. A module asks for them
+# through roo_state() in its study_<key>.py; only modules that are turned on are asked.
+ROO_PROPS = ("headband", "banner", "cheer", "hat")
 PAGES = tuple(MODULES)
 
 
@@ -81,6 +87,15 @@ class Host(Protocol):
     def add_folder(self, path: str) -> bool: ...  # Adds a folder to the archive and starts reading it; False if it cannot be added.
     def setting(self, key: str, default=None): ...  # The window's saved settings (ui-state.json).
     def save_setting(self, key: str, value) -> None: ...
+    # Roo, for modules that cheer. A module's study_<key>.py may define:
+    #   roo_state(core, today) -> {"props": [names from ROO_PROPS], "say": text or None,
+    #                              "say_key": an id said at most once (e.g. "kaoyan-daily-2026-11-30"),
+    #                              "mood": "happy" | "excited" | "idle"}
+    #   roo_click_line(core, today) -> text or None   (when someone clicks her; the window limits how often)
+    # Text is English source, translated with t() by the window.
+    def roo_refresh(self) -> None: ...  # Asks the modules again now, after their data changed.
+    def roo_celebrate(self, kind: str) -> None: ...  # "landed" (golden scroll and fireworks) or "cheer".
+    def roo_portrait(self, height: int, props=()) -> object: ...  # A QImage of her with these props, transparent, for share cards.
 
 
 class StudyPage(QWidget):

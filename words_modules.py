@@ -26,6 +26,8 @@ WORDS = {
     "Which draft is which, across folders, and which one you sent.": "跨文件夹分清哪一版是哪一版，以及交出去的是哪一版。",
     "Year in files": "资料年报",
     "A term of files in numbers, a dusty bookshelf and duplicates to clear.": "一学期的资料汇成数字，还有落灰的书架和可以清掉的重复文件。",
+    "Kaoyan sprint": "考研冲刺",
+    "The exam countdown and timetable, what to bring, a shelf per subject, your scores, and Roo cheering you on.": "初试倒计时和考场日程、考试要带的东西、分科资料架、估分，还有小栖给你打气。",
     "Connected apps": "软件协同",
     "WeChat, cloud drives, Zotero, calendars, notes and AI assistants, in one place.": "微信、网盘、Zotero、日历、笔记和 AI 助手，在一处接好。",
 }
