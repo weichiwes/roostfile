@@ -182,6 +182,44 @@ for index, key in enumerate(("checklist", "versions", "timeline", "report", "con
     step(f"page {key} at 1100x700", ("open_seconds",))(lambda key=key, index=index: shoot(key, (1100, 700), f"{index:02d}-{key}-1100.png"))
 
 
+@step("page kaoyan (Kaoyan sprint) at 1440x900 and 1100x700, and Roo's exam props", ("open_seconds", "small_open_seconds", "props_exam_day", "props_landed"))
+def _():
+    import datetime as dt
+    import study_kaoyan
+    if "kaoyan" not in window.enabled_modules():
+        window.set_module_enabled("kaoyan", True)
+    big = shoot("kaoyan", (1440, 900), "06-kaoyan-1440.png")
+    small = shoot("kaoyan", (1100, 700), "06-kaoyan-1100.png")
+    # What Roo would wear: read only, nothing is saved.
+    exam_day = study_kaoyan.roo_state(window.core, dt.datetime(2026, 12, 19, 9, 0))
+    assert {"headband", "banner", "cheer"} <= set(exam_day["props"]), exam_day
+    return {"open_seconds": big["open_seconds"], "small_open_seconds": small["open_seconds"],
+            "props_exam_day": sorted(exam_day["props"]), "props_landed": "hat"}
+
+
+@step("Roo: share-card portrait and the 金榜题名 window, drawn off screen", ("portrait_size", "portrait_transparent", "celebration_drawn", "closed_by_itself", "hat_landed"))
+def _():
+    import roo_props
+    from PySide6.QtCore import QRect
+    image = window.roo_portrait(620, ["hat", "headband"])
+    image.save(str(LOCAL / "60-roo-portrait.png"))
+    transparent = image.pixelColor(1, 1).alpha() == 0 and image.pixelColor(image.width() - 2, 1).alpha() == 0
+    landed, closed = [], []
+    show = roo_props.Celebration(QRect(600, 300, 160, 260), "landed", on_landing=lambda: landed.append(True))
+    show.setAttribute(ui.Qt.WA_DontShowOnScreen, True)  # Never on the person's screen.
+    show.destroyed.connect(lambda *_: closed.append(True))
+    show.start()
+    wait(1.2)
+    frame = show.grab().toImage()
+    frame.save(str(LOCAL / "61-roo-landed.png"))
+    drawn = any(frame.pixelColor(x, y).alpha() > 0 for x in range(0, frame.width(), 7) for y in range(0, frame.height(), 7))
+    wait(roo_props.CELEBRATION_SECONDS + 0.8)
+    app.sendPostedEvents(None, 52)  # QEvent.DeferredDelete
+    assert image.height() == 620 and transparent and drawn and closed and landed, (image.height(), transparent, drawn, closed, landed)
+    return {"portrait_size": [image.width(), image.height()], "portrait_transparent": transparent,
+            "celebration_drawn": drawn, "closed_by_itself": bool(closed), "hat_landed": bool(landed)}
+
+
 @step("checklist from the civil-service template", ("open_seconds",))
 def _():
     page = window.study_pages["checklist"]
@@ -252,7 +290,7 @@ def _():
     return {"user_is_busy": user_is_busy()}
 
 
-@step("connected tools (MCP) answer over stdio", ("tools", "search_total", "study_tools"))
+@step("connected tools (MCP) answer over stdio, with small replies", ("tools", "search_total", "study_tools", "search_reply_chars", "read_by_query_chars"))
 def _():
     data = window.core.data_dir
     (data / "ui-state.json").write_text(json.dumps({"mcp": True}), encoding="utf-8")
@@ -264,6 +302,7 @@ def _():
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "upcoming_deadlines", "arguments": {"days": 400}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "checklist_status", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "version_families", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search_files", "arguments": {"query": "六级", "limit": 50}}},
     ]
     feed = "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages)
     done = subprocess.run([sys.executable, str(APP / "mcp_server.py"), "--data", str(data)], input=feed.encode("utf-8"),
@@ -277,7 +316,18 @@ def _():
         assert not reply.get("isError"), reply["content"][0]["text"]
         value = json.loads(reply["content"][0]["text"])
         study[name] = len(value) if isinstance(value, list) else len(next((v for v in value.values() if isinstance(v, list)), []))
-    return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"], "study_tools": study}
+    # Small replies: a snippet per file, and a read by query returns only the passages.
+    many = next(r for r in replies if r.get("id") == 7)["result"]["content"][0]["text"]
+    files = json.loads(many)["files"]
+    assert files and all("snippet" in entry for entry in files), many[:300]
+    inside = next((entry for entry in files if "六级" in entry["snippet"]), files[0])  # One that has the word in its text.
+    feed = "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages[:2] + [
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "read_file_text", "arguments": {"file_id": inside["id"], "query": "六级"}}}])
+    done = subprocess.run([sys.executable, str(APP / "mcp_server.py"), "--data", str(data)], input=feed.encode("utf-8"), capture_output=True, timeout=60)
+    read = json.loads(next(json.loads(line) for line in done.stdout.decode("utf-8").splitlines() if '"id": 8' in line or '"id":8' in line)["result"]["content"][0]["text"])
+    assert read.get("passages") and "text" not in read, read
+    return {"tools": [tool["name"] for tool in next(r for r in replies if r.get("id") == 2)["result"]["tools"]], "search_total": found["total"], "study_tools": study,
+            "search_reply_chars": len(many), "read_by_query_chars": sum(len(passage["text"]) for passage in read["passages"])}
 
 
 @step("calendar (.ics) and Markdown exports", ("ics_events", "ics_ok", "routes_markdown_lines", "checklist_markdown_tasks"))
@@ -329,7 +379,7 @@ def _():
     wait(1)
     light = theme.LIGHT["BG"] in app.styleSheet() and theme.DARK["BG"] not in app.styleSheet()
     shot = 0
-    for place in ("all", "study:checklist", "study:versions", "study:timeline", "study:report", "study:connect", "library"):
+    for place in ("all", "study:checklist", "study:versions", "study:timeline", "study:report", "study:connect", "study:kaoyan", "library"):
         window.select_place(place)
         wait(1.5)
         window.grab().save(str(LOCAL / f"50-light-{place.replace(':', '-')}.png"))
