@@ -10,16 +10,27 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import importlib.util
+import traceback
 import mcp_server
 from core import ArchiveCore
 from mcp_server import NOT_ALLOWED, MAX_TEXT, Server, serve
+from _vendor import prepare
 
-try:
-    from mcp.client.session import ClientSession
-    from mcp.client.stdio import StdioServerParameters, stdio_client
-except ImportError:
-    ClientSession = None
+# The official client is a development dependency: a copy without it skips that test. A copy that
+# has it but cannot import it (on Windows, pywin32 missing or not on the path) fails, with the error.
+prepare(ROOT)
+HAS_CLIENT = importlib.util.find_spec("mcp") is not None
+CLIENT_IMPORT_ERROR = None
+if HAS_CLIENT:
+    try:
+        from mcp.client.session import ClientSession  # noqa: F401
+        from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: F401
+    except ImportError:
+        CLIENT_IMPORT_ERROR = traceback.format_exc()
 
 
 class Base(unittest.TestCase):
@@ -201,7 +212,7 @@ class ProtocolTests(Base):
         self.assertEqual(output.stdout.strip(), "PermissionError")
 
 
-@unittest.skipUnless(ClientSession, "The official MCP client is a development dependency.")
+@unittest.skipUnless(HAS_CLIENT, "The official MCP client is a development dependency.")
 class OfficialClientTests(Base):
     """The reference client over a real pipe: what Claude Desktop and others are built on."""
 
@@ -212,6 +223,12 @@ class OfficialClientTests(Base):
 import json, sys
 # The packaged runtime ignores PYTHONPATH (its ._pth file decides), so the paths come as an argument.
 sys.path[:0] = json.loads(sys.argv[4])
+import os
+if os.name == "nt":
+    try:
+        import pywin32_bootstrap  # pywin32's DLL folder, as its .pth file would add it.
+    except ImportError:
+        pass
 import asyncio
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -239,6 +256,8 @@ print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.ar
 """
 
     def test_the_official_client_can_use_every_read_tool(self):
+        if CLIENT_IMPORT_ERROR:
+            self.fail("The official MCP client is here but cannot be imported:\n" + CLIENT_IMPORT_ERROR)
         self.allow(mcp=True, mcp_write=True)
         collection = self.core.create_collection("工作")
         self.core.collect(collection, [row["id"] for row in self.core.search_page("周报")["rows"]])
@@ -260,6 +279,24 @@ print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.ar
         for name in study_tools:  # The study kit's tools answer the reference client too, with JSON it can read.
             self.assertFalse(replies[name]["error"], replies[name]["text"])
             json.loads(replies[name]["text"])
+
+
+class BundledPathTests(unittest.TestCase):
+    def test_the_folders_pywin32s_pth_file_would_add(self):
+        from _vendor import prepare, search_paths
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for part in ("win32/lib", "pythonwin", "pywin32_system32"):
+                (root / ".vendor" / part).mkdir(parents=True)
+            expected = [str(root / ".vendor"), str(root / ".vendor" / "win32"), str(root / ".vendor" / "win32" / "lib"), str(root / ".vendor" / "pythonwin")]
+            self.assertEqual(search_paths(root), expected)
+            before = list(sys.path)
+            self.addCleanup(lambda: sys.path.__setitem__(slice(None), before))
+            self.assertEqual(prepare(root), expected)
+            self.assertEqual(sys.path[:4], expected)
+            prepare(root)  # A second call adds nothing twice.
+            self.assertEqual(sum(path in expected for path in sys.path), 4)
+            self.assertEqual(search_paths(root / "elsewhere"), [])
 
 
 class RobustnessTests(Base):

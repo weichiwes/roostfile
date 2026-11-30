@@ -86,6 +86,37 @@ def _():
     return {"windows": platform.platform(), "python": sys.version, "app": str(APP)}
 
 
+IMPORT_CHECK = r"""
+import json, os, sys, traceback
+sys.path[:0] = json.loads(sys.argv[1])
+if os.name == "nt":
+    try:
+        import pywin32_bootstrap  # What pywin32.pth would do: put its DLL folder on the search.
+    except ImportError:
+        pass
+try:
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    print("IMPORTS OK")
+except BaseException:
+    traceback.print_exc()
+    sys.exit(3)
+"""
+
+
+@step("official MCP client imports in the packaged runtime (test copy only)", ("present", "imports"))
+def _():
+    """Run before anything else imports, in its own -I process, as the test's client runs."""
+    vendor = APP / ".vendor"
+    if not (vendor / "mcp").is_dir():
+        return {"present": False, "imports": "not in this copy"}
+    paths = [str(folder) for folder in (vendor, vendor / "win32", vendor / "win32" / "lib", vendor / "pythonwin") if folder.is_dir()]
+    done = subprocess.run([sys.executable, "-I", "-c", IMPORT_CHECK, json.dumps(paths)], capture_output=True, text=True, timeout=120)
+    if done.returncode != 0 or "IMPORTS OK" not in done.stdout:
+        raise RuntimeError("The official MCP client is in this copy but does not import:\n" + (done.stderr or done.stdout)[-3000:])
+    return {"present": True, "imports": "ok"}
+
+
 import desktop_app as ui  # noqa: E402  (after the path is set)
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtGui import QFontDatabase, QGuiApplication  # noqa: E402
