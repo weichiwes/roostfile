@@ -399,7 +399,7 @@ class PageTests(unittest.TestCase):
         card = self.card("timeline")
         self.assertIn(theme.DARK["TEXT"], page.headline.styleSheet())
         self.assertIn(theme.DARK["RAISED_HOVER"], page.undo_bar.styleSheet())
-        self.assertIn(theme.DARK["ACCENT_PRESSED"], page.add_all.styleSheet())
+        self.assertIn(theme.DARK["PRESSED"], page.add_all.styleSheet())
         self.assertEqual(card.color, theme.DARK["FUN_SKY"])
         self.window.set_appearance("light")
         self.app.processEvents()
@@ -407,7 +407,7 @@ class PageTests(unittest.TestCase):
         self.assertIn(theme.LIGHT["TEXT"], page.headline.styleSheet())
         self.assertIn(theme.LIGHT["TEXT_3"], page.sections[0].count.styleSheet())
         self.assertIn(theme.LIGHT["CARD"], page.undo_bar.styleSheet())
-        self.assertIn(theme.LIGHT["ACCENT_PRESSED"], page.add_all.styleSheet())
+        self.assertIn(theme.LIGHT["PRESSED"], page.add_all.styleSheet())
         self.assertIn(theme.LIGHT["TEXT_2"], page.advice_note.styleSheet())
         self.assertEqual(card.color, theme.LIGHT["FUN_SKY"])
         self.assertEqual(library.module_color("checklist"), theme.LIGHT["FUN_RED"])
@@ -434,10 +434,65 @@ class PageTests(unittest.TestCase):
 
     def test_columns_follow_the_width(self):
         page = self.open(size=(1100, 700))
-        self.assertEqual(page.columns, 2)
+        self.assertEqual(page.columns, 3, "three across from the smallest window")
         self.window.resize(1440, 900)
         self.app.processEvents()
         self.assertEqual(page.columns, 3)
+        self.assertEqual(page._columns_for(700), 2)
+        self.assertEqual(page._columns_for(400), 1)
+
+    def test_the_first_screen_shows_six_cards(self):
+        page = self.open(size=(1280, 800))
+        self.wait(50)
+        viewport = page.scroll.viewport()
+        whole = [card for card in page.cards if card.isVisible()
+                 and viewport.rect().contains(card.mapTo(viewport, card.rect().topLeft()))
+                 and viewport.rect().contains(card.mapTo(viewport, card.rect().bottomRight()))]
+        self.assertGreaterEqual(len(whole), 6)
+
+    def test_filters_are_buttons_tags_are_pills_and_nothing_is_solid(self):
+        from PySide6.QtWidgets import QPushButton
+        page = self.open(modules=["timeline"])
+        page.pick_scenario("kaoyan", True)
+        self.app.processEvents()
+        self.assertEqual([b for b in page.findChildren(QPushButton) if b.objectName() in ("primary", "signal")], [],
+                         "no solid button on this page")
+        chip = page.chips["cet"]
+        self.assertEqual(chip.focusPolicy(), library.Qt.StrongFocus)
+        self.assertLessEqual(chip.height(), 36)
+        added, waiting = self.card("timeline"), self.card("versions")
+        self.assertTrue(added.enabled)
+        self.assertFalse(waiting.enabled)
+        pill, button = added.toggle_rect(), waiting.toggle_rect()
+        self.assertLess(pill.height(), button.height(), "added is a slim pill, not a button")
+        self.assertEqual(added.toggle_text(), "已添加")
+        self.assertEqual(waiting.toggle_text(), "添加")
+
+    def test_every_module_has_a_header_drawing_in_both_palettes(self):
+        import theme
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        self.addCleanup(theme.use, theme.name)
+        self.assertEqual(set(library.PICTURES), set(study_kit.MODULES))
+        for palette in ("light", "dark"):
+            theme.use(palette)
+            for key, painter in library.PICTURES.items():
+                for live, phase in ((False, 0.0), (True, .3), (True, .8)):
+                    with self.subTest(palette=palette, module=key, live=live, phase=phase):
+                        image = QImage(300, 80, QImage.Format_ARGB32)
+                        image.fill(0)
+                        p = QPainter(image)
+                        p.setRenderHint(QPainter.Antialiasing)
+                        painter(p, library.art_rect(QRectF(0, 0, 300, 80)), phase, live)
+                        p.end()
+                        inked = sum(image.pixelColor(x, y).alpha() > 0 for x in range(0, 300, 4) for y in range(0, 80, 4))
+                        self.assertGreater(inked, 40)
+
+    def test_motion_comes_from_the_theme(self):
+        import theme
+        self.assertLessEqual(library.fly_in_ms(), theme.MOTION_CELEBRATE)
+        with patch.object(theme, "MOTION_SLOW", 100):
+            self.assertEqual(library.fly_out_ms(), 150)
 
 
 if __name__ == "__main__":
