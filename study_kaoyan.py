@@ -37,7 +37,7 @@ DEFAULTS = {
     "own_keywords": [], "score_day": "", "scores": {},
     "target": {"school": "", "major": "", "retest_total": None, "national_total": None, "national_100": None,
                "national_150": None, "source": ""},
-    "landed": None,
+    "landed": None, "todo_done": [], "scores_out": False,
 }
 
 SLOTS = (("politics", "Political theory"), ("foreign", "Foreign language"), ("course1", "Subject one"), ("course2", "Subject two"))
@@ -127,6 +127,87 @@ def phase(settings, now=None):
     if result["days"] == 1:
         result["phase"] = "eve"
     return result
+
+
+# ---------------------------------------------------------------- the season, as a student lives it
+
+# A kaoyan year has five stretches, and each needs different things. Offers come only after the
+# retest, so nothing about them shows while the exam is still ahead.
+STAGES = (("sprint", "Sprint"), ("exam", "Exam days"), ("waiting", "Waiting for scores"),
+          ("retest", "Retest and transfer"), ("landed", "Ashore"))
+STAGE_SECTIONS = {
+    "sprint": ("todo", "timetable", "bring", "shelf"),
+    "exam": ("timetable", "bring"),
+    "waiting": ("scores", "after"),
+    "retest": ("scores", "after", "landing"),
+    "landed": ("landing", "after"),
+}
+
+
+def scores_day(settings):
+    """(day, known): the day scores come out, as the person set it, or a guess of late February."""
+    known = _day(settings.get("score_day"))
+    if known:
+        return known, True
+    return date(exam_days(settings)[0].year + 1, 2, 25), False
+
+
+def stage(settings, now=None):
+    """Which of STAGES the person is in now. The eve of the exam still belongs to the sprint."""
+    where = phase(settings, now)["phase"]
+    if where == "landed":
+        return "landed"
+    if where in ("before", "eve"):
+        return "sprint"
+    if where == "exam":
+        return "exam"
+    if settings.get("scores_out") or _moment(now).date() >= scores_day(settings)[0]:
+        return "retest"
+    return "waiting"
+
+
+# (key, title, words, opens, due): days relative to the first exam day; None opens at once.
+TODO = (
+    ("ticket", "Print your admission ticket", "It opens on the national graduate-admissions site about ten days before the exam. Print it clearly, as the notice asks.", -9, 0),
+    ("site", "Know your exam site and how to get there", "In another city? Book a room near the site early.", None, -2),
+    ("clock", "Live on the exam clock", "Be sharp at 8:30 in the morning and at 2 in the afternoon. No more late nights.", -14, -1),
+    ("visit", "Visit the exam site the day before", "Find the building and the room, and time the walk.", -1, -1),
+    ("bag", "Pack the bag the night before", "Ticket, ID card and the rest: tick them off under What to bring.", -1, -1),
+)
+
+
+def todo(settings, today_value=None):
+    """The things to do before the exam, the ones for now first: [{key, title, words, opens, due, state}].
+
+    state: "done", "now" (open, not done), "late" (past due, not done) or "later" (not open yet).
+    """
+    on = today_value or today()
+    if isinstance(on, datetime):
+        on = on.date()
+    first = exam_days(settings)[0]
+    done = set(settings.get("todo_done") or [])
+    out = []
+    for key, title, words, opens, due in TODO:
+        opens_on = first + timedelta(days=opens) if opens is not None else None
+        due_on = first + timedelta(days=due)
+        if key in done:
+            state = "done"
+        elif opens_on and on < opens_on:
+            state = "later"
+        elif on > due_on:
+            state = "late"
+        else:
+            state = "now"
+        out.append({"key": key, "title": title, "words": words, "opens": opens_on, "due": due_on, "state": state})
+    order = {"late": 0, "now": 1, "later": 2, "done": 3}
+    return sorted(out, key=lambda row: (order[row["state"]], row["opens"] if row["state"] == "later" else row["due"]))
+
+
+def tick_todo(core, key, checked=True):
+    done = [k for k in (settings(core).get("todo_done") or []) if k != key]
+    if checked:
+        done.append(key)
+    return save_settings(core, todo_done=done)
 
 
 # ---------------------------------------------------------------- storage

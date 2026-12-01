@@ -1042,6 +1042,23 @@ class PageTests(unittest.TestCase):
         self.settle()
         self.assertTrue(self.page.empty.isVisible())
         self.assertFalse(self.page.map.isVisible())
+        # The guide reads in full, light or dark, side panel open or folded, wide or narrow.
+        from PySide6.QtWidgets import QPushButton
+        import theme
+        self.addCleanup(theme.use, "dark")
+        for width, palette, side in ((1100, "light", True), (1100, "light", False), (900, "dark", True), (1440, "dark", False)):
+            theme.use(palette)
+            self.page.apply_theme()
+            self.window.resize(width, 700)
+            if self.page.side_open != side:
+                self.page.toggle_side()
+            self.settle()
+            hint = self.page.empty_hint
+            room = self.page.scroll.viewport().width()
+            self.assertGreaterEqual(hint.height(), hint.heightForWidth(hint.width()), (width, palette, side))
+            self.assertLessEqual(hint.mapTo(self.page.scroll.viewport(), hint.rect().topRight()).x(), room, (width, palette, side))
+            for chip in self.page.empty.findChildren(QPushButton):
+                self.assertGreaterEqual(chip.height(), chip.sizeHint().height(), chip.text())
         self.page.add_route("cet")
         self.settle()
         self.assertFalse(self.page.empty.isVisible())

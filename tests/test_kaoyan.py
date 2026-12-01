@@ -175,6 +175,53 @@ class LandingAndRooTests(Archive):
         self.assertIsNone(logic.settings(self.core)["landed"])
         self.assertNotIn("hat", logic.roo_state(self.core, date(2027, 4, 3))["props"])
 
+    def test_the_season_in_stages(self):
+        setup = logic.settings(self.core)
+        stage = lambda moment, now=setup: logic.stage(now, moment)
+        self.assertEqual(stage(datetime(2026, 11, 30, 9)), "sprint")
+        self.assertEqual(stage(datetime(2026, 12, 18, 21)), "sprint")  # The eve still needs the to-do list and the bag.
+        self.assertEqual(stage(datetime(2026, 12, 19, 7)), "exam")
+        self.assertEqual(stage(datetime(2026, 12, 20, 16, 59)), "exam")
+        self.assertEqual(stage(datetime(2026, 12, 20, 17)), "waiting")
+        self.assertEqual(logic.scores_day(setup), (date(2027, 2, 25), False))
+        self.assertEqual(stage(datetime(2027, 2, 24, 23)), "waiting")
+        self.assertEqual(stage(datetime(2027, 2, 25, 8)), "retest")  # The guess passes: scores are surely out by then.
+        setup = logic.save_settings(self.core, score_day="2027-02-20")
+        self.assertEqual(logic.scores_day(setup), (date(2027, 2, 20), True))
+        self.assertEqual(stage(datetime(2027, 2, 20, 8), setup), "retest")
+        setup = logic.save_settings(self.core, score_day="", scores_out=True)
+        self.assertEqual(stage(datetime(2027, 1, 5), setup), "retest")  # "Scores are out", said by the person.
+        setup = logic.save_settings(self.core, scores_out=False)
+        logic.land(self.core, on=date(2027, 4, 2))
+        self.assertEqual(stage(datetime(2027, 4, 2), logic.settings(self.core)), "landed")
+        # The offer is a retest-stage thing: nothing before it mentions landing.
+        for key in ("sprint", "exam", "waiting"):
+            self.assertNotIn("landing", logic.STAGE_SECTIONS[key])
+        self.assertEqual([key for key, _ in logic.STAGES], list(logic.STAGE_SECTIONS))
+
+    def test_what_to_do_before_the_exam(self):
+        setup = logic.settings(self.core)
+        rows = logic.todo(setup, date(2026, 11, 30))
+        states = {row["key"]: row["state"] for row in rows}
+        self.assertEqual(states, {"ticket": "later", "site": "now", "clock": "later", "visit": "later", "bag": "later"})
+        self.assertEqual(rows[0]["key"], "site")  # What can be done now comes first.
+        self.assertEqual([row["key"] for row in rows if row["state"] == "later"], ["clock", "ticket", "visit", "bag"])
+        self.assertEqual(next(row for row in rows if row["key"] == "ticket")["opens"], date(2026, 12, 10))
+        rows = logic.todo(setup, date(2026, 12, 18))
+        states = {row["key"]: row["state"] for row in rows}
+        self.assertEqual((states["ticket"], states["visit"], states["site"]), ("now", "now", "late"))
+        self.assertEqual(rows[0]["key"], "site")  # Late goes on top.
+        setup = logic.tick_todo(self.core, "site")
+        setup = logic.tick_todo(self.core, "ticket")
+        rows = logic.todo(setup, date(2026, 12, 18))
+        self.assertEqual({row["key"] for row in rows[-2:]}, {"ticket", "site"})  # Done goes to the bottom.
+        self.assertEqual({row["state"] for row in rows[-2:]}, {"done"})
+        setup = logic.tick_todo(self.core, "site", False)
+        self.assertEqual(logic.settings(self.core)["todo_done"], ["ticket"])
+        for key, title, words, _, _ in logic.TODO:
+            self.assertIn(title, WORDS)
+            self.assertIn(words, WORDS)
+
     def test_roo_across_the_season(self):
         def state(moment):
             found = logic.roo_state(self.core, moment)
@@ -335,6 +382,47 @@ class PageTests(unittest.TestCase):
         self.fun.set_reduced(True)
         page.counter.set_text("18", "", flip=True)
         self.assertEqual((page.counter.text, page.counter.progress), ("18", 1.0))
+
+    def test_the_page_shows_only_the_stage_at_hand(self):
+        page = self.page
+        visible = lambda: [key for key, tab in page.tabs.items() if not tab.isHidden()]
+        self.assertEqual(page.stages.current, "sprint")
+        self.assertEqual(visible(), ["todo", "timetable", "bring", "shelf"])
+        self.assertIs(page.stack.currentWidget(), page.sections["todo"])
+        self.assertTrue(page.scores_button.isHidden())
+        self.assertIn("确认考点和路线", page.hero_note.text())
+        # The to-do list ticks, and the next thing moves up.
+        first = page.todo_rows[0]["key"]
+        page.tick_todo(first, True)
+        self.settle()
+        self.assertIn(first, logic.settings(self.window.core)["todo_done"])
+        self.assertEqual(page.todo_rows[-1]["key"], first)
+        # A look ahead, and back.
+        page.view_stage("retest")
+        self.assertEqual(visible(), ["scores", "after", "landing"])
+        self.assertFalse(page.peek.isHidden())
+        self.assertIn("现在还用不上", page.peek_text.text())
+        page.view_stage(None)
+        self.assertTrue(page.peek.isHidden())
+        self.assertEqual(visible(), ["todo", "timetable", "bring", "shelf"])
+        # Exam day: the timetable without the subject pickers, and the bag.
+        page.pinned = datetime(2026, 12, 19, 9, 40)
+        page.refresh()
+        self.assertEqual(visible(), ["timetable", "bring"])
+        self.assertTrue(page.timetable_picks.isHidden())
+        # After the exam: waiting, until the person says scores are out.
+        page.pinned = datetime(2027, 1, 5, 10)
+        page.refresh()
+        self.assertEqual((page.stages.current, visible()), ("waiting", ["scores", "after"]))
+        self.assertFalse(page.scores_button.isHidden())
+        page.toggle_scores_out()
+        self.assertEqual((page.stages.current, visible()), ("retest", ["scores", "after", "landing"]))
+        self.assertIs(page.stack.currentWidget(), page.sections["scores"])
+        self.assertEqual(page.scores_button.text(), "其实还没出分")
+        page.toggle_scores_out()
+        self.assertEqual(page.stages.current, "waiting")
+        page.pinned = None
+        page.refresh()
 
     def test_routes_checklist_and_scores(self):
         page = self.page

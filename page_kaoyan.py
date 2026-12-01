@@ -1,9 +1,10 @@
-"""Kaoyan sprint: countdown and timetable, what to bring, a shelf per subject, scores, landing.
+"""Kaoyan sprint: the season in five stages, and only what the current one needs.
 
-The top card counts down to the preliminary exam with flip digits; on exam days it
-shows the session under way or next, live. Below, six sections share one place:
-the timetable, the bag, the revision shelf, scores against last year's lines, the
-moment of landing (with a share card), and what comes after the exam.
+A bar on top shows the stages a student goes through: the sprint, the exam days,
+waiting for scores, the retest and transfers, and the offer. The page stops at the
+one that matches the date and shows only its sections; the others can be looked at
+with a click. The top card counts down with flip digits; on exam days it shows the
+session under way or next, live.
 """
 from __future__ import annotations
 
@@ -25,8 +26,8 @@ from i18n import app_name, t
 from study_kit import StudyPage
 
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-SECTIONS = (("timetable", "Timetable"), ("bring", "What to bring"), ("shelf", "Revision shelf"),
-            ("scores", "Scores"), ("landing", "Ashore"), ("after", "After the exam"))
+SECTIONS = (("todo", "Before the exam"), ("timetable", "Timetable"), ("bring", "What to bring"), ("shelf", "Revision shelf"),
+            ("scores", "Scores"), ("after", "Retest and transfer"), ("landing", "Ashore"))
 CARD_W, CARD_H = 900, 1600  # The share card, tall like a phone screen.
 
 
@@ -88,6 +89,11 @@ QListWidget#kyShelf::item {{ padding:6px 6px; border-radius:6px; color:{theme.TE
 QListWidget#kyShelf::item:hover {{ background:{theme.CARD_HOVER}; }}
 QListWidget#kyShelf::item:selected {{ background:{theme.SELECTED}; color:{theme.TEXT}; }}
 QSpinBox, QDateEdit {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 6px; color:{theme.TEXT}; }}
+QFrame#kyTodo {{ background:{theme.CARD}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
+QFrame#kyTodo[state="late"] {{ border:1px solid {theme.WARNING}; }}
+QFrame#kyTodo[state="done"] {{ background:transparent; }}
+QFrame#kyPeek {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
+QLabel#kyDone {{ font-size:14px; color:{theme.TEXT_3}; text-decoration:line-through; }}
 QComboBox#kyPick {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 8px; color:{theme.TEXT}; min-width:120px; }}
 """
 
@@ -96,6 +102,95 @@ def _card():
     frame = QFrame()
     frame.setObjectName("kyCard")
     return frame
+
+
+# ---------------------------------------------------------------- the stage bar
+
+class StageBar(QWidget):
+    """Five stops in a row: done ones ticked, the current one filled, the one being looked at underlined."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.current = "sprint"
+        self.viewing = "sprint"
+        self.hover = -1
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(54)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_state(self, current, viewing):
+        self.current, self.viewing = current, viewing
+        self.update()
+
+    def keys(self):
+        return [key for key, _ in logic.STAGES]
+
+    def centers(self):
+        count = len(logic.STAGES)
+        step = self.width() / count
+        return [step * (index + .5) for index in range(count)]
+
+    def index_at(self, x):
+        step = self.width() / len(logic.STAGES)
+        return max(0, min(len(logic.STAGES) - 1, int(x // step)))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        keys = self.keys()
+        now = keys.index(self.current)
+        xs = self.centers()
+        y = 14
+        for index in range(len(xs) - 1):  # The road between the stops: walked in the accent colour.
+            p.setPen(QPen(QColor(theme.ACCENT if index < now else theme.HAIRLINE_STRONG), 2))
+            p.drawLine(QPointF(xs[index] + 9, y), QPointF(xs[index + 1] - 9, y))
+        font = p.font()
+        for index, (key, title) in enumerate(logic.STAGES):
+            x = xs[index]
+            if index < now:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawEllipse(QPointF(x, y), 7, 7)
+                p.setPen(QPen(QColor(theme.ON_ACCENT), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPolyline([QPointF(x - 3.2, y), QPointF(x - .8, y + 2.4), QPointF(x + 3.4, y - 2.6)])
+            elif index == now:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawEllipse(QPointF(x, y), 9, 9)
+                p.setBrush(QColor(theme.ON_ACCENT))
+                p.drawEllipse(QPointF(x, y), 3.5, 3.5)
+            else:
+                p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 2))
+                p.setBrush(QColor(theme.BG))
+                p.drawEllipse(QPointF(x, y), 6, 6)
+            font.setPixelSize(13)
+            font.setBold(key == self.viewing)
+            p.setFont(font)
+            color = theme.TEXT if key in (self.viewing, self.current) or index == self.hover else theme.TEXT_3
+            p.setPen(QColor(color))
+            box = QRectF(x - self.width() / len(xs) / 2, y + 14, self.width() / len(xs), 20)
+            p.drawText(box, Qt.AlignHCenter | Qt.AlignTop, t(title))
+            if key == self.viewing:
+                width = QFontMetrics(font).horizontalAdvance(t(title))
+                p.setPen(QPen(QColor(theme.ACCENT), 2, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x - width / 2, y + 37), QPointF(x + width / 2, y + 37))
+        p.end()
+
+    def mouseMoveEvent(self, event):
+        index = self.index_at(event.position().x())
+        if index != self.hover:
+            self.hover = index
+            self.update()
+
+    def leaveEvent(self, event):
+        self.hover = -1
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.page.view_stage(self.keys()[self.index_at(event.position().x())])
 
 
 # ---------------------------------------------------------------- the flip counter
@@ -436,11 +531,25 @@ class Page(StudyPage):
         self.portrait_cache = None
         self.pinned = None
         self.sections = {}
+        self.todo_rows = []
+        self.viewing = None  # A stage looked at on purpose; None follows the date.
         self.setStyleSheet(style())
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 16, 8)
         outer.setSpacing(8)
         outer.addWidget(self._hero())
+        self.stages = StageBar(self)
+        outer.addWidget(self.stages)
+        self.peek = QFrame()
+        self.peek.setObjectName("kyPeek")
+        peek = QHBoxLayout(self.peek)
+        peek.setContentsMargins(12, 6, 6, 6)
+        self.peek_text = _label("", "kyText")
+        self.peek_text.setWordWrap(True)
+        peek.addWidget(self.peek_text, 1)
+        peek.addWidget(_button(t("Back to now"), lambda: self.view_stage(None), "kySoft"))
+        self.peek.hide()
+        outer.addWidget(self.peek)
         tabs = QHBoxLayout()
         tabs.setSpacing(4)
         self.tab_group = QButtonGroup(self)
@@ -468,7 +577,7 @@ class Page(StudyPage):
             self.stack.addWidget(scroll)
         outer.addWidget(self.stack, 1)
         self.tab_group.idClicked.connect(self.show_section)
-        self.tabs["timetable"].setChecked(True)
+        self.tabs["todo"].setChecked(True)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self.tick_clock)
@@ -498,6 +607,8 @@ class Page(StudyPage):
         tools.addWidget(_button(t("Exam dates..."), self.edit_dates, "kySoft"))
         self.route_button = _button(t("Add to Exam routes"), self.add_to_routes, "kySoft")
         tools.addWidget(self.route_button)
+        self.scores_button = _button(t("Scores are out"), self.toggle_scores_out, "kySoft")
+        tools.addWidget(self.scores_button)
         tools.addStretch()
         row.addLayout(tools)
         return card
@@ -505,7 +616,6 @@ class Page(StudyPage):
     def update_hero(self, flip=False):
         where = logic.phase(self.setup, self.now())
         days = logic.exam_days(self.setup)
-        self.hero_note.setVisible(where["phase"] not in ("landed", "after"))
         dates = f"{long_date(days[0])} – {month_day(days[-1])}"
         cycle = t(self.setup["cycle"]) if self.setup.get("cycle") else ""
         self.hero_kicker.setText(" · ".join(part for part in (t("Preliminary exam"), cycle) if part))
@@ -530,15 +640,34 @@ class Page(StudyPage):
                 self.hero_line.setText(t("Landed on {day}. Roo is wearing the hat.", day=long_date(logic._day(landed["date"]))))
                 self.counter.set_text("✓", t("Ashore"), False)
             elif where["phase"] == "after":
-                self.hero_title.setText(t("The exam is over. Well done!"))
-                self.hero_line.setText(t("Scores, the retest and transfers are under After the exam."))
-                self.counter.set_text("0", t("days to go"), flip)
+                out_on, known = logic.scores_day(self.setup)
+                if logic.stage(self.setup, self.now()) == "waiting":
+                    self.hero_title.setText(t("The exam is over. Well done!"))
+                    self.hero_line.setText(t("Scores out on {day}.", day=long_date(out_on)) if known else
+                                           t("Scores usually come out in late February; each province announces its own day."))
+                    self.counter.set_text(str(max(0, (out_on - self.now().date()).days)), t("days to scores") if known else t("days, roughly"), flip)
+                else:
+                    total = logic.score_summary(self.setup)["total"]
+                    self.hero_title.setText(t("Scores are out. Next: the lines and the retest."))
+                    self.hero_line.setText(t("The national line usually comes in March; then retests, and transfers open."))
+                    self.counter.set_text(str(total) if total is not None else "–", t("total score"), flip)
             else:
                 self.hero_title.setText(t("Tomorrow is the exam. Sleep well.") if where["phase"] == "eve"
                                         else t("{days} days to the preliminary exam", days=where["days"]))
                 self.hero_line.setText(dates)
                 self.counter.set_text(str(max(0, where["days"])), t("days to go"), flip)
+                nxt = next((row for row in logic.todo(self.setup, self.now()) if row["state"] in ("late", "now")), None)
+                if nxt:
+                    self.hero_note.setText(t("Next up: {thing}", thing=t(nxt["title"])))
+        if where["phase"] not in ("before", "eve"):
+            self.hero_note.setText(t("Times and rooms as on your admission ticket."))
+        self.hero_note.setVisible(where["phase"] in ("before", "eve", "exam"))
+        current = logic.stage(self.setup, self.now())
+        self.scores_button.setVisible(current == "waiting" or (current == "retest" and bool(self.setup.get("scores_out"))
+                                                               and self.now().date() < logic.scores_day(self.setup)[0]))
+        self.scores_button.setText(t("Scores are out") if current == "waiting" else t("Not out yet"))
         self.update_route_button()
+        self.update_stages()
 
     def tick_clock(self):
         if not self.isVisible():
@@ -566,9 +695,36 @@ class Page(StudyPage):
 
     # Sections -----------------------------------------------------------
 
+    def stage_now(self):
+        return logic.stage(self.setup, self.now())
+
+    def view_stage(self, key):
+        """Looks at another stage's sections; None, or the current stage, goes back to following the date."""
+        self.viewing = None if key in (None, self.stage_now()) else key
+        self.update_stages(pick=True)
+
+    def update_stages(self, pick=False):
+        current = self.stage_now()
+        shown = self.viewing or current
+        self.stages.set_state(current, shown)
+        keys = [key for key, _ in logic.STAGES]
+        if self.viewing:
+            title = t(dict(logic.STAGES)[shown])
+            self.peek_text.setText(t("You are looking ahead at {stage}; it is not needed yet.", stage=title)
+                                   if keys.index(shown) > keys.index(current) else t("{stage} is behind you. Here it is again, just in case.", stage=title))
+        self.peek.setVisible(bool(self.viewing))
+        wanted = logic.STAGE_SECTIONS[shown]
+        self.timetable_picks.setVisible(shown != "exam")
+        for key, tab in self.tabs.items():
+            tab.setVisible(key in wanted)
+        if pick or SECTIONS[self.stack.currentIndex()][0] not in wanted:
+            self.select_section(wanted[0])
+
     def show_section(self, index):
         key = SECTIONS[index][0]
         self.stack.setCurrentIndex(index)
+        if key == "todo":
+            self.fill_todo()
         if key == "shelf":
             self.fill_shelf()
         if key == "landing":
@@ -588,11 +744,78 @@ class Page(StudyPage):
             column.addWidget(text)
         return column
 
+    # Before the exam
+
+    def _build_todo(self, body):
+        column = self._section(body, "Before the exam", t("What students usually forget in the last weeks. Tick them off; the next one shows on top."))
+        self.todo_box = QVBoxLayout()
+        self.todo_box.setSpacing(6)
+        column.addLayout(self.todo_box)
+        column.addStretch()
+
+    def fill_todo(self):
+        while self.todo_box.count():
+            widget = self.todo_box.takeAt(0).widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.todo_rows = logic.todo(self.setup, self.now())
+        for row in self.todo_rows:
+            frame = QFrame()
+            frame.setObjectName("kyTodo")
+            frame.setProperty("state", row["state"])
+            line = QHBoxLayout(frame)
+            line.setContentsMargins(12, 10, 12, 10)
+            line.setSpacing(12)
+            box = QCheckBox()
+            box.setChecked(row["state"] == "done")
+            box.setCursor(Qt.PointingHandCursor)
+            box.toggled.connect(lambda on, key=row["key"]: self.tick_todo(key, on))
+            line.addWidget(box, 0, Qt.AlignTop)
+            words = QVBoxLayout()
+            words.setSpacing(2)
+            words.addWidget(_label(t(row["title"]), "kyDone" if row["state"] == "done" else "kyTitle"))
+            if row["state"] != "done":
+                text = _label(t(row["words"]), "kyNote")
+                text.setWordWrap(True)
+                words.addWidget(text)
+            line.addLayout(words, 1)
+            when = _label(self.todo_when(row), "kyWarn" if row["state"] == "late" else "kyAccent" if row["state"] == "now" else "kyNote")
+            line.addWidget(when, 0, Qt.AlignTop)
+            if row["key"] == "bag" and row["state"] != "done":
+                line.addWidget(_button(t("Open the list"), lambda: self.select_section("bring"), "kySoft"), 0, Qt.AlignTop)
+            self.todo_box.addWidget(frame)
+
+    def todo_when(self, row):
+        on = self.now().date()
+        if row["state"] == "done":
+            return t("Done")
+        if row["state"] == "later":
+            return t("From {day}", day=month_day(row["opens"]))
+        if row["state"] == "late":
+            return t("Was due {day}", day=month_day(row["due"]))
+        if row["due"] == on:
+            return t("Today")
+        return t("By {day}", day=month_day(row["due"]))
+
+    def tick_todo(self, key, on):
+        self.setup = logic.tick_todo(self.host.core, key, on)
+        QTimer.singleShot(0, self, self.fill_todo)  # Not while its own checkbox is still in the signal.
+        self.update_hero()
+
+    def toggle_scores_out(self):
+        waiting = self.stage_now() == "waiting"
+        self.setup = logic.save_settings(self.host.core, scores_out=waiting)
+        self.viewing = None
+        self.refresh()
+        if waiting:
+            self.select_section("scores")
+
     # Timetable
 
     def _build_timetable(self, body):
         column = self._section(body, "Timetable")
-        picks = _card()
+        picks = self.timetable_picks = _card()  # Hidden on exam days: no one picks subjects then.
         grid = QGridLayout(picks)
         grid.setContentsMargins(16, 12, 16, 12)
         grid.setHorizontalSpacing(16)
@@ -1192,6 +1415,7 @@ class Page(StudyPage):
     def refresh(self):
         self.setup = logic.settings(self.host.core)
         self.update_hero()
+        self.fill_todo()
         self.fill_timetable()
         self.fill_bring()
         self.fill_scores()
@@ -1206,7 +1430,7 @@ class Page(StudyPage):
 
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, lambda: self.update_hero(flip=True))
+        QTimer.singleShot(0, self, lambda: self.update_hero(flip=True))
 
     def caption(self):
         where = logic.phase(self.setup, self.now())

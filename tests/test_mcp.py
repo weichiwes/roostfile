@@ -267,6 +267,44 @@ class ProtocolTests(Base):
         self.assertEqual(output.stdout.strip(), "PermissionError")
 
 
+def child_text(raw):
+    """A child's stderr for a failure message: never lost to a decoding error."""
+    return raw.decode("utf-8", errors="backslashreplace")
+
+
+def child_json(stdout, stderr=b""):
+    """The last line a child printed, as JSON. It must be ASCII, so no code page can garble it."""
+    lines = stdout.strip().splitlines()
+    if not lines:
+        raise AssertionError("The client printed nothing. Its stderr:\n" + child_text(stderr))
+    last = lines[-1]
+    if not last.isascii():
+        start = next(i for i, byte in enumerate(last) if byte > 127)
+        raise AssertionError(f"The client's reply is not ASCII at byte {start}: {last[max(0, start - 20):start + 20]!r}. "
+                             "Its stdout followed the console code page instead of UTF-8 with escapes.")
+    return json.loads(last.decode("ascii"))
+
+
+class ChildOutputTests(unittest.TestCase):
+    """The way the official-client test reads its child, on any machine and any console code page."""
+
+    def test_an_isolated_child_sends_chinese_as_ascii_json(self):
+        script = OfficialClientTests.CLIENT.split("import asyncio")[0] + "print(json.dumps({'text': '押金两个月 · 第1套'}))\n"
+        done = subprocess.run([sys.executable, "-I", "-c", script, "", "", "[]", "[]"], capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, child_text(done.stderr))
+        self.assertTrue(done.stdout.isascii(), done.stdout)
+        self.assertEqual(child_json(done.stdout)["text"], "押金两个月 · 第1套")
+
+    def test_a_reply_in_a_console_code_page_is_reported_where_it_breaks(self):
+        garbled = json.dumps({"text": "押金"}, ensure_ascii=False).encode("gbk")
+        with self.assertRaisesRegex(AssertionError, "not ASCII at byte 10"):
+            child_json(b"log line\n" + garbled + b"\n")
+
+    def test_no_reply_shows_what_the_child_said(self):
+        with self.assertRaisesRegex(AssertionError, "(?s)printed nothing.*出错了"):
+            child_json(b"  \n", "出错了".encode("utf-8"))
+
+
 @unittest.skipUnless(HAS_CLIENT, "The official MCP client is a development dependency.")
 class OfficialClientTests(Base):
     """The reference client over a real pipe: what Claude Desktop and others are built on."""
@@ -276,6 +314,10 @@ class OfficialClientTests(Base):
     # window, a client in this process could not even start its event loop.
     CLIENT = r"""
 import json, sys
+# -I ignores PYTHONIOENCODING, and a Windows pipe otherwise takes the console code page (GBK on a
+# Chinese system). The parent reads UTF-8, so say so here; the JSON is ASCII-escaped on top of that.
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
 # The packaged runtime ignores PYTHONPATH (its ._pth file decides), so the paths come as an argument.
 sys.path[:0] = json.loads(sys.argv[4])
 import os
@@ -307,7 +349,7 @@ async def session(server_file, data, study_tools):
         return {"tools": [tool.name for tool in tools.tools],
                 "replies": {key: {"error": bool(reply.is_error), "text": reply.content[0].text} for key, reply in replies.items()}}
 
-print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]))), ensure_ascii=False))
+print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.argv[3])))))
 """
 
     def test_the_official_client_can_use_every_read_tool(self):
@@ -317,13 +359,13 @@ print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.ar
         collection = self.core.create_collection("工作")
         self.core.collect(collection, [row["id"] for row in self.core.search_page("周报")["rows"]])
         study_tools = ["upcoming_deadlines", "checklist_status", "version_families", "term_summary"] if mcp_server.EXTENSION else []
-        environment = dict(os.environ, PYTHONIOENCODING="utf-8")
         paths = json.dumps([path for path in sys.path if path])
         # -I: like the packaged runtime, the client gets nothing from the environment but what it is given.
+        # Bytes, not text: the parent decodes them itself, so a wrong encoding is reported, not hidden.
         done = subprocess.run([sys.executable, "-I", "-c", self.CLIENT, str(Path(mcp_server.__file__)), str(self.data), json.dumps(study_tools), paths],
-                              capture_output=True, text=True, encoding="utf-8", timeout=120, env=environment)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        result = json.loads(done.stdout.strip().splitlines()[-1])
+                              capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, child_text(done.stderr))
+        result = child_json(done.stdout, done.stderr)
         replies = result["replies"]
         self.assertEqual(set(result["tools"]), {tool["name"] for tool in mcp_server.ALL_TOOLS})
         self.assertIn("押金两个月", json.loads(replies["text"]["text"])["text"])

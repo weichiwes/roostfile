@@ -769,7 +769,7 @@ class ModuleCard(QWidget):
         def go():
             fun.tween(self, 320, lambda x: (setattr(self, "appear", x), self.update()), curve=QEasingCurve.OutCubic)
 
-        QTimer.singleShot(delay_ms, go)
+        QTimer.singleShot(delay_ms, self, go)  # Tied to the card: a card rebuilt away meanwhile is not touched.
 
     def play_add(self):
         def step(x):
@@ -1504,7 +1504,7 @@ class LibraryPage(QWidget):
     def _pulse_recommended(self):
         """Recommended cards nod once, so the eye finds them."""
         for index, card in enumerate(card for card in self.cards if card.recommended and card.isVisible()):
-            QTimer.singleShot(index * 50, lambda c=card: fun.tween(
+            QTimer.singleShot(index * 50, card, lambda c=card: fun.tween(
                 c, 380, lambda x, c=c: (setattr(c, "lift", math.sin(x * math.pi) * .5), c.update()),
                 lambda c=c: (setattr(c, "lift", 0.0), c.update())))
 
@@ -1620,7 +1620,7 @@ class LibraryPage(QWidget):
         for index, key in enumerate(waiting):
             card = self._visible_card(key)
             if card is not None:
-                QTimer.singleShot(index * 140, lambda c=card: self.animate_add(c))
+                QTimer.singleShot(index * 140, card, lambda c=card: self.animate_add(c))
         self.host.show_status(t("Added {count} modules to your sidebar", count=len(waiting)), 5)
         self.undo_bar.dismiss()
         self.maybe_offer()

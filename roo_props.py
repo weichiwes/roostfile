@@ -419,7 +419,7 @@ class Celebration(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(fun.FRAME_MS)
         self.timer.timeout.connect(self.step)
-        QTimer.singleShot(round(self.duration * 1000), self.close)
+        QTimer.singleShot(round(self.duration * 1000), self, self.close)
 
     def start(self):
         self.show()
@@ -427,7 +427,7 @@ class Celebration(QWidget):
             self.land()
         else:
             self.timer.start()
-            QTimer.singleShot(150, lambda: fun.confetti(self, QPointF(self.width() / 2, self.roo.top() + self.roo.height() * .2),
+            QTimer.singleShot(150, self, lambda: fun.confetti(self, QPointF(self.width() / 2, self.roo.top() + self.roo.height() * .2),
                                                          count=60 if self.kind == "landed" else 24, spread=self.roo.height() * 2.4))
         self.update()
         return self

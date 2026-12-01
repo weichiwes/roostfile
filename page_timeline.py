@@ -1525,7 +1525,7 @@ class Page(StudyPage):
         hint = _label(t("Pick the exams and applications you are going for. Each becomes a line with its usual stations; "
                         "dates found in your files show up on the right."), "tlEmpty")
         hint.setWordWrap(True)
-        hint.setFixedWidth(480)
+        self.empty_hint = hint  # Sized to the room there is in fit(): a wrapped label cannot work out its own height.
         layout.addWidget(hint)
         self.chip_box = QVBoxLayout()
         self.chip_box.setSpacing(8)
@@ -1544,6 +1544,7 @@ class Page(StudyPage):
         self.show_offers()  # Cards are rebuilt in the new palette (without the fade-in).
         if not self.routes:
             self.fill_chips()
+        self.fit()
         self.map.update()
         self.countdown.update()
 
@@ -1567,6 +1568,7 @@ class Page(StudyPage):
             chip.setCursor(Qt.PointingHandCursor)
             chip.clicked.connect(lambda _=False, chosen=tpl: self.add_route(chosen))
             row.addWidget(chip)
+            chip.show()  # At once: a child added to a shown page appears only later, and is left out of the size until then.
         for index in range(self.chip_box.count()):
             self.chip_box.itemAt(index).layout().addStretch()
 
@@ -1582,8 +1584,7 @@ class Page(StudyPage):
         self.export_button.setEnabled(bool(self.routes))
         if not self.routes:
             self.fill_chips()
-        self.map.set_routes(self.routes, self.on, found, max(400, self.scroll.viewport().width()))
-        self.holder.adjustSize()
+        self.fit(found)
         self.offers = logic.suggestions(self.host.core, self.routes, self.found, self.on) if self.found else []
         self.show_offers()
         if self.isVisible():
@@ -1667,8 +1668,7 @@ class Page(StudyPage):
     def _opened(self):
         if not self.isVisible():
             return
-        self.map.set_routes(self.routes, self.on, logic.next_stop(self.routes, self.on), max(400, self.scroll.viewport().width()))
-        self.holder.adjustSize()
+        self.fit()
         if not self.shown_once and self.routes:
             self.shown_once = True
             self.scroll_to_today()
@@ -1677,9 +1677,22 @@ class Page(StudyPage):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.fit()
+
+    def fit(self, found=None):
+        """The map, or the empty state, laid out for the width the scroll area has now."""
+        room = self.scroll.viewport().width()
         if self.routes:
-            self.map.set_routes(self.routes, self.on, logic.next_stop(self.routes, self.on), max(400, self.scroll.viewport().width()))
-            self.holder.adjustSize()
+            self.map.set_routes(self.routes, self.on, found if found is not None else logic.next_stop(self.routes, self.on), max(400, room))
+        else:
+            width = max(240, min(560, room - 48))
+            self.empty_hint.setFixedWidth(width)
+            self.empty_hint.setFixedHeight(self.empty_hint.heightForWidth(width))
+            self.empty.ensurePolished()
+            for chip in self.empty.findChildren(QPushButton):
+                chip.ensurePolished()  # Their padding comes from the stylesheet: measure them with it.
+            self.empty.setMinimumWidth(min(room, self.empty.layout().sizeHint().width()))
+        self.holder.adjustSize()
 
     def _scrolled(self, value):
         self.map.view_left = float(value)
@@ -1704,9 +1717,7 @@ class Page(StudyPage):
         QTimer.singleShot(0, self._relayout)
 
     def _relayout(self):
-        if self.routes:
-            self.map.set_routes(self.routes, self.on, logic.next_stop(self.routes, self.on), max(400, self.scroll.viewport().width()))
-            self.holder.adjustSize()
+        self.fit()
 
     # Routes ---------------------------------------------------------
 
