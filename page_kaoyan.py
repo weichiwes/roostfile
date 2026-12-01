@@ -267,13 +267,7 @@ class BigNumber(QWidget):
         return theme.FONT_DISPLAY if len(self.text) <= 3 else 56
 
     def number_font(self):
-        result = fun.font(self.size_for(), bold=True)
-        try:
-            from PySide6.QtGui import QFont
-            result.setFeature(QFont.Tag("tnum"), 1)  # Figures of one width, so a new day does not shift the line.
-        except Exception:
-            pass
-        return result
+        return fun.figures(self.size_for())  # Figures of one width, so a new day does not shift the line.
 
     def set_text(self, text, unit="", flip=False):
         text = str(text)
@@ -547,13 +541,7 @@ SHARE_CONFETTI = ("#E5675E", "#E9C46A", "#8EC5E8", "#F2A7C3", "#B9A3F0")  # Brig
 
 def share_font(size, bold=False):
     """The card's type: the app's font, figures of one width so dates and numbers sit evenly."""
-    result = fun.font(size, bold)
-    try:
-        from PySide6.QtGui import QFont
-        result.setFeature(QFont.Tag("tnum"), 1)
-    except Exception:
-        pass
-    return result
+    return fun.figures(size, bold)
 
 
 def paint_share_stages(p, rect, colors):

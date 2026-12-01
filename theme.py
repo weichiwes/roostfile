@@ -22,6 +22,7 @@ SPACE_HALF = 4
 # because Microsoft YaHei has no medium and fakes it.
 FONT_CAPTION, FONT_META, FONT_BODY, FONT_TITLE, FONT_PAGE, FONT_HERO, FONT_DISPLAY = 12, 13, 14, 16, 20, 28, 88
 FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"]
+FIGURE_FAMILY = "Roostfile Figures"  # assets/fonts: the digits of Inter Display Bold, for big numbers.
 MONO_FAMILIES = ["Cascadia Code", "Consolas", "SF Mono", "Menlo", "Noto Sans Mono"]
 # Motion: three speeds for browsing and one for "you finished something". Pages use these, not
 # their own numbers. Position and size may overshoot a little (OutBack); colour and opacity never do.

@@ -588,14 +588,10 @@ class Card(QFrame):
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE)
         number = QLabel(format_value(0 if not fun.reduced() else target))
-        figure = fun.font(size, bold=True)
-        try:
-            from PySide6.QtGui import QFont
-            figure.setFeature(QFont.Tag("tnum"), 1)
-        except Exception:
-            pass
+        figure = fun.figures(size)
         number.setFont(figure)
-        number.setStyleSheet(f"color:{QColor(theme.TEXT).name()}; font-size:{size}px; font-weight:bold; background:transparent;")
+        families = ", ".join(f'"{name}"' for name in figure.families())  # The shell's sheet names a family for every widget.
+        number.setStyleSheet(f"color:{QColor(theme.TEXT).name()}; font-family:{families}; font-size:{size}px; font-weight:bold; background:transparent;")
         row.addWidget(number, 0, Qt.AlignBottom)
         if unit:
             tail = QLabel(unit)
@@ -739,13 +735,7 @@ class _Paper:
 
 def figure_font(size, bold=True):
     """Display figures: bold, and all one width (tnum) so numbers line up."""
-    result = fun.font(size, bold)
-    try:
-        from PySide6.QtGui import QFont
-        result.setFeature(QFont.Tag("tnum"), 1)
-    except Exception:
-        pass
-    return result
+    return fun.figures(size, bold)
 
 
 class ShareSheet:

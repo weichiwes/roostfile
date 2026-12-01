@@ -52,7 +52,7 @@ The dark values (the 2026-12 redesign; see [docs/design/ui-redesign-plan.md](doc
 | `FOCUS_RING` | `#7FA98B` | Keyboard focus |
 | `RADIUS` / `RADIUS_SMALL` / `SPACE` | 14 / 8 / 8 px | Cards; buttons, inputs and rows; the spacing unit |
 
-Type sizes are 12 (captions, counts), 13 (secondary text), 14 (body, buttons, the sidebar), 16 bold (card titles), 20 bold (the page title), 28 bold (the question of an empty state), and one display figure of 88 with tabular digits (a countdown). Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. No remote fonts or images are loaded.
+Type sizes are 12 (captions, counts), 13 (secondary text), 14 (body, buttons, the sidebar), 16 bold (card titles), 20 bold (the page title), 28 bold (the question of an empty state), and one display figure of 88 with tabular digits (a countdown). Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. The one exception is the big bold numbers (the countdown, the report's figures, the share card), which use "Roostfile Figures", the digits of Inter Display Bold bundled in `assets/fonts` at about 5 KB, so a countdown looks the same on every computer. Get them through `fun.figures(size)`; everything that is not a digit falls through to the system fonts. No remote fonts or images are loaded.
 
 Controls are 36 px tall. The search box is 40 px tall and at most 560 px wide. Pills (a tag, a count, the days left at the end of a sidebar row) are fully rounded; buttons never are.
 

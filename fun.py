@@ -10,9 +10,10 @@ from __future__ import annotations
 import math
 import random
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QLabel, QWidget
 
 import theme
@@ -35,6 +36,31 @@ def font(size, bold=False):
     f.setFamilies(theme.FONT_FAMILIES)
     f.setPixelSize(int(size))
     f.setWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
+    return f
+
+
+FIGURES_FILE = Path(__file__).resolve().parent / "assets" / "fonts" / "RoostfileFigures-Bold.ttf"  # Inter's digits, see THIRD_PARTY_NOTICES.md.
+_figures_ready = None
+
+
+def load_figures() -> bool:
+    """Adds the bundled digit font once there is an application to add it to."""
+    global _figures_ready
+    if _figures_ready is None and QGuiApplication.instance() is not None:
+        _figures_ready = FIGURES_FILE.is_file() and QFontDatabase.addApplicationFont(str(FIGURES_FILE)) >= 0
+    return bool(_figures_ready)
+
+
+def figures(size, bold=True):
+    """Big numbers: all one width, and when bold, Inter's digits, so a countdown looks the same on every computer.
+    The digit font holds nothing else, so letters and Chinese fall through to the app's own fonts."""
+    f = font(size, bold)
+    if bold and load_figures():
+        f.setFamilies([theme.FIGURE_FAMILY, *theme.FONT_FAMILIES])
+    try:
+        f.setFeature(QFont.Tag("tnum"), 1)
+    except Exception:
+        pass
     return f
 
 

@@ -71,12 +71,36 @@ class PaletteTests(unittest.TestCase):
         self.assertLess(theme.MOTION_BASE, theme.MOTION_SLOW)
         self.assertLessEqual(theme.MOTION_CELEBRATE, 1600)
 
+    def test_the_digit_font_is_small_and_named_apart(self):
+        font = ROOT / "assets" / "fonts" / "RoostfileFigures-Bold.ttf"
+        self.assertLess(font.stat().st_size, 100_000)
+        self.assertTrue((ROOT / "assets" / "fonts" / "OFL.txt").is_file())  # The license travels with it.
+        self.assertIn(b"R\x00o\x00o\x00s\x00t\x00f\x00i\x00l\x00e\x00 \x00F\x00i\x00g\x00u\x00r\x00e\x00s", font.read_bytes())
+        self.assertIn("RoostfileFigures-Bold.ttf", (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
+
     def test_choices(self):
         self.assertEqual(theme.resolve("light"), "light")
         self.assertEqual(theme.resolve("dark"), "dark")
         with patch.object(theme, "system_palette", return_value="light"):
             self.assertEqual(theme.resolve("system"), "light")
             self.assertEqual(theme.resolve("anything else"), "light")
+
+
+@unittest.skipUnless(__import__("importlib").util.find_spec("PySide6"), "needs Qt")
+class FigureFontTests(unittest.TestCase):
+    def test_big_numbers_use_the_digit_font_and_fall_back_for_the_rest(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QFontDatabase, QFontInfo
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        import fun
+        self.assertTrue(fun.load_figures())
+        self.assertIn(theme.FIGURE_FAMILY, QFontDatabase.families())
+        big = fun.figures(88)
+        self.assertEqual(big.families()[0], theme.FIGURE_FAMILY)
+        self.assertEqual(QFontInfo(big).family(), theme.FIGURE_FAMILY)
+        self.assertEqual(big.families()[1:], theme.FONT_FAMILIES)  # Letters and Chinese go on to these.
+        self.assertNotIn(theme.FIGURE_FAMILY, fun.figures(13, bold=False).families())  # It only has a bold face.
 
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("PySide6"), "needs Qt")

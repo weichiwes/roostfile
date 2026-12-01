@@ -113,6 +113,7 @@ def load_local_fonts():
         path = fonts_dir / name
         if path.is_file():
             QFontDatabase.addApplicationFont(str(path))
+    fun.load_figures()
     _fonts_loaded = True
 
 
