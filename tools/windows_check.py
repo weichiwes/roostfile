@@ -488,6 +488,69 @@ def _():
             "preview_buttons_fit": fit, "preview_open_has_words": open_words}
 
 
+@step("Roo keeps clear of the home Open button and the preview's actions when the window is maximised, and the preview's icons say their words",
+      ("covered_before", "clear_on_home", "clear_with_preview", "clear_after_closing_preview", "back_home_when_narrow",
+       "still_shown", "tooltips_without_focus", "icons_named"))
+def _():
+    import assistant as roo_module
+    from PySide6.QtCore import QPoint, QRect
+    area = QRect(0, 0, 1920, 1040)  # A 1080p screen above the taskbar, whatever this one is: nothing is drawn on it.
+    sizing, roo_module.side_for = roo_module.side_for, lambda height, name: 135
+    roo = ui.Assistant(LOCAL / "roo-check")
+    roo.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+    saved = (window.assistant, window.reduced_motion, window.assistant_area, window.geometry())
+    window.assistant, window.reduced_motion, window.assistant_area = roo, True, (lambda rect: area)
+    try:
+        corner = QPoint(area.right() - roo.width() - 24, area.bottom() - roo.height() - 24)
+        roo.move(corner)
+        roo.show()
+        window.roo_home = corner
+
+        def covered():
+            widgets = [window.deck_open, window.deck_folder, window.path_label,
+                       *(widget for keep, row, _ in window.detail_rows for widget in (*keep, *row))]
+            return any(QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()).intersects(roo.geometry())
+                       for widget in widgets if widget.isVisible())
+
+        window.close_details()
+        window.select_place("all")
+        window.setGeometry(area)
+        app.processEvents()
+        before = covered()
+        wait(1)
+        on_home = not covered()
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        wait(1)
+        with_preview = not covered()
+        icons = [widget for _, row, _ in window.detail_rows for widget in row if not widget.isHidden() and not widget.text()]
+        window.resize(1100, 700)
+        wait(1)
+        icons = [widget for _, row, _ in window.detail_rows for widget in row if not widget.isHidden() and not widget.text()]
+        named = bool(icons) and all(widget.toolTip() and widget.accessibleName() == widget.toolTip() for widget in icons)
+        window.setGeometry(area)
+        wait(1)
+        window.close_details()
+        wait(1)
+        after_closing = not covered()
+        window.setGeometry(200, 100, 1100, 700)
+        wait(1)
+        back_home = roo.pos() == corner
+        shown = roo.isVisible()
+    finally:
+        roo.close()
+        roo_module.side_for = sizing
+        window.assistant, window.reduced_motion, window.assistant_area = saved[:3]
+        window.setGeometry(saved[3])
+        window.close_details()
+        wait(.5)
+    tooltips = window.testAttribute(ui.Qt.WA_AlwaysShowToolTips)
+    assert before and on_home and with_preview and after_closing and back_home and shown and tooltips and named, \
+        (before, on_home, with_preview, after_closing, back_home, shown, tooltips, named)
+    return {"covered_before": before, "clear_on_home": on_home, "clear_with_preview": with_preview,
+            "clear_after_closing_preview": after_closing, "back_home_when_narrow": back_home, "still_shown": shown,
+            "tooltips_without_focus": tooltips, "icons_named": named}
+
+
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))
 def _():
     import study_kit

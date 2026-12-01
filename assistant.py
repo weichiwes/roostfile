@@ -13,7 +13,7 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QMovie, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QWidget
 
@@ -64,6 +64,48 @@ def install_image(source, folder):
     Path(folder).mkdir(parents=True, exist_ok=True)
     (Path(folder) / f"idle{Path(source).suffix.lower()}").write_bytes(picture)
     return True
+
+
+def clear_spot(home: QRect, zones, area: QRect, gap=12) -> QPoint:
+    """Where Roo stands so she covers none of the zones: her own spot when it is clear,
+    otherwise the nearest clear spot on the screen, found by stepping just past the zones she covers.
+
+    `zones` are rectangles to keep uncovered, with `gap` pixels kept round each. If nothing on the screen is clear,
+    she stays at her own spot rather than wander off.
+    """
+    zones = [zone.adjusted(-gap, -gap, gap, gap) for zone in zones if not zone.isEmpty()]
+
+    def on_screen(rect):
+        x = max(area.left(), min(rect.x(), area.right() + 1 - rect.width()))
+        y = max(area.top(), min(rect.y(), area.bottom() + 1 - rect.height()))
+        return QRect(x, y, rect.width(), rect.height())
+
+    def clear(rect):
+        return not any(rect.intersects(zone) for zone in zones)
+
+    home = on_screen(home)
+    if clear(home):
+        return home.topLeft()
+    seen, frontier, found = {(home.x(), home.y())}, [home], []
+    for _ in range(4):  # Up past the preview's bottom row, then past the path above it, and so on.
+        later = []
+        for rect in frontier:
+            for zone in zones:
+                if not rect.intersects(zone):
+                    continue
+                for x, y in ((rect.x(), zone.top() - rect.height()), (zone.left() - rect.width(), rect.y()),
+                             (zone.right() + 1, rect.y()), (rect.x(), zone.bottom() + 1)):
+                    spot = on_screen(QRect(x, y, rect.width(), rect.height()))
+                    if (spot.x(), spot.y()) in seen:
+                        continue
+                    seen.add((spot.x(), spot.y()))
+                    (found if clear(spot) else later).append(spot)
+        if found:
+            break
+        frontier = later
+    if not found:
+        return home.topLeft()
+    return min(found, key=lambda spot: (spot.topLeft() - home.topLeft()).manhattanLength()).topLeft()
 
 
 def install_image_set(source, folder):

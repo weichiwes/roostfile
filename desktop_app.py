@@ -44,7 +44,7 @@ from demo import demo_data_dir, prepare_demo
 from study_demo import prepare_study_demo, study_demo_dir
 from i18n import LANGUAGES, app_name, condition_label, language, set_language, t
 import ocr
-from assistant import FRAME_MS, NAP_AFTER, PASTIMES, SIZES, Assistant, clear_images, install_image, install_image_set
+from assistant import FRAME_MS, NAP_AFTER, PASTIMES, SIZES, Assistant, clear_images, clear_spot, install_image, install_image_set
 import character
 from link_board import LinkBoard
 import fun
@@ -1657,6 +1657,15 @@ class ArchiveWindow(QMainWindow):
         self.signals.sorted.connect(self.finish_sorting)
         self.assistant = None
         self.assistant_greeted = False
+        self.roo_home = None  # Where she stands when nothing is in her way: where she was put, or the corner.
+        self.roo_glide = None
+        self.roo_dodge = QTimer(self)
+        self.roo_dodge.setSingleShot(True)
+        self.roo_dodge.setInterval(150)
+        self.roo_dodge.timeout.connect(self.dodge_assistant)
+        # Qt shows tooltips only in the active window. On Windows Roo, the island or another program can hold that
+        # while the pointer is here: the buttons still light up, but the icon-only ones would never say what they do.
+        self.setAttribute(Qt.WA_AlwaysShowToolTips, True)
         self.last_sorted = []
         self.scan_partial = False
         self.sorting = []
@@ -2103,6 +2112,7 @@ class ArchiveWindow(QMainWindow):
         bar.addWidget(self.deck_open, 0, Qt.AlignVCenter)
         self.deck_focus_id = None
         layout.addWidget(self.select_bar)
+        self.select_bar.installEventFilter(self)  # Roo keeps clear of its buttons.
         # New arrivals: what "Last 7 days" in the sidebar used to show, a glance rather than a place.
         self.fresh = QWidget()
         fresh = QVBoxLayout(self.fresh)
@@ -2587,6 +2597,7 @@ class ArchiveWindow(QMainWindow):
             for widget in row:
                 widget.setText(self.detail_words[widget])
                 widget.setToolTip(self.detail_tips.get(widget, ""))
+                widget.setAccessibleName(self.detail_words[widget])  # Said aloud even as an icon.
             shown = [widget for widget in (*keep, *row) if not widget.isHidden()]
             wide = sum(widget.sizeHint().width() for widget in shown) + spacing * max(0, len(shown) - 1)
             if wide > room:
@@ -2616,8 +2627,13 @@ class ArchiveWindow(QMainWindow):
         if watched is getattr(self, "fan_page", None) and event.type() == QEvent.Resize:
             self.fit_fan_page()
             return False
-        if watched is getattr(self, "details", None) and event.type() in (QEvent.Resize, QEvent.Show):
-            self.fit_details()
+        if watched is getattr(self, "details", None) and event.type() in (QEvent.Resize, QEvent.Show, QEvent.Hide):
+            if event.type() != QEvent.Hide:
+                self.fit_details()
+            self.roo_soon()
+            return False
+        if watched is getattr(self, "select_bar", None) and event.type() in (QEvent.Show, QEvent.Hide, QEvent.Resize):
+            self.roo_soon()
             return False
         if watched is self.search and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
             focused = event.type() == QEvent.FocusIn
@@ -2763,6 +2779,7 @@ class ArchiveWindow(QMainWindow):
         self.save_tags()
         self.place = place.removeprefix("up:")
         self.refresh()
+        self.roo_soon()
 
     def ask_name(self, title, name=""):
         text, accepted = QInputDialog.getText(self, title, t("Collection name"), text=name)
@@ -3904,6 +3921,7 @@ class ArchiveWindow(QMainWindow):
         self.assistant.dropped.connect(self.organise_drop)
         self.assistant.menu_requested.connect(lambda position: popup(self.assistant_menu(), position))
         self.assistant.moved.connect(lambda position: self.save_setting("assistant_at", [position.x(), position.y()]))
+        self.assistant.moved.connect(self.roo_settled)
         self.assistant.plays = self.config.get("assistant_play", True)
         self.assistant.pinned = self.config.get("assistant_pinned", False)
         self.assistant_watch = QTimer(self)
@@ -4044,8 +4062,12 @@ class ArchiveWindow(QMainWindow):
                 start = QPoint(area.right() - self.assistant.width() - 24, area.bottom() - self.assistant.height() - 24)
             self.assistant.move(start)
             self.keep_assistant_on_screen()  # Her size follows the screen, so a saved spot may no longer fit her.
+            self.roo_home = self.assistant.pos()
             self.assistant.show()
             self.greet()
+            self.roo_soon()
+        else:
+            self.dodge_assistant()  # Every few seconds, in case something moved under her unannounced.
 
     def greet(self):
         """She bows each time she arrives, and introduces herself the first time."""
@@ -4110,6 +4132,67 @@ class ArchiveWindow(QMainWindow):
         self.assistant.set_size(name)
         self.keep_assistant_on_screen()
         self.save_setting("assistant_size", name)
+
+    def roo_settled(self, position):
+        """Put down by hand: that is her own spot now, and she still steps aside from it if it covers a button."""
+        self.roo_home = position
+        self.roo_soon()
+
+    def roo_soon(self):
+        """The window or its panels changed: Roo checks her spot once things settle."""
+        if getattr(self, "assistant", None) is not None and getattr(self, "roo_dodge", None) is not None:
+            self.roo_dodge.start()
+
+    def roo_keep_clear(self):
+        """What Roo must never cover, on screen: the main buttons, the home deck's actions, and the preview's actions and path."""
+        if not self.isVisible() or self.isMinimized():
+            return []
+        widgets = [widget for widget in self.findChildren(QPushButton) if widget.objectName() == "primary" and widget.window() is self]
+        widgets += self.select_bar.findChildren(QPushButton)
+        widgets += [widget for keep, row, _ in self.detail_rows for widget in (*keep, *row)] + [self.path_label]
+        zones = []
+        for widget in dict.fromkeys(widgets):
+            shown = widget.visibleRegion().boundingRect() if widget.isVisible() else QRect()
+            if not shown.isEmpty():
+                zones.append(QRect(widget.mapToGlobal(shown.topLeft()), shown.size()))
+        return zones
+
+    def assistant_area(self, rect):
+        screen = QGuiApplication.screenAt(rect.center()) or self.assistant.screen() or QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
+
+    def dodge_assistant(self):
+        """Roo steps aside from the buttons she would cover, by the shortest way, and goes back to her own spot when they go.
+
+        Never while she is held or celebrating, and never by hiding: she only moves, and only on her screen.
+        """
+        roo = self.assistant
+        if roo is None or not roo.isVisible() or roo.lifting or roo.pressed_at is not None or roo.celebration is not None:
+            return
+        home = QRect(self.roo_home or roo.pos(), roo.size())
+        spot = clear_spot(home, self.roo_keep_clear(), self.assistant_area(home))
+        try:
+            if self.roo_glide is not None and self.roo_glide.targetObject() is not roo:
+                self.roo_glide = None
+        except RuntimeError:
+            self.roo_glide = None  # A new Roo, after a reset: the old glide went with the old one.
+        gliding = self.roo_glide is not None and self.roo_glide.state() == QPropertyAnimation.State.Running
+        if spot == (self.roo_glide.endValue() if gliding else roo.pos()):
+            return
+        if gliding:
+            self.roo_glide.stop()
+        if roo.bubble.isVisible():
+            roo.bubble.move(roo.bubble.pos() + spot - roo.pos())
+        if self.reduced_motion:
+            roo.move(spot)
+            return
+        if self.roo_glide is None:
+            self.roo_glide = QPropertyAnimation(roo, b"pos", roo)  # One, reused, and gone with her.
+            self.roo_glide.setDuration(260)
+            self.roo_glide.setEasingCurve(QEasingCurve.OutCubic)
+        self.roo_glide.setStartValue(roo.pos())
+        self.roo_glide.setEndValue(spot)
+        self.roo_glide.start()
 
     def keep_assistant_on_screen(self):
         area = self.assistant.screen().availableGeometry()
@@ -4840,8 +4923,26 @@ class ArchiveWindow(QMainWindow):
         if not self.scanning and not self.source_dialog_open:
             self.start_scan(automatic=True)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.roo_soon()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.roo_soon()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.roo_soon()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.roo_soon()
+
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.roo_soon()  # Maximised, her corner is the window's corner.
         # Not on the open itself: the deck should not shuffle under the pointer.
         if event.type() == QEvent.ActivationChange and self.isActiveWindow() and self.home_stale and not self.search.text():
             self.refresh()

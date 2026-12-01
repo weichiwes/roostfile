@@ -23,6 +23,7 @@ import character as ui_character
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, QTimer, QUrl
 from PySide6.QtGui import QCloseEvent, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QEnterEvent, QImage, QKeyEvent, QMouseEvent, QPainter, QTextDocument
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QToolTip
 from demo import prepare_demo
 from i18n import set_language, t
 from visual_widgets import _file_key, decode_cover
@@ -2842,6 +2843,101 @@ class ShellThemeTests(ShellTests):
         self.app.processEvents()
         check()
         self.assertEqual(window.favorite_button.text(), "收藏")
+
+    def settle_until(self, done, seconds=5):
+        limit = time.monotonic() + seconds
+        while not done() and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        return done()
+
+    def test_icon_only_preview_buttons_say_their_words_while_another_window_is_active(self):
+        """On Windows Roo, the island or another program can be the active window while the pointer is here.
+
+        The buttons still lit up under the pointer, but Qt shows tooltips only in the active window,
+        so an icon-only button never said what it does.
+        """
+        if ui.QGuiApplication.platformName() != "offscreen":
+            self.skipTest("moves the pointer over a real window")
+        window = self.window
+        window.hide()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, False)  # The pointer only reaches a window that is shown.
+        window.resize(1100, 700)
+        window.show()
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        other = ui.QWidget()
+        self.addCleanup(other.close)
+        other.setGeometry(1400, 0, 200, 200)
+        other.show()
+        other.activateWindow()
+        self.assertTrue(self.settle_until(lambda: other.isActiveWindow() and not window.isActiveWindow()))
+        icons = [widget for _, row, _ in window.detail_rows for widget in row if not widget.isHidden() and not widget.text()]
+        self.assertGreaterEqual(len(icons), 3)  # 复制文件, 收藏, 标签, 显示位置, 收藏集 at 300 wide.
+        self.addCleanup(QToolTip.hideText)
+        for widget in icons:
+            QTest.mouseMove(widget, widget.rect().center())
+            self.assertTrue(self.settle_until(QToolTip.isVisible), widget.toolTip())
+            self.assertEqual(QToolTip.text(), widget.toolTip())
+            self.assertEqual(widget.accessibleName(), widget.toolTip())
+            QToolTip.hideText()
+            QTest.mouseMove(window.main_area, QPoint(5, 5))
+            self.settle_until(lambda: not QToolTip.isVisible(), 1)
+
+    def test_roo_steps_aside_from_the_open_buttons_and_comes_back(self):
+        """Maximised, her corner of the screen is the window's corner: the home Open button and the preview's actions."""
+        window = self.window
+        area = ui.QRect(0, 0, 1920, 1040)  # A 1080p screen above the taskbar.
+        window.assistant_area = lambda rect: area
+        sizing = patch("assistant.side_for", return_value=135)  # Her medium size on that screen.
+        sizing.start()
+        self.addCleanup(sizing.stop)
+        roo = ui.Assistant(Path(self.settings).parent / "assistant")
+        roo.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        self.addCleanup(roo.close)
+        window.assistant = roo
+        self.addCleanup(setattr, window, "assistant", None)
+        window.reduced_motion = True  # She jumps instead of gliding, so each spot can be checked at once.
+        self.addCleanup(setattr, window, "reduced_motion", False)
+        corner = QPoint(area.right() - roo.width() - 24, area.bottom() - roo.height() - 24)  # Where place_assistant puts her.
+        roo.move(corner)
+        roo.show()
+        window.roo_home = corner
+        window.select_place("all")
+        window.setGeometry(area)
+        self.app.processEvents()
+
+        def keys():
+            widgets = [window.deck_open, window.deck_folder, window.path_label,
+                       *(widget for keep, row, _ in window.detail_rows for widget in (*keep, *row))]
+            return [widget for widget in widgets if widget.isVisible()]
+
+        def covered():
+            return [widget.text() or widget.toolTip() for widget in keys()
+                    if ui.QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()).intersects(roo.geometry())]
+
+        self.assertTrue(window.deck_open.isVisible())
+        self.assertIn("打开文件", covered())  # The report: her corner sits on the home Open button.
+        self.assertTrue(self.settle_until(lambda: not covered()))  # Resizing the window was enough to send her aside.
+        self.assertTrue(area.contains(roo.geometry()))
+        self.assertTrue(roo.isVisible())
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        self.assertTrue(window.details.isVisible())
+        self.assertTrue(self.settle_until(lambda: not covered()), covered())  # The preview's rows and path too.
+        self.assertTrue(area.contains(roo.geometry()))
+        window.close_details()
+        self.assertTrue(self.settle_until(lambda: not covered()), covered())
+        window.setGeometry(200, 100, 1100, 700)  # Nothing near her corner now: she goes back to it.
+        self.assertTrue(self.settle_until(lambda: roo.pos() == corner), roo.pos())
+        window.setGeometry(area)
+        self.assertTrue(self.settle_until(lambda: not covered() and roo.pos() != corner))
+        window.hide()  # In the tray: her own spot again.
+        self.assertTrue(self.settle_until(lambda: roo.pos() == corner), roo.pos())
+        window.show()
+        roo.pressed_at = QPoint(5, 5)  # Held: she is not pulled out of the hand.
+        window.setGeometry(area)
+        self.settle_until(lambda: False, .4)
+        self.assertEqual(roo.pos(), corner)
+        roo.pressed_at = None
 
     def test_bigger_buttons_hold_with_a_shorter_line_of_text(self):
         """Segoe UI's line is a few pixels shorter than Linux's fonts; padding alone came to 43 on Windows."""

@@ -11,9 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import desktop_app as ui
 import character
 import roo_props
+from assistant import clear_spot
 from demo import prepare_demo
 from i18n import set_language, t
-from PySide6.QtCore import QEvent, QPointF, QRectF
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtTest import QTest
 
@@ -129,6 +130,35 @@ class PropTests(unittest.TestCase):
                    and hatted.pixelColor(x, y).red() < 90)
         self.assertGreater(dark, 150)
         self.assertNotEqual(bare, hatted)
+
+
+class ClearSpotTests(unittest.TestCase):
+    """Where Roo stands so she covers no button: her own spot if it is clear, else the nearest clear one on the screen."""
+
+    area = QRect(0, 0, 1920, 1040)
+    home = QRect(1812, 847, 84, 169)  # 24 from the corner, as place_assistant puts her.
+
+    def test_a_clear_spot_is_kept(self):
+        self.assertEqual(clear_spot(self.home, [QRect(100, 100, 50, 30)], self.area), self.home.topLeft())
+
+    def test_she_steps_up_past_a_button_in_the_corner(self):
+        button = QRect(1780, 960, 120, 36)
+        spot = clear_spot(self.home, [button], self.area)
+        moved = QRect(spot, self.home.size())
+        self.assertFalse(moved.intersects(button.adjusted(-12, -12, 12, 12)))
+        self.assertTrue(self.area.contains(moved))
+        self.assertEqual(spot.x(), self.home.x())  # Straight up: the corner leaves no room to the right.
+        self.assertEqual(moved.bottom(), button.top() - 12 - 1)  # Just far enough.
+
+    def test_two_rows_one_above_the_other_are_both_passed(self):
+        rows = [QRect(1600, 1000, 300, 30), QRect(1600, 970, 300, 20)]
+        moved = QRect(clear_spot(self.home, rows, self.area), self.home.size())
+        self.assertFalse(any(moved.intersects(row) for row in rows))
+        self.assertTrue(self.area.contains(moved))
+
+    def test_she_stays_on_the_screen_and_stays_put_when_nothing_is_clear(self):
+        self.assertTrue(self.area.contains(QRect(clear_spot(QRect(1900, 1000, 84, 169), [], self.area), self.home.size())))
+        self.assertEqual(clear_spot(self.home, [self.area], self.area), self.home.topLeft())
 
 
 class EngineTests(unittest.TestCase):
