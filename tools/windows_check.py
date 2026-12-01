@@ -397,6 +397,50 @@ def _():
     return {"light_in_style": light, "dark_again_in_style": dark, "pages_shot": shot}
 
 
+@step("redesign: digit font, home hint, bigger buttons for touch, and back", ("figures_font", "countdown_in_figures", "home_hint_shown", "touch_button_height", "pointer_button_height"))
+def _():
+    import fun
+    import theme
+    from PySide6.QtGui import QFontInfo
+    window.resize(1440, 900)
+    if "kaoyan" not in window.enabled_modules():
+        window.set_module_enabled("kaoyan", True)
+    loaded = fun.load_figures() and theme.FIGURE_FAMILY in QFontDatabase.families()
+    countdown = QFontInfo(fun.figures(88)).family() == theme.FIGURE_FAMILY
+    window.select_place("all")
+    wait(1.5)
+    hint = window.home_hint.isVisible()
+
+    def button_height():
+        """The usual height of the buttons on screen, in pixels, as Windows lays them out."""
+        heights = sorted(b.height() for b in window.findChildren(ui.QPushButton) if b.isVisible() and b.text())
+        return heights[len(heights) // 2] if heights else 0
+
+    window.grab().save(str(LOCAL / "60-home-hint.png"))
+    had, saved = "density" in window.config, window.config.get("density")
+    try:
+        window.set_density("touch")
+        wait(1)
+        touch = button_height()
+        window.grab().save(str(LOCAL / "61-touch-home.png"))
+        window.select_place("study:kaoyan")
+        wait(1.5)
+        window.grab().save(str(LOCAL / "62-touch-kaoyan.png"))
+    finally:
+        window.set_density("pointer")
+        if had:
+            window.save_setting("density", saved)
+        else:
+            window.config.pop("density", None)
+            window.save_config()
+    window.select_place("all")
+    wait(1)
+    pointer = button_height()
+    assert loaded and countdown and touch > pointer, (loaded, countdown, touch, pointer)
+    return {"figures_font": loaded, "countdown_in_figures": countdown, "home_hint_shown": hint,
+            "touch_button_height": touch, "pointer_button_height": pointer}
+
+
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))
 def _():
     import study_kit
