@@ -332,4 +332,6 @@ WORDS = {
     "{done} / {total} done": "已完成 {done} / {total}",
     "All done. Now just keep to your rhythm.": "都做完了，接下来按自己的节奏来。",
     "Done it": "做完了",
+    "Only what you choose goes on it: the word, Roo with her hat, your school, the date, and a line of your own if you like.": "卡上只有你选的内容：“上岸”两个字、戴帽子的小栖、学校、日期，愿意的话再加一句你自己写的话。",
+    "Show my school and major": "写上学校和专业",
 }

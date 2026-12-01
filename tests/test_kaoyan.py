@@ -683,9 +683,11 @@ class PageTests(unittest.TestCase):
         image = QImage(str(first))
         self.assertEqual((image.width(), image.height()), (900, 1600))
         self.assertEqual(image.pixelColor(450, 500).name().upper(), "#3C6A49")  # Roo's (stub) picture is on it.
-        self.assertEqual(image.pixelColor(10, 10).name().upper(), self.theme.BG.upper())
+        import page_kaoyan
+        self.assertEqual(image.pixelColor(10, 10).name().upper(), page_kaoyan.SHARE_PALETTES["light"]["BG"].upper())  # Its own paper, not the app's.
+        page.share_palette.setCurrentIndex(page.share_palette.findData("dark"))
+        self.assertEqual(page.card_image().pixelColor(10, 10).name().upper(), page_kaoyan.SHARE_PALETTES["dark"]["BG"].upper())
         page.share_palette.setCurrentIndex(page.share_palette.findData("light"))
-        self.assertEqual(page.card_image().pixelColor(10, 10).name().upper(), self.theme.LIGHT["BG"].upper())
         self.assertEqual(page.counter.text, "✓")
         # The theme switches without rebuilding the page.
         self.theme.use("dark")
@@ -703,6 +705,49 @@ class PageTests(unittest.TestCase):
         self.assertFalse(page.share_card.isVisible())
         self.assertEqual(page.counter.text, "19")
 
+
+    def test_the_share_card_is_its_own_paper_and_shows_only_what_was_chosen(self):
+        import page_kaoyan
+        from PySide6.QtGui import QPainter
+        from i18n import app_name, t
+        page = self.page
+        page.select_section("landing")
+        page.land_school.setText("北京某大学")
+        page.land_major.setText("教育学原理")
+        page.land()
+        self.settle()
+        self.assertEqual([page.share_palette.itemData(index) for index in range(page.share_palette.count())], ["light", "dark"])
+        page.share_line_on.setChecked(True)
+        page.share_line.setText("春天见")
+        drawn = []
+        original = QPainter.drawText
+
+        def record(painter, *args):
+            drawn.extend(arg for arg in args if isinstance(arg, str))
+            return original(painter, *args)
+
+        with patch.object(QPainter, "drawText", record):
+            self.theme.use("dark")
+            dark = page.card_image()
+            self.theme.use("light")
+            light = page.card_image()
+        self.theme.use("dark")
+        self.assertEqual((dark.width(), dark.height()), (page_kaoyan.CARD_W, page_kaoyan.CARD_H))
+        self.assertTrue(dark == light)  # The same card whichever palette the app is in.
+        shown = set(drawn)
+        self.assertTrue({"北京某大学", "教育学原理", t("\u201c{words}\u201d", words="春天见")} <= shown)
+        allowed = {t("Ashore"), "北京某大学", "教育学原理", t("\u201c{words}\u201d", words="春天见"), app_name(),
+                   page_kaoyan.long_date(logic.today()), *(t(title) for _, title in logic.STAGES)}
+        self.assertEqual(shown - allowed, set())  # Nothing else, so never a file name.
+        # Unticked, the school, the major and the line are left off.
+        drawn.clear()
+        page.share_school_on.setChecked(False)
+        page.share_line_on.setChecked(False)
+        with patch.object(QPainter, "drawText", record):
+            page.card_image()
+        self.assertFalse({"北京某大学", "教育学原理"} & set(drawn))
+        self.assertFalse([text for text in drawn if "春天见" in text])
+        page.do_unland()
 
 if __name__ == "__main__":
     unittest.main()

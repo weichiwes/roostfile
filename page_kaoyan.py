@@ -495,58 +495,170 @@ class ShelfList(QListWidget):
 
 # ---------------------------------------------------------------- the share card
 
-def render_share_card(portrait, school, day, palette_name):
-    """The ashore card: Roo with her hat, the word, an optional line the person typed, and the date. Nothing else."""
-    colors = theme.PALETTES.get(palette_name, theme.DARK)
+# The card is painted on a phone-sized canvas of CARD_W / SHARE_SCALE logical pixels, so the
+# app's type scale (12/13/14/16/20/28/88) and 8px grid apply as they are.
+SHARE_SCALE = 2
+SHARE_MARGIN = 32
+# Its own colours, never the app's: a shared card looks the same whoever saved it. Warm cream
+# paper with an orange accent by default; "dark" is the same card at night, for those who choose it.
+SHARE_PALETTES = {
+    "light": {"BG": "#F6EEDF", "CARD": "#FFFAF1", "TEXT": "#2B2118", "TEXT_2": "#6E5E4B", "TEXT_3": "#94836E",
+              "HAIRLINE": "#E6D8C0", "ORANGE": "#E0662A", "ORANGE_INK": "#B4501C", "MOSS": "#2F6B46", "ON_DOT": "#FFFFFF"},
+    "dark": {"BG": "#1E1912", "CARD": "#29221A", "TEXT": "#F6EEDF", "TEXT_2": "#CDBFA9", "TEXT_3": "#9C8D78",
+             "HAIRLINE": "#3A3126", "ORANGE": "#F08A4B", "ORANGE_INK": "#F4A270", "MOSS": "#A8D5B5", "ON_DOT": "#1E1912"},
+}
+SHARE_CONFETTI = ("#E5675E", "#E9C46A", "#8EC5E8", "#F2A7C3", "#B9A3F0")  # Bright on either paper.
+
+
+def share_font(size, bold=False):
+    """The card's type: the app's font, figures of one width so dates and numbers sit evenly."""
+    result = fun.font(size, bold)
+    try:
+        from PySide6.QtGui import QFont
+        result.setFeature(QFont.Tag("tnum"), 1)
+    except Exception:
+        pass
+    return result
+
+
+def paint_share_stages(p, rect, colors):
+    """The five stops of the season, every one ticked, the last one the orange "now"."""
+    p.save()
+    stops = logic.STAGES
+    slot = rect.width() / len(stops)
+    dot_y = rect.top() + 24
+    p.setPen(QPen(QColor(colors["MOSS"]), 2, Qt.SolidLine, Qt.RoundCap))
+    p.drawLine(QPointF(rect.left() + slot / 2, dot_y), QPointF(rect.right() - slot / 2, dot_y))
+    for index, (_, title) in enumerate(stops):
+        center = QPointF(rect.left() + slot * (index + .5), dot_y)
+        last = index == len(stops) - 1
+        p.setPen(Qt.NoPen)
+        if last:
+            halo = QColor(colors["ORANGE"])
+            halo.setAlphaF(.22)
+            p.setBrush(halo)
+            p.drawEllipse(center, 13, 13)
+        p.setBrush(QColor(colors["ORANGE"] if last else colors["MOSS"]))
+        p.drawEllipse(center, 8, 8)
+        tick = QPainterPath()
+        tick.moveTo(center + QPointF(-3.5, 0))
+        tick.lineTo(center + QPointF(-1, 2.5))
+        tick.lineTo(center + QPointF(3.5, -2.5))
+        p.setPen(QPen(QColor(colors["ON_DOT"]), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(tick)
+        p.setFont(share_font(12, bold=last))
+        p.setPen(QColor(colors["ORANGE_INK"] if last else colors["TEXT_2"]))
+        label = QRectF(center.x() - slot / 2, dot_y + 16, slot, 16)
+        p.drawText(label, Qt.AlignHCenter | Qt.AlignTop, p.fontMetrics().elidedText(t(title), Qt.ElideRight, int(slot - 4)))
+    p.restore()
+
+
+def render_share_card(portrait, day, school="", major="", line="", palette_name="light"):
+    """The ashore card: Roo with her hat, the big word, the school and major if shown, the date,
+    the five stops all ticked, and an optional line the person typed. Nothing else, never a file."""
+    colors = SHARE_PALETTES.get(palette_name, SHARE_PALETTES["light"])
+    width, height, margin = CARD_W / SHARE_SCALE, CARD_H / SHARE_SCALE, SHARE_MARGIN
     image = QImage(CARD_W, CARD_H, QImage.Format_ARGB32_Premultiplied)
     image.fill(QColor(colors["BG"]))
     p = QPainter(image)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.TextAntialiasing)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
-    panel = QRectF(60, 60, CARD_W - 120, CARD_H - 120)
-    path = QPainterPath()
-    path.addRoundedRect(panel, 48, 48)
-    p.fillPath(path, QColor(colors["CARD"]))
-    # Confetti dots in the playful colours, fixed so the card is the same every time.
-    for index in range(46):
-        x = 100 + (index * 173) % (CARD_W - 200)
-        y = 110 + (index * 97) % 430
-        color = QColor(colors[("FUN_RED", "FUN_GOLD", "FUN_SKY", "FUN_PINK", "FUN_VIOLET")[index % 5]])
-        color.setAlphaF(.55)
-        p.setPen(Qt.NoPen)
+    p.scale(SHARE_SCALE, SHARE_SCALE)
+    # A low orange sun behind Roo, and confetti at the edges, fixed so the card is the same every time.
+    sun = QColor(colors["ORANGE"])
+    sun.setAlphaF(.13)
+    p.setPen(Qt.NoPen)
+    p.setBrush(sun)
+    p.drawEllipse(QPointF(width / 2, 200), 136, 136)
+    from random import Random
+    scatter = Random(7)
+    for index in range(28):
+        reach = scatter.uniform(0, 88)
+        x = margin + reach if index % 2 == 0 else width - margin - reach
+        y = 32 + scatter.uniform(0, 288)
+        color = QColor(SHARE_CONFETTI[index % 5])
+        color.setAlphaF(.75)
+        p.save()
+        p.translate(x, y)
+        p.rotate(scatter.uniform(-60, 60))
         p.setBrush(color)
-        p.drawRoundedRect(QRectF(x, y, 14, 8), 3, 3)
+        p.drawRoundedRect(QRectF(-5, -2.5, 10, 5), 1.5, 1.5)
+        p.restore()
+    roo_bottom = 340
     if portrait is not None and not portrait.isNull():
-        scaled = portrait.scaledToHeight(620, Qt.SmoothTransformation)
-        p.drawImage(QPointF((CARD_W - scaled.width()) / 2, 220), scaled)
+        scaled = portrait.scaledToHeight(int(300 * SHARE_SCALE), Qt.SmoothTransformation)
+        size = QSize(scaled.width() // SHARE_SCALE, scaled.height() // SHARE_SCALE)
+        p.drawImage(QRectF((width - size.width()) / 2, roo_bottom - size.height(), size.width(), size.height()), scaled)
     else:  # Without Roo's picture, a mortarboard stands in.
         p.setBrush(QColor(colors["TEXT"]))
         cap = QPainterPath()
-        cx, cy = CARD_W / 2, 470
-        cap.moveTo(cx - 190, cy)
-        cap.lineTo(cx, cy - 90)
-        cap.lineTo(cx + 190, cy)
-        cap.lineTo(cx, cy + 90)
+        cx, cy = width / 2, 200
+        cap.moveTo(cx - 96, cy)
+        cap.lineTo(cx, cy - 44)
+        cap.lineTo(cx + 96, cy)
+        cap.lineTo(cx, cy + 44)
         cap.closeSubpath()
         p.drawPath(cap)
-        p.drawRoundedRect(QRectF(cx - 110, cy + 30, 220, 110), 30, 30)
-        p.setPen(QPen(QColor(colors["FUN_GOLD"]), 8, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(cx + 150, cy + 10), QPointF(cx + 150, cy + 150))
-    p.setPen(QColor(colors["FUN_RED"]))
-    p.setFont(fun.font(170, bold=True))
-    p.drawText(QRectF(0, 880, CARD_W, 240), Qt.AlignCenter, t("Ashore"))
+        p.drawRoundedRect(QRectF(cx - 56, cy + 16, 112, 56), 16, 16)
+        p.setPen(QPen(QColor(colors["ORANGE"]), 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx + 76, cy + 4), QPointF(cx + 76, cy + 76))
+    # The words, as one block centred between Roo and the stops.
+    text_w = width - margin * 2
+    word = QFontMetrics(share_font(88, True))
+    school_m, major_m, date_m, line_m = (QFontMetrics(share_font(size, bold)) for size, bold in ((20, True), (16, False), (14, False), (16, False)))
+    flags = Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap
+    quote = t("“{words}”", words=line) if line else ""
+    quote_h = line_m.boundingRect(0, 0, int(text_w), 1000, flags, quote).height() if quote else 0
+    block = (word.height() + (8 + school_m.height() if school else 0) + (4 + major_m.height() if major else 0)
+             + 16 + date_m.height() + 12 + (16 + quote_h if quote else 0))
+    stops_top = height - 152
+    y = roo_bottom + max(0, (stops_top - roo_bottom - block) / 2)
+    p.setFont(share_font(88, True))
+    p.setPen(QColor(colors["ORANGE"]))
+    p.drawText(QRectF(0, y, width, word.height()), Qt.AlignCenter, t("Ashore"))
+    fun.draw_stamp(p, QPointF(width - margin - 36, y + word.height() * .66), t("Ashore"), QColor(colors["ORANGE_INK"]), 13, -14, .9)
+    y += word.height()
     if school:
-        p.setFont(fun.font(48))
+        p.setFont(share_font(20, True))
         p.setPen(QColor(colors["TEXT"]))
-        p.drawText(QRectF(110, 1130, CARD_W - 220, 160), Qt.AlignCenter | Qt.TextWordWrap, school)
-    p.setFont(fun.font(34))
+        p.drawText(QRectF(margin, y + 8, text_w, school_m.height()), Qt.AlignCenter, school_m.elidedText(school, Qt.ElideRight, int(text_w)))
+        y += 8 + school_m.height()
+    if major:
+        p.setFont(share_font(16))
+        p.setPen(QColor(colors["TEXT_2"]))
+        p.drawText(QRectF(margin, y + 4, text_w, major_m.height()), Qt.AlignCenter, major_m.elidedText(major, Qt.ElideRight, int(text_w)))
+        y += 4 + major_m.height()
+    when = long_date(day)
+    pill_w = date_m.horizontalAdvance(when) + 32
+    pill = QRectF((width - pill_w) / 2, y + 16, pill_w, date_m.height() + 12)
+    p.setPen(QPen(QColor(colors["HAIRLINE"]), 1))
+    p.setBrush(QColor(colors["CARD"]))
+    p.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+    p.setFont(share_font(14))
     p.setPen(QColor(colors["TEXT_2"]))
-    p.drawText(QRectF(0, 1320, CARD_W, 60), Qt.AlignCenter, long_date(day))
-    fun.draw_stamp(p, QPointF(CARD_W - 230, 1430), t("Ashore"), QColor(colors["FUN_RED"]), 30, -14, .85)
-    p.setFont(fun.font(22))
+    p.drawText(pill, Qt.AlignCenter, when)
+    y = pill.bottom()
+    if quote:
+        p.setFont(share_font(16))
+        p.setPen(QColor(colors["TEXT"]))
+        p.drawText(QRectF(margin, y + 16, text_w, quote_h + 2), flags, quote)
+    # The five stops on a card, then the app's name as a small signature.
+    strip = QRectF(margin, stops_top + 24, text_w, 64)
+    p.setPen(QPen(QColor(colors["HAIRLINE"]), 1))
+    p.setBrush(QColor(colors["CARD"]))
+    p.drawRoundedRect(strip, theme.RADIUS, theme.RADIUS)
+    paint_share_stages(p, strip.adjusted(8, 0, -8, 0), colors)
+    p.setFont(share_font(13, True))
+    name = app_name()
+    name_w = p.fontMetrics().horizontalAdvance(name)
+    left = (width - name_w - 14) / 2
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(colors["ORANGE"]))
+    p.drawRoundedRect(QRectF(left, height - 40 + 5, 8, 8), 2, 2)
     p.setPen(QColor(colors["TEXT_3"]))
-    p.drawText(QRectF(0, CARD_H - 120, CARD_W, 40), Qt.AlignCenter, app_name())
+    p.drawText(QRectF(left + 14, height - 40, name_w + 4, 18), Qt.AlignLeft | Qt.AlignVCenter, name)
     p.end()
     return image
 
@@ -1444,9 +1556,13 @@ class Page(StudyPage):
         options = QVBoxLayout()
         options.setSpacing(8)
         options.addWidget(_label(t("Share card"), "kyTitle"))
-        explain = _label(t("Only what you choose goes on it: the word, Roo with her hat, the date, and a line of your own if you like."), "kyNote")
+        explain = _label(t("Only what you choose goes on it: the word, Roo with her hat, your school, the date, and a line of your own if you like."), "kyNote")
         explain.setWordWrap(True)
         options.addWidget(explain)
+        self.share_school_on = QCheckBox(t("Show my school and major"))
+        self.share_school_on.setChecked(True)
+        self.share_school_on.toggled.connect(self.update_preview)
+        options.addWidget(self.share_school_on)
         self.share_line_on = QCheckBox(t("Add a line of my own"))
         self.share_line = QLineEdit()
         self.share_line.setPlaceholderText(t("Such as See you in spring"))
@@ -1456,7 +1572,7 @@ class Page(StudyPage):
         options.addWidget(self.share_line)
         self.share_palette = QComboBox()
         self.share_palette.setObjectName("kyPick")
-        for key, title in (("current", "Like the app"), ("light", "Light"), ("dark", "Dark")):
+        for key, title in (("light", "Light"), ("dark", "Dark")):  # Never "like the app": a shared card looks the same for everyone.
             self.share_palette.addItem(t(title), key)
         self.share_palette.currentIndexChanged.connect(self.update_preview)
         options.addWidget(self.share_palette)
@@ -1477,8 +1593,6 @@ class Page(StudyPage):
             self.land_title.setText(t("You made it ashore!"))
             where = " · ".join(part for part in (landed.get("school"), landed.get("major")) if part)
             self.land_text.setText(t("Marked on {day}.", day=long_date(logic._day(landed["date"]))) + (f" {where}" if where else ""))
-            if not self.share_line.text() and landed.get("school"):
-                self.share_line.setText(landed["school"])
             self.update_preview()
         else:
             self.land_title.setText(t("Got your offer?"))
@@ -1495,10 +1609,11 @@ class Page(StudyPage):
 
     def card_image(self):
         landed = self.setup.get("landed") or {}
-        palette = self.share_palette.currentData()
-        palette = theme.name if palette == "current" else palette
+        shown = self.share_school_on.isChecked()
         line = self.share_line.text().strip()[:40] if self.share_line_on.isChecked() else ""
-        return render_share_card(self.portrait(), line, logic._day(landed.get("date")) or logic.today(), palette)
+        return render_share_card(self.portrait(), logic._day(landed.get("date")) or logic.today(),
+                                 (landed.get("school") or "").strip() if shown else "", (landed.get("major") or "").strip() if shown else "",
+                                 line, self.share_palette.currentData())
 
     def update_preview(self, *_):
         if not self.setup.get("landed"):
