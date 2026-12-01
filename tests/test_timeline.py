@@ -1059,11 +1059,86 @@ class PageTests(unittest.TestCase):
             self.assertLessEqual(hint.mapTo(self.page.scroll.viewport(), hint.rect().topRight()).x(), room, (width, palette, side))
             for chip in self.page.empty.findChildren(QPushButton):
                 self.assertGreaterEqual(chip.height(), chip.sizeHint().height(), chip.text())
-        self.page.add_route("cet")
+        # One choice of six is picked; the button that draws it is the page's only solid one.
+        page = self.page
+        import page_timeline as ui_page
+        self.assertTrue(page.found)
+        self.assertEqual([c.key for c in page.choices][:6], [title for title, _, _ in ui_page.CHOICES])
+        self.assertEqual([c.name.full for c in page.choices][:6], ["考研", "四六级", "考公考编", "期中期末", "求职", "毕业论文"])
+        checked = [c for c in page.choices if c.isChecked()]
+        self.assertEqual([c.key for c in checked], ["Postgraduate exam"])  # Its dates were found in the demo's files.
+        self.assertTrue(checked[0].found)
+        self.assertTrue(checked[0].note.full.startswith("已找到"), checked[0].note.full)
+        self.assertEqual(page.draw_button.text(), "画出考研线路")
+        self.assertEqual(self.primaries(), [page.draw_button])
+        self.assertEqual(page.blank_button.objectName(), "quiet")
+        # Empty, there is no countdown art and no export; only a quiet "import" up top.
+        self.assertFalse(page.countdown.isVisible())
+        self.assertFalse(page.more_button.isVisible())
+        self.assertFalse(page.add_button.isVisible())
+        self.assertTrue(page.import_button.isVisible())
+        self.assertEqual(page.import_button.objectName(), "quiet")
+        # Found dates: a heading with the count, one line on what "Add" does, then Add / Dismiss per date.
+        self.assertEqual(page.side_title.text(), f"资料里找到 {len(page.offers)} 个日期")
+        self.assertTrue(page.side_note.isVisible())
+        cards = page.cards.findChildren(ui_page.SuggestionCard)
+        self.assertEqual(len(cards), len(page.offers))
+        cet = next(card for card in cards if card.offer["preset"] == "cet" and card.offer["kind"] == "written")
+        self.assertEqual((cet.add_button.text(), cet.skip_button.text()), ("加入四六级线", "忽略"))
+        self.assertEqual(cet.findChild(ui_page.QLabel, "tlFound").text(), "四六级笔试")
+        for card in cards:
+            self.assertLessEqual(card.minimumSizeHint().width(), page.side_scroll.viewport().width() - 8, card.add_button.text())
+        # Picking another answer moves the tick and the button's words; a refresh keeps the pick.
+        other = next(c for c in page.choices if c.key == "CET-4/6")
+        other.click()
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["CET-4/6"])
+        self.assertEqual(page.draw_button.text(), "画出四六级线路")
+        page.refresh()
+        self.settle()
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["CET-4/6"])
+        page.draw_button.click()
         self.settle()
         self.assertFalse(self.page.empty.isVisible())
         self.assertEqual(self.page.routes[0]["preset"], "cet")
         self.assertEqual(self.page.countdown.value(), 13)
+        # With a route on the map: "Add route" is the one main action; templates and export wait behind "...".
+        self.assertEqual(self.primaries(), [page.add_button])
+        self.assertTrue(page.more_button.isVisible())
+        self.assertFalse(page.import_button.isVisible())
+        texts = [action.text() for action in page.more_menu().actions() if action.text()]
+        for text in ("模板…", "导入模板…", "存为图片…", "导出到日历（.ics）…", "复制为 Markdown"):
+            self.assertIn(text, texts)
+
+    def primaries(self):
+        from PySide6.QtWidgets import QPushButton
+        return [button for button in self.page.findChildren(QPushButton) if button.objectName() == "primary" and button.isVisible()]
+
+    def test_empty_state_blank_route_and_hidden_templates(self):
+        import page_timeline as ui_page
+        core = self.window.core
+        for key in ("guokao", "shengkao", "qimo"):
+            logic.set_hidden(core, key)
+        self.window.open_module("timeline")
+        self.settle()
+        page = self.page
+        keys = [c.key for c in page.choices]
+        self.assertNotIn("Midterms and finals", keys)  # Its only template was hidden.
+        civil = next(c for c in page.choices if c.key == "Civil service and public jobs")
+        self.assertEqual(civil.tpl["builtin"], "xuandiao")  # The group falls back to a template that is still shown.
+        civil.click()
+        self.assertEqual(page.draw_button.text(), "画出选调生线路")
+        # The person's own template is an answer too, after the six.
+        logic.save_template(core, {"id": "", "builtin": "", "preset": "blank", "name": "我的模板", "color": "", "year": "",
+                                   "note": "", "made": "", "stations": [{"name": "开始", "kind": "custom"}]})
+        page.refresh()
+        self.settle()
+        self.assertEqual(page.choices[-1].name.full, "我的模板")
+        self.assertEqual(page.choices[-1].note.full, "1 站")
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["Civil service and public jobs"])
+        with patch.object(ui_page.QInputDialog, "getText", return_value=("我的线", True)):
+            page.blank_button.click()
+        self.settle()
+        self.assertEqual([(r["name"], r["stations"]) for r in page.routes], [("我的线", [])])
 
 
 if __name__ == "__main__":
