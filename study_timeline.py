@@ -97,7 +97,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical and background check"),
     ]},
-    "shengkao": {"name": "Provincial civil service exam", "color": theme.DARK["FUN_GOLD"], "year": "", "note": "", "stations": [
+    "shengkao": {"name": "Provincial civil service exam", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -107,7 +107,7 @@ BUILTINS = {
         _st("review", "Qualification review"),
         _st("interview", "Interview"),
     ]},
-    "xuandiao": {"name": "Xuandiao graduates", "color": theme.DARK["FUN_PINK"], "year": "", "note": "", "stations": [
+    "xuandiao": {"name": "Xuandiao graduates", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Provinces open in batches from September to March"),
         _st("reg", "Registration"),
         _st("review", "Qualification review"),
@@ -116,7 +116,7 @@ BUILTINS = {
         _st("assess", "Assessment"),
         _st("publicity", "Public notice period"),
     ]},
-    "shiye": {"name": "Public institutions", "color": theme.DARK["ACCENT"], "year": "", "note": "", "stations": [
+    "shiye": {"name": "Public institutions", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Joint exams are held about twice a year"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -125,7 +125,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical check"),
     ]},
-    "zhaopin": {"name": "Campus recruiting", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
+    "zhaopin": {"name": "Campus recruiting", "color": theme.DARK["FUN_PINK"], "year": "", "note": "", "stations": [
         _st("apply", "Online application"),
         _st("test", "Online test"),
         _st("interview1", "First interview"),
@@ -135,7 +135,7 @@ BUILTINS = {
         _st("reply", "Reply to offer"),
         _st("sign", "Sign agreement"),
     ]},
-    "lunwen": {"name": "Thesis", "color": theme.DARK["FUN_VIOLET"], "year": "", "note": "", "stations": [
+    "lunwen": {"name": "Thesis", "color": theme.DARK["ACCENT"], "year": "", "note": "", "stations": [
         _st("proposal", "Proposal"),
         _st("midterm", "Midterm check"),
         _st("check", "Similarity check"),

@@ -13,12 +13,12 @@ import re
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QDate, QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
+    QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
-    QToolTip, QVBoxLayout, QWidget,
+    QGridLayout, QToolTip, QVBoxLayout, QWidget,
 )
 
 import fun
@@ -830,60 +830,152 @@ class Poster(QWidget):
 
 # ---------------------------------------------------------------- suggestions
 
+class Elided(QLabel):
+    """One line of plain text that ends in an ellipsis when there is no room; then the whole text is the tooltip."""
+
+    def __init__(self, text="", name=""):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        if name:
+            self.setObjectName(name)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.full = ""
+        self.setText(text)
+
+    def setText(self, text):
+        self.full = text
+        self._elide()
+
+    def _elide(self):
+        shown = self.fontMetrics().elidedText(self.full, Qt.ElideRight, max(10, self.width()))
+        if shown != self.text():
+            super().setText(shown)
+        self.setToolTip(self.full if shown != self.full else "")
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.full) + 2, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(10, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._elide()
+
+
+PARTS = {"early": "Early", "mid": "Mid", "late": "Late"}
+
+
+class DateBlock(QWidget):
+    """A little tear-off calendar leaf: the month on an orange band, the day below. Grey once it has passed."""
+
+    def __init__(self, offer, on):
+        super().__init__()
+        self.setFixedSize(46, 50)
+        start = _date(offer["start"])
+        self.past = _date(offer["end"]) < on
+        self.band = t(MONTHS[start.month - 1]) if start.year == on.year else f"{start.year}.{start.month}"
+        self.day = t(PARTS[offer["fuzzy"]]) if offer.get("fuzzy") in PARTS else str(start.day)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        rect = QRectF(self.rect())
+        shape = QPainterPath()
+        shape.addRoundedRect(rect, 8, 8)
+        p.setClipPath(shape)
+        p.fillRect(rect, QColor(theme.RAISED))
+        band = QRectF(0, 0, rect.width(), 18)
+        p.fillRect(band, QColor(theme.HAIRLINE_STRONG if self.past else theme.SIGNAL_SOLID))
+        p.setPen(QColor(theme.TEXT_2 if self.past else theme.ON_SIGNAL))
+        p.setFont(fun.font(11, True))
+        p.drawText(band, Qt.AlignCenter, elide(self.band, p.font(), rect.width() - 4))
+        p.setPen(QColor(theme.TEXT_2 if self.past else theme.TEXT))
+        p.setFont(fun.font(18 if len(self.day) <= 2 else 13, True))
+        p.drawText(QRectF(0, 18, rect.width(), rect.height() - 18), Qt.AlignCenter, elide(self.day, p.font(), rect.width() - 4))
+
+
+GENERIC_KINDS = ("custom", "deadline", "expiry")
+
+
+def offer_title(offer):
+    """What the date is, in a few words: the line and the step ("Postgraduate exam" + "Preliminary exam"), else the document's own words."""
+    kind = offer["kind"]
+    if offer.get("route_name") and kind in logic.KIND_NAMES and kind not in GENERIC_KINDS:
+        return t("{route} {station}", route=t(offer["route_name"]), station=t(logic.KIND_NAMES[kind]))
+    return offer.get("label") or t(logic.KIND_NAMES.get(kind, "Exam"))
+
+
+def offer_action(offer, has_routes):
+    """The add button's words. Only "update" changes a date already on the map, so only it says so."""
+    route = t(offer["route_name"]) if offer["route_name"] else ""
+    if offer["mode"] == "update":
+        return t("Use this date")  # The card's title already names the line and the step.
+    if offer["mode"] in ("fill", "add", "new"):
+        return t("Add to {route} line", route=route)
+    return t("Add to a line") if has_routes else t("Add to {route} line", route=t("My dates"))
+
+
 class SuggestionCard(QFrame):
+    """A found date: its calendar leaf, what it is, where it came from, and Add / Dismiss."""
+
     def __init__(self, page, offer, on):
         super().__init__()
         self.page, self.offer = page, offer
         self.setObjectName("tlCard")
         self.setCursor(Qt.PointingHandCursor)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(5)
-        source = _label(t("Found in {file}:", file=Path(offer["file_name"]).stem), "caption")
-        source.setWordWrap(True)
-        layout.addWidget(source)
-        found = _label(f"{offer['label']} {offer['written']}".strip(), "tlFound")
+        self.setToolTip(t("Click to show the file, double-click to open it"))
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(10, 12, 10, 10)
+        outer.setSpacing(10)
+        outer.addWidget(DateBlock(offer, on), 0, Qt.AlignTop)
+        layout = QVBoxLayout()
+        layout.setSpacing(2)
+        outer.addLayout(layout, 1)
+        past = _date(offer["end"]) < on
+        found = _label(offer_title(offer), "tlFound")
         found.setWordWrap(True)
+        found.setProperty("past", past)
         layout.addWidget(found)
-        start = _date(offer["start"])
-        meta = full_date({"date_start": offer["start"], "date_end": offer["end"], "time": offer.get("time", ""),
-                          "end_time": offer.get("end_time", ""), "fuzzy": offer.get("fuzzy", "")})
-        notes = [meta]
+        layout.addWidget(Elided(t("From {file}", file=Path(offer["file_name"]).stem), "caption"))
+        notes = [full_date({"date_start": offer["start"], "date_end": offer["end"], "time": offer.get("time", ""),
+                            "end_time": offer.get("end_time", ""), "fuzzy": offer.get("fuzzy", "")})]
         if offer.get("year_guessed"):
             notes.append(t("year guessed"))
-        if _date(offer["end"]) < on:
+        if past:
             notes.append(t("already passed"))
         info = _label(" · ".join(notes), "caption")
         info.setWordWrap(True)
         layout.addWidget(info)
+        layout.addSpacing(6)
         row = QHBoxLayout()
-        row.setSpacing(6)
-        route = t(offer["route_name"]) if offer["route_name"] else ""
-        if offer["mode"] == "fill":
-            text = t("Fill in {route} · {station}", route=route, station=t(offer["station_name"]))
-        elif offer["mode"] == "update":
-            text = t("Update {route} · {station}", route=route, station=t(offer["station_name"]))
-        elif offer["mode"] == "add":
-            text = t("Add to {route} line", route=route)
-        elif offer["mode"] == "new":
-            text = t("Start a {route} line", route=route)
-        else:
-            text = t("Add to a line")
-        add = QPushButton(text)
+        row.setSpacing(4)
+        text = offer_action(offer, bool(page.routes))
+        add = QPushButton()
         add.setObjectName("tlAdd")
         add.setCursor(Qt.PointingHandCursor)
-        add.setToolTip(offer["sentence"])
+        add.ensurePolished()
+        shown = add.fontMetrics().elidedText(text, Qt.ElideRight, 100)  # The side panel is narrow; "Dismiss" stays beside it.
+        add.setText(shown.replace("&", "&&"))
+        if offer["mode"] == "update":
+            text = t("Update {route} · {station}", route=t(offer["route_name"]), station=t(offer["station_name"]))
+        add.setToolTip(offer["sentence"] if shown == text else f"{text}\n{offer['sentence']}")
         add.clicked.connect(lambda: page.accept_offer(offer, add))
-        row.addWidget(add, 1)
+        row.addWidget(add)
         skip = QPushButton(t("Dismiss"))
         skip.setObjectName("quiet")
         skip.setCursor(Qt.PointingHandCursor)
         skip.clicked.connect(lambda: page.dismiss_offer(offer))
         row.addWidget(skip)
+        row.addStretch()
         layout.addLayout(row)
-        if start is not None and _date(offer["end"]) < on:
-            for widget in (found,):
-                widget.setProperty("past", True)
+        self.add_button, self.skip_button = add, skip
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -892,6 +984,200 @@ class SuggestionCard(QFrame):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.page.host.open_file(self.offer["file_id"])
+
+
+# ---------------------------------------------------------------- the empty state: which exam?
+
+# The six things students prepare for, each drawn from the built-in templates. A group with
+# several (civil service) uses the one whose dates were found in the person's files, else the first.
+CHOICES = (
+    ("Postgraduate exam", ("kaoyan",), ("Registration", "Preliminary exam", "Second round")),
+    ("CET-4/6", ("cet",), ("Registration", "Speaking test", "Written exam")),
+    ("Civil service and public jobs", ("guokao", "shengkao", "xuandiao", "shiye"), ("Registration", "Written exam", "Interview")),
+    ("Midterms and finals", ("qimo",), ("Review week", "Exam", "Holiday begins")),
+    ("Job hunting", ("zhaopin",), ("Online application", "Interview", "Offer")),
+    ("Thesis", ("lunwen",), ("Proposal", "Similarity check", "Defense")),
+)
+
+
+def found_note(offers):
+    """The line under a choice whose dates were already found ("Found the Preliminary exam date")."""
+    first = offers[0]
+    if len(offers) > 1:
+        return t("Found {count} of its dates in your files", count=len(offers))
+    kind = first["kind"]
+    step = t(logic.KIND_NAMES[kind]) if kind in logic.KIND_NAMES and kind not in GENERIC_KINDS else first.get("label", "")
+    return t("Found the {station} date in your files", station=step)
+
+
+class Stripe(QWidget):
+    """The thin line across the top of a choice: the route's own colour, with two stations on it."""
+
+    def __init__(self, color):
+        super().__init__()
+        self.color = color
+        self.setFixedHeight(10)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color = color_of({"color": self.color})
+        y = self.height() / 2
+        p.setPen(QPen(color, 3, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(2, y), QPointF(self.width() - 2, y))
+        p.setPen(QPen(color, 1.6))
+        p.setBrush(QColor(theme.CARD))
+        for share in (.34, .68):
+            p.drawEllipse(QPointF(self.width() * share, y), 3.6, 3.6)
+
+
+class Tick(QWidget):
+    """A round mark that fills in when its choice is picked."""
+
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.setFixedSize(20, 20)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        circle = QRectF(1.5, 1.5, 17, 17)
+        if self.owner.isChecked():
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(circle)
+            p.setPen(QPen(QColor(theme.ON_ACCENT), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            path = QPainterPath(QPointF(6, 10.2))
+            path.lineTo(8.8, 13)
+            path.lineTo(14, 7.4)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        else:
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(circle)
+
+
+class RouteChoice(QPushButton):
+    """One answer to "which exam?": a card with the route's colour on top. Picking it does not add anything yet."""
+
+    def __init__(self, key, title, tpl, steps, found):
+        super().__init__()
+        self.key, self.tpl, self.found = key, tpl, found
+        self.setObjectName("tlChoice")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoDefault(False)
+        self.setAccessibleName(title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 12, 12)
+        layout.setSpacing(6)
+        self.stripe = Stripe(tpl["color"])
+        layout.addWidget(self.stripe)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.name = Elided(title, "tlChoiceName")
+        head.addWidget(self.name, 1)
+        self.tick = Tick(self)
+        head.addWidget(self.tick)
+        layout.addLayout(head)
+        self.note = Elided(found_note(found) if found else steps, "tlChoiceFound" if found else "caption")
+        layout.addWidget(self.note)
+        for child in (self.name, self.note):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.toggled.connect(lambda _on: self.tick.update())
+
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.layout().minimumSize()
+
+
+class RouteSketch(QWidget):
+    """A small picture of the chosen line as it would look today: passed stops filled, the next one orange."""
+
+    def __init__(self):
+        super().__init__()
+        self.tpl, self.on = None, date.today()
+        self.setFixedSize(440, 80)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def set_template(self, tpl, on):
+        self.tpl, self.on = tpl, on
+        self.update()
+
+    def stops(self):
+        """Up to five of the template's stations, always including the next dated one. ([names], next index, days)."""
+        stations = list(self.tpl["stations"]) if self.tpl else []
+        if not stations:
+            return [], None, None
+        ahead = next((i for i, s in enumerate(stations) if s.get("start") and _date(s["start"]) >= self.on), None)
+        count = min(5, len(stations))
+        picked = sorted({round(i * (len(stations) - 1) / max(1, count - 1)) for i in range(count)})
+        if ahead is not None and ahead not in picked:
+            nearest = min(picked, key=lambda i: (abs(i - ahead), i))
+            picked = sorted(set(picked) - {nearest} | {ahead})
+        names = [t(stations[i]["name"]) for i in picked]
+        if ahead is None:
+            return names, None, None
+        return names, picked.index(ahead), (_date(stations[ahead]["start"]) - self.on).days
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        names, ahead, days = self.stops()
+        color = color_of({"color": self.tpl["color"]}) if self.tpl else QColor(theme.ACCENT)
+        y, high = 48.0, 18.0
+        left, right = 36.0, self.width() - 36.0
+        count = max(len(names), 2)
+        step = (right - left) / (count - 1)
+        xs = [left + i * step for i in range(len(names))] or [left, right]
+        # A faint second line branching off the next stop: there is room for more routes.
+        branch = xs[ahead] if ahead is not None else xs[min(1, len(xs) - 1)]
+        faint = QColor(theme.TEXT_3)
+        p.setPen(QPen(faint, 2, Qt.DotLine, Qt.RoundCap))
+        p.drawLine(QPointF(branch - 30, y), QPointF(branch + 6, high))
+        p.drawLine(QPointF(branch + 6, high), QPointF(right + 10, high))
+        p.setBrush(QColor(theme.BG))
+        p.setPen(QPen(faint, 1.6))
+        for share in (.45, .8):
+            p.drawEllipse(QPointF(branch + 6 + (right - branch) * share, high), 4.5, 4.5)
+        p.setPen(QPen(color, 5, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(left - 16, y), QPointF(right + 12, y))
+        p.setFont(fun.font(12))
+        for i, x in enumerate(xs[:len(names)]):
+            passed = ahead is not None and i < ahead
+            if i == ahead:
+                glow = QColor(theme.SIGNAL_SOLID)
+                glow.setAlphaF(.22)
+                p.setPen(Qt.NoPen)
+                p.setBrush(glow)
+                p.drawEllipse(QPointF(x, y), 13, 13)
+                p.setBrush(QColor(theme.SIGNAL_SOLID))
+                p.setPen(QPen(QColor(theme.BG), 2))
+                p.drawEllipse(QPointF(x, y), 7.5, 7.5)
+            else:
+                p.setBrush(color if passed else QColor(theme.BG))
+                p.setPen(QPen(color, 2.4))
+                p.drawEllipse(QPointF(x, y), 6.5, 6.5)
+            p.setPen(QColor(theme.TEXT if i == ahead else theme.TEXT_3))
+            p.drawText(QRectF(x - step / 2 + 2, y + 13, step - 4, 18), Qt.AlignHCenter | Qt.AlignTop,
+                       elide(names[i], p.font(), step - 6))
+        if ahead is not None and days is not None:
+            text = t("Today") if days == 0 else t("{days} days", days=days)
+            p.setFont(fun.font(12, True))
+            width = QFontMetrics(p.font()).horizontalAdvance(text) + 18
+            pill = QRectF(xs[ahead] - width / 2, y - 38, width, 22)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.SIGNAL_SOLID))
+            p.drawRoundedRect(pill, 11, 11)
+            p.setPen(QColor(theme.ON_SIGNAL))
+            p.drawText(pill, Qt.AlignCenter, text)
 
 
 def _label(text, name=""):
@@ -908,16 +1194,24 @@ def style():
 QFrame#tlSide {{ background:{theme.BG}; border:none; }}
 QFrame#tlCard {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS}px; }}
 QFrame#tlCard:hover {{ background:{theme.CARD_HOVER}; border-color:{theme.HAIRLINE_STRONG}; }}
-QLabel#tlFound {{ font-size:14px; color:{theme.TEXT}; }}
+QLabel#tlFound {{ font-size:14px; font-weight:bold; color:{theme.TEXT}; }}
 QLabel#tlFound[past="true"] {{ color:{theme.TEXT_2}; }}
+QLabel#tlSideTitle {{ font-size:16px; font-weight:bold; color:{theme.TEXT}; }}
 QLabel#tlEmpty {{ font-size:14px; color:{theme.TEXT_2}; }}
 QLabel#tlHero {{ font-size:28px; font-weight:bold; color:{theme.TEXT}; }}
-QPushButton#tlAdd {{ background:{theme.RAISED if theme.is_light() else theme.BG}; border:none; border-radius:8px; color:{theme.ACCENT}; padding:6px 10px; text-align:left; }}
-QPushButton#tlAdd:hover {{ background:{theme.CARD_HOVER}; }}
-QPushButton#tlAdd:pressed {{ background:{theme.PRESSED}; padding:7px 10px 5px 11px; }}
-QPushButton#tlChip {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS_SMALL}px; padding:9px 16px; color:{theme.TEXT}; }}
-QPushButton#tlChip:hover {{ border-color:{theme.ACCENT}; background:{theme.SELECTED}; color:{theme.ACCENT}; }}
-QPushButton#tlChip:pressed {{ background:{theme.HAIRLINE}; padding:7px 14px 5px 14px; }}
+QFrame#tlEmptyFrame {{ background:transparent; border:1px dashed {theme.HAIRLINE_STRONG}; border-radius:{theme.RADIUS}px; }}
+QPushButton#tlAdd {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE_STRONG}; border-radius:8px; color:{theme.TEXT}; padding:4px 10px; }}
+QPushButton#tlAdd:hover {{ background:{theme.CARD_HOVER}; border-color:{theme.TEXT_3}; }}
+QPushButton#tlAdd:pressed {{ background:{theme.PRESSED}; padding:5px 10px 3px 10px; }}
+QFrame#tlCard QPushButton#quiet {{ padding:4px 8px; }}
+QPushButton#tlChoice {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:12px; padding:0; text-align:left; }}
+QPushButton#tlChoice:hover {{ background:{theme.CARD_HOVER}; border-color:{theme.HAIRLINE_STRONG}; }}
+QPushButton#tlChoice:checked {{ background:{theme.SELECTED}; border:2px solid {theme.ACCENT}; }}
+QPushButton#tlChoice:focus {{ border-color:{theme.FOCUS_RING}; }}
+QPushButton#tlChoice:checked:focus {{ border-color:{theme.ACCENT}; }}
+QLabel#tlChoiceName {{ font-size:14px; font-weight:bold; color:{theme.TEXT}; background:transparent; }}
+QLabel#tlChoiceFound {{ font-size:12px; font-weight:bold; color:{theme.ACCENT}; background:transparent; }}
+QPushButton#tlChoice QLabel#caption {{ background:transparent; }}
 QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
 QMenu::item:disabled {{ color:{theme.TEXT_3}; font-size:12px; padding-top:0px; }}
 QListWidget#tlStations {{ border:1px solid {theme.HAIRLINE}; border-radius:8px; padding:4px; }}
@@ -1439,31 +1733,34 @@ class Page(StudyPage):
         top.setSpacing(12)
         self.countdown = Countdown()
         top.addWidget(self.countdown, 1)
-        tools = QVBoxLayout()
+        top.addStretch()  # Takes the room only while the countdown is hidden, so the buttons stay on the right.
+        tools = QHBoxLayout()
         tools.setSpacing(6)
-        self.add_button = QPushButton(t("Add route"))
-        self.add_button.setObjectName("primary")
-        self.add_button.setCursor(Qt.PointingHandCursor)
-        self.add_button.clicked.connect(self.show_add_menu)
-        first = QHBoxLayout()
-        first.setSpacing(6)
-        first.addWidget(self.add_button)
-        self.templates_button = QPushButton(t("Templates"))
-        self.templates_button.setCursor(Qt.PointingHandCursor)
-        self.templates_button.clicked.connect(self.open_templates)
-        first.addWidget(self.templates_button)
-        tools.addLayout(first)
-        self.export_button = QPushButton(t("Export") + "  \u25be")
-        self.export_button.setCursor(Qt.PointingHandCursor)
-        self.export_button.clicked.connect(self.show_export_menu)
-        tools.addWidget(self.export_button)
         self.side_button = QPushButton("")
         self.side_button.setObjectName("quiet")
         self.side_button.setCursor(Qt.PointingHandCursor)
         self.side_button.clicked.connect(self.toggle_side)
         tools.addWidget(self.side_button)
-        tools.addStretch()
-        top.addLayout(tools)
+        self.add_button = QPushButton(t("Add route"))
+        self.add_button.setObjectName("primary")  # With routes on the map, the page's one main action.
+        self.add_button.setCursor(Qt.PointingHandCursor)
+        self.add_button.clicked.connect(self.show_add_menu)
+        tools.addWidget(self.add_button)
+        self.more_button = QPushButton("\u22ef")
+        self.more_button.setCursor(Qt.PointingHandCursor)
+        self.more_button.setToolTip(t("Templates and export"))
+        self.more_button.setAccessibleName(t("More"))
+        self.more_button.clicked.connect(self.show_more_menu)
+        tools.addWidget(self.more_button)
+        self.import_button = QPushButton(t("Import a template"))
+        self.import_button.setObjectName("quiet")  # The only thing up here while the map is empty.
+        self.import_button.setCursor(Qt.PointingHandCursor)
+        self.import_button.clicked.connect(self.choose_import)
+        tools.addWidget(self.import_button)
+        column = QVBoxLayout()
+        column.addLayout(tools)
+        column.addStretch()
+        top.addLayout(column)
         outer.addLayout(top)
         outer.addSpacing(8)
         body = QHBoxLayout()
@@ -1492,9 +1789,13 @@ class Page(StudyPage):
         self.side.setFixedWidth(292)
         side = QVBoxLayout(self.side)
         side.setContentsMargins(16, 8, 8, 8)
-        side.setSpacing(8)
-        self.side_title = _label("", "section")
+        side.setSpacing(2)
+        self.side_title = _label("", "tlSideTitle")
         side.addWidget(self.side_title)
+        self.side_note = _label(t("Nothing goes on a route until you press Add."), "caption")
+        self.side_note.setWordWrap(True)
+        side.addWidget(self.side_note)
+        side.addSpacing(8)
         self.side_scroll = QScrollArea()
         self.side_scroll.setWidgetResizable(True)
         self.side_scroll.setFrameShape(QFrame.NoFrame)
@@ -1514,21 +1815,67 @@ class Page(StudyPage):
         self.setAcceptDrops(True)
         self.manager = None
         self.seen_offers = set()
+        self.scroll.installEventFilter(self)  # Any change in the room there is (side panel, countdown, window) re-fits.
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll and event.type() == QEvent.Resize:
+            self.fit()
+        return super().eventFilter(watched, event)
 
     def _empty_state(self):
+        """No routes yet: "which exam?", six answers to pick from, and one button that draws the line."""
         box = QWidget()
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(24, 40, 24, 24)
-        layout.setSpacing(12)
+        outer = QVBoxLayout(box)
+        outer.setContentsMargins(0, 0, 16, 16)
+        frame = QFrame()
+        frame.setObjectName("tlEmptyFrame")
+        outer.addWidget(frame)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+        self.sketch = RouteSketch()
+        layout.addWidget(self.sketch, 0, Qt.AlignHCenter)
+        layout.addSpacing(10)
         title = _label(t("Which exam are you preparing for?"), "tlHero")  # A question, so the next step is obvious.
-        layout.addWidget(title)
-        hint = _label(t("Pick one, and it becomes a line with its usual stations. Dates can be changed, and you can pick several."), "tlEmpty")
+        layout.addWidget(title, 0, Qt.AlignHCenter)
+        layout.addSpacing(8)
+        hint = _label(t("Pick one to draw a line with its usual stations. Dates can be changed later."), "tlEmpty")
         hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignHCenter)
         self.empty_hint = hint  # Sized to the room there is in fit(): a wrapped label cannot work out its own height.
-        layout.addWidget(hint)
-        self.chip_box = QVBoxLayout()
-        self.chip_box.setSpacing(8)
-        layout.addLayout(self.chip_box)
+        layout.addWidget(hint, 0, Qt.AlignHCenter)
+        layout.addSpacing(18)
+        self.choice_box = QWidget()
+        self.choice_grid = QGridLayout(self.choice_box)
+        self.choice_grid.setContentsMargins(0, 0, 0, 0)
+        self.choice_grid.setSpacing(12)
+        layout.addWidget(self.choice_box, 0, Qt.AlignHCenter)
+        self.choice_group = QButtonGroup(box)
+        self.choice_group.setExclusive(True)
+        self.choices = []
+        self.picked = None  # The choice the person clicked; until then the one with found dates is preselected.
+        self.choice_columns = 0
+        layout.addSpacing(24)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch()
+        self.draw_button = QPushButton(t("Draw the line"))
+        self.draw_button.setObjectName("primary")  # The page's one main action while it is empty.
+        self.draw_button.setCursor(Qt.PointingHandCursor)
+        self.draw_button.setAutoDefault(False)
+        self.draw_button.clicked.connect(self.draw_choice)
+        buttons.addWidget(self.draw_button)
+        self.blank_button = QPushButton(t("Start from a blank route"))
+        self.blank_button.setObjectName("quiet")
+        self.blank_button.setCursor(Qt.PointingHandCursor)
+        self.blank_button.setAutoDefault(False)
+        self.blank_button.clicked.connect(lambda: self.add_route("blank"))
+        buttons.addWidget(self.blank_button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+        layout.addStretch(1)
+        self.empty_frame = frame
         return box
 
     def style_scroll(self):
@@ -1541,35 +1888,69 @@ class Page(StudyPage):
         self.setStyleSheet(style())
         self.style_scroll()
         self.show_offers()  # Cards are rebuilt in the new palette (without the fade-in).
-        if not self.routes:
-            self.fill_chips()
+        for widget in self.empty.findChildren(QWidget):
+            widget.update()  # The painted parts read the palette when they paint.
         self.fit()
         self.map.update()
         self.countdown.update()
 
-    def fill_chips(self):
-        """The person's templates first, then the built-ins they have not hidden."""
-        while self.chip_box.count():
-            row = self.chip_box.takeAt(0).layout()
-            while row is not None and row.count():
-                widget = row.takeAt(0).widget()
-                if widget is not None:
-                    widget.setParent(None)
-                    widget.deleteLater()
-        row = None
-        for index, tpl in enumerate(logic.templates(self.host.core, include_hidden=False)):
-            if index % 5 == 0:
-                row = QHBoxLayout()
-                row.setSpacing(8)
-                self.chip_box.addLayout(row)
-            chip = QPushButton(t(tpl["name"]))
-            chip.setObjectName("tlChip")
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.clicked.connect(lambda _=False, chosen=tpl: self.add_route(chosen))
-            row.addWidget(chip)
-            chip.show()  # At once: a child added to a shown page appears only later, and is left out of the size until then.
-        for index in range(self.chip_box.count()):
-            self.chip_box.itemAt(index).layout().addStretch()
+    def choice_list(self):
+        """(key, title, template, steps, found offers) for each answer to "which exam?", in order.
+
+        The six built-in answers come first, then the person's own templates. A built-in the
+        person hid is skipped; a group falls back to the next of its templates they kept.
+        """
+        found = logic.templates(self.host.core, include_hidden=False)
+        shown = {tpl["builtin"]: tpl for tpl in found if tpl["builtin"]}
+        upcoming = [offer for offer in self.offers if offer["end"] >= self.on.isoformat()]
+        result = []
+        for title, keys, steps in CHOICES:
+            usable = [key for key in keys if key in shown]
+            if not usable:
+                continue
+            dated = {key: [offer for offer in upcoming if offer.get("preset") == key] for key in usable}
+            key = next((key for key in usable if dated[key]), usable[0])
+            result.append((title, t(title), shown[key], " · ".join(t(step) for step in steps), dated[key]))
+        for tpl in found:
+            if not tpl["builtin"]:
+                count = len(tpl["stations"])
+                steps = t("1 station") if count == 1 else t("{count} stations", count=count)
+                result.append((tpl["id"], t(tpl["name"]), tpl, steps, []))
+        return result
+
+    def fill_options(self):
+        """Rebuilds the answers. The person's pick survives; otherwise the first one with found dates is picked."""
+        for choice in self.choices:
+            self.choice_group.removeButton(choice)
+            choice.hide()
+            choice.setParent(None)
+            choice.deleteLater()
+        self.choices = []
+        for key, title, tpl, steps, dated in self.choice_list():
+            choice = RouteChoice(key, title, tpl, steps, dated)
+            choice.toggled.connect(lambda on, chosen=choice: on and self._chosen(chosen))
+            choice.clicked.connect(lambda _=False, chosen=choice: setattr(self, "picked", chosen.key))
+            self.choice_group.addButton(choice)
+            self.choices.append(choice)
+        self.choice_columns = 0  # Placed in fit(), for the width there is.
+        pick = (next((c for c in self.choices if c.key == self.picked), None)
+                or next((c for c in self.choices if c.found), None)
+                or (self.choices[0] if self.choices else None))
+        if pick is not None:
+            pick.setChecked(True)
+            self._chosen(pick)
+        self.draw_button.setVisible(pick is not None)
+
+    def _chosen(self, choice):
+        self.draw_button.setText(t("Draw the {route} line", route=t(choice.tpl["name"])).replace("&", "&&"))
+        self.sketch.set_template(choice.tpl, self.on)
+
+    def draw_choice(self):
+        """Adds the picked answer's route, with its usual stations. Found dates still wait for "Add"."""
+        choice = self.choice_group.checkedButton()
+        if choice is None:
+            return None
+        return self.add_route(choice.tpl)
 
     # Data -----------------------------------------------------------
 
@@ -1578,14 +1959,18 @@ class Page(StudyPage):
         self.routes = logic.annotate(logic.routes(self.host.core), self.on)
         found = logic.next_stop(self.routes, self.on)
         self.countdown.set_state(found, self.routes, self.on)
-        self.map.setVisible(bool(self.routes))
-        self.empty.setVisible(not self.routes)
-        self.export_button.setEnabled(bool(self.routes))
-        if not self.routes:
-            self.fill_chips()
-        self.fit(found)
+        filled = bool(self.routes)
+        self.map.setVisible(filled)
+        self.empty.setVisible(not filled)
+        # Empty, the page asks one question: no countdown art, no export, only a quiet "import" up top.
+        for widget in (self.countdown, self.add_button, self.more_button):
+            widget.setVisible(filled)
+        self.import_button.setVisible(not filled)
         self.offers = logic.suggestions(self.host.core, self.routes, self.found, self.on) if self.found else []
+        if not filled:
+            self.fill_options()
         self.show_offers()
+        self.fit(found)
         if self.isVisible():
             self.scan_timer.start(0)
             self.maybe_cheer()
@@ -1596,7 +1981,10 @@ class Page(StudyPage):
         if found != self.found:
             self.found = found
             self.offers = logic.suggestions(self.host.core, self.routes, self.found, self.on)
+            if not self.routes:
+                self.fill_options()  # The answers whose dates were found get marked (and one picked).
             self.show_offers()
+            self.fit()
 
     def show_offers(self):
         while self.cards_layout.count():
@@ -1607,7 +1995,11 @@ class Page(StudyPage):
                 widget.setParent(None)
                 widget.deleteLater()
         count = len(self.offers)
-        self.side_title.setText(t("Dates found in your files") if count else t("Dates found in your files"))
+        if count:
+            self.side_title.setText(t("1 date found in your files") if count == 1 else t("{count} dates found in your files", count=count))
+        else:
+            self.side_title.setText(t("Dates found in your files"))
+        self.side_note.setVisible(bool(count))
         fresh = 0
         for offer in self.offers[:40]:
             card = SuggestionCard(self, offer, self.on)
@@ -1623,7 +2015,8 @@ class Page(StudyPage):
             self.cards_layout.addWidget(quiet)
         self.cards_layout.addStretch()
         self.side_button.setText(t("Hide found dates") if self.side_open else t("Found dates ({count})", count=count))
-        self.side.setVisible(self.side_open)
+        self.side_button.setVisible(bool(self.routes))
+        self.side.setVisible(self.side_open or not self.routes)  # Empty, the found dates are half the answer: always shown.
 
     def fade_in(self, widget, delay):
         """New cards drift in one after another; with reduced motion they are simply there."""
@@ -1679,19 +2072,47 @@ class Page(StudyPage):
         self.fit()
 
     def fit(self, found=None):
-        """The map, or the empty state, laid out for the width the scroll area has now."""
-        room = self.scroll.viewport().width()
+        """The map, or the empty state, laid out for the room the scroll area has now."""
         if self.routes:
+            room = self.scroll.viewport().width()
             self.map.set_routes(self.routes, self.on, found if found is not None else logic.next_stop(self.routes, self.on), max(400, room))
         else:
-            width = max(240, min(560, room - 48))
-            self.empty_hint.setFixedWidth(width)
-            self.empty_hint.setFixedHeight(self.empty_hint.heightForWidth(width))
-            self.empty.ensurePolished()
-            for chip in self.empty.findChildren(QPushButton):
-                chip.ensurePolished()  # Their padding comes from the stylesheet: measure them with it.
-            self.empty.setMinimumWidth(min(room, self.empty.layout().sizeHint().width()))
+            full, high = self.scroll.width(), self.scroll.height()
+            self.sketch.setVisible(True)
+            natural = self._fit_empty(full)
+            if natural > high - 8:
+                self.sketch.setVisible(False)  # A short window keeps the question and the answers, not the picture.
+                natural = self._fit_empty(full)
+            room = full
+            if natural > high - 8:  # Still taller: leave room for the scroll bar that will appear.
+                room = full - self.scroll.verticalScrollBar().sizeHint().width()
+                natural = self._fit_empty(room)
+            self.empty.setFixedSize(room, max(high - 8, natural))
         self.holder.adjustSize()
+
+    def _fit_empty(self, room):
+        """Sizes the empty state's parts for a width and returns the height it needs."""
+        inner = max(200, room - 16 - 42)  # The box's right margin, the frame's padding and border.
+        columns = 3 if inner >= 3 * 146 + 24 else 2 if inner >= 2 * 140 + 12 else 1
+        width = int(min(196, (inner - 12 * (columns - 1)) / columns))
+        if columns != self.choice_columns:
+            for index, choice in enumerate(self.choices):
+                self.choice_grid.addWidget(choice, index // columns, index % columns)
+            self.choice_columns = columns
+        self.empty.ensurePolished()  # Fonts and padding come from the stylesheet: measure with them.
+        for choice in self.choices:
+            choice.setFixedSize(width, choice.sizeHint().height())
+            choice.show()  # At once: a child added to a shown page appears only later, and is left out of the size until then.
+        self.sketch.setFixedWidth(int(min(440, inner)))
+        hint = min(560, inner)
+        self.empty_hint.setFixedWidth(hint)
+        self.empty_hint.setMinimumHeight(0)  # A label's height for a width never goes below its current minimum.
+        self.empty_hint.setMaximumHeight(16777215)
+        self.empty_hint.setFixedHeight(self.empty_hint.heightForWidth(hint))
+        for widget in (self.choice_box, self.empty_frame, self.empty):
+            widget.layout().invalidate()
+            widget.updateGeometry()  # Cached sizes would still count the picture after it was hidden.
+        return self.empty.layout().sizeHint().height()
 
     def _scrolled(self, value):
         self.map.view_left = float(value)
@@ -2071,12 +2492,24 @@ class Page(StudyPage):
 
     # Export ---------------------------------------------------------
 
-    def show_export_menu(self):
-        menu = self.export_menu()
-        menu.exec(self.export_button.mapToGlobal(self.export_button.rect().bottomLeft()))
+    def more_menu(self):
+        """What the "..." button holds: the template shelf, importing one, and every way to export."""
+        menu = QMenu(self)
+        menu.addAction(t("Templates...")).triggered.connect(self.open_templates)
+        menu.addAction(t("Import a template\u2026")).triggered.connect(self.choose_import)
+        menu.addSeparator()
+        self._export_actions(menu)
+        return menu
+
+    def show_more_menu(self):
+        self.more_menu().exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
 
     def export_menu(self):
         menu = QMenu(self)
+        self._export_actions(menu)
+        return menu
+
+    def _export_actions(self, menu):
         menu.addAction(t("Save as picture...")).triggered.connect(self.export_png)
         menu.addSeparator()
         menu.addAction(t("Add to a calendar (.ics)...")).triggered.connect(lambda: self.export_ics())
@@ -2087,7 +2520,6 @@ class Page(StudyPage):
         menu.addAction(t("Save as Markdown...")).triggered.connect(lambda: self.export_markdown())
         hint = menu.addAction(t("Notion, Obsidian, Feishu Docs, Yuque"))
         hint.setEnabled(False)
-        return menu
 
     def export_ics(self, route_list=None, folder=None):
         """Writes the routes (or one) as a calendar file. Returns (path, events, skipped) or None."""
@@ -2105,7 +2537,7 @@ class Page(StudyPage):
         if skipped:
             message += " " + t("{count} stations without an exact date were left out.", count=skipped)
         self.host.show_status(message, 8)
-        fun.float_text(self.export_button, t("Calendar ready"), color=theme.ACCENT, size=15)
+        fun.float_text(self.more_button, t("Calendar ready"), color=theme.ACCENT, size=15)
         return path, count, skipped
 
     def markdown(self):
@@ -2115,7 +2547,7 @@ class Page(StudyPage):
         from PySide6.QtGui import QGuiApplication
         QGuiApplication.clipboard().setText(self.markdown())
         self.host.show_status(t("Copied the route map as Markdown. Paste it into Notion, Obsidian, Feishu or Yuque."), 6)
-        fun.float_text(self.export_button, t("Copied"), color=theme.ACCENT, size=15)
+        fun.float_text(self.more_button, t("Copied"), color=theme.ACCENT, size=15)
 
     def export_markdown(self, folder=None):
         folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the Markdown file"))
@@ -2128,7 +2560,7 @@ class Page(StudyPage):
             self.host.show_status(t("Could not save the Markdown file."), 6)
             return None
         self.host.show_status(t("Saved {name}", name=path.name), 6)
-        fun.float_text(self.export_button, t("Saved"), color=theme.ACCENT, size=15)
+        fun.float_text(self.more_button, t("Saved"), color=theme.ACCENT, size=15)
         return path
 
     def export_png(self):
