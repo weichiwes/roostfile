@@ -454,7 +454,7 @@ class Badges(QWidget):
             self.hovers[index] = start + (target - start) * x
             self.update()
 
-        fun.tween(self, 140, step, curve=QEasingCurve.OutCubic)
+        fun.tween(self, theme.MOTION_FAST, step, curve=QEasingCurve.OutCubic)
 
     def mouseMoveEvent(self, event):
         index = self.tile_at(event.position())

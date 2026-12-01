@@ -18,7 +18,9 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 **Show the shape of what is coming.** Empty slots appear as dashed outlines of the deck rather than a blank page.
 
-**Motion serves browsing.** The deck moves between fan and row over about 290 ms, cards lift on hover and neighbours make room. Every control answers: buttons give under a press, the selected sidebar row's pill slides to the next one, pages cross-fade in about 160 ms, results fade in one after another, and confirmations rise from the bottom as a small pill. Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
+**Motion serves browsing.** Three speeds, as tokens in `theme.py`: `MOTION_FAST` (120 ms) for hover, press and a tick; `MOTION_BASE` (180 ms) for a page fading in or a pill sliding; `MOTION_SLOW` (280 ms) for the deck moving between fan and row, a panel opening, or the stage bar moving on a stop. Celebrations stay under `MOTION_CELEBRATE` (1.6 s). Pages use the tokens, not their own numbers. Position and size may overshoot a little; colour and opacity never do. Cards lift on hover and neighbours make room, buttons give under a press, results fade in one after another, and confirmations rise from the bottom as a small pill.
+
+**A finger as well as a mouse.** Settings has "Bigger buttons for a touch screen": the density tokens grow controls from 36 to 44 px and sidebar rows from 34 to 44. Anything that appears on hover also has a way in that needs no hover (a visible button or the … menu). Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
 
 **Only what this person uses.** Exam, application and thesis pages are modules, and a new archive has none. People add them from a library grouped by what they are doing, and removing one only hides it. The sidebar's sections fold, and the sidebar folds to an icon rail, so a person who uses three things sees three things.
 
