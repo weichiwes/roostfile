@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>首页 · 全部资料</title>
+<link rel="stylesheet" href="roost.css">
+<style>
+.nextup { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 12px 0 16px; margin-bottom: 8px; }
+.nextup .grow { flex: 1; color: var(--text-2); }
+.nextup b { color: var(--text); }
+.fan { position: relative; height: 352px; }
+.fc { position: absolute; left: 50%; top: 40px; width: 164px; height: 220px; margin-left: -82px; border-radius: 12px; background: var(--card); border: 1px solid var(--hairline); box-shadow: var(--shadow-2); overflow: hidden; display: flex; flex-direction: column; }
+.fc .cv { flex: 1; margin: 8px 8px 0; border-radius: 7px; background: var(--cover); border: 1px solid var(--cover-line); padding: 14px 12px; color: var(--cover-ink); position: relative; overflow: hidden; }
+.fc .cv i { display: block; height: 3px; border-radius: 2px; background: var(--cover-line); margin-top: 7px; }
+.fc .cv .tag { position: absolute; left: 10px; bottom: 10px; font-size: 9px; line-height: 14px; font-weight: 700; padding: 0 5px; border-radius: 4px; color: #fff; }
+.fc .cv h5 { font-size: 11px; line-height: 15px; margin-bottom: 4px; }
+.fc .nm { padding: 8px 12px 10px; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.fc.c0 { transform: none; top: 12px; width: 196px; height: 264px; margin-left: -98px; z-index: 9; box-shadow: var(--shadow-3); border: 2px solid var(--accent); }
+.fc.c0 .nm { color: var(--text); font-size: 13px; font-weight: 700; }
+.fc.c0 .cv h5 { font-size: 14px; line-height: 20px; margin: 10px 0 12px; }
+.fc.l1 { transform: translate(-148px, 16px) rotate(-7deg); z-index: 8; } .fc.r1 { transform: translate(148px, 16px) rotate(7deg); z-index: 8; }
+.fc.l2 { transform: translate(-278px, 42px) rotate(-14deg); z-index: 7; } .fc.r2 { transform: translate(278px, 42px) rotate(14deg); z-index: 7; }
+.fc.l3 { transform: translate(-392px, 80px) rotate(-21deg); z-index: 6; } .fc.r3 { transform: translate(392px, 80px) rotate(21deg); z-index: 6; }
+.fc.l2, .fc.r2 { filter: brightness(.985); } .fc.l3, .fc.r3 { filter: brightness(.97); }
+.pick { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 20px; margin: 0 auto 16px; width: 640px; position: relative; z-index: 10; border-radius: 14px; }
+.pick .grow { flex: 1; min-width: 0; }
+.pick .hint { font-size: 12px; color: var(--text-3); display: flex; gap: 6px; align-items: center; margin-right: 6px; }
+.sec { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.sec .more { margin-left: auto; color: var(--text-3); font-size: 13px; display: inline-flex; align-items: center; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.tile { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px; }
+.tile .grow { flex: 1; min-width: 0; }
+.tile .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style></head>
+<body data-page="all">
+<aside class="side"></aside>
+<main class="main">
+  <div class="top"></div>
+  <div class="page">
+    <div class="head">
+      <h1 class="t-page">继续使用</h1>
+      <span class="sub">最近用过的在中间 · 共 40 份</span>
+      <span class="sp"></span>
+      <div class="btn ghost sm">最近用过<i data-i="chev" style="transform:rotate(90deg)"></i></div>
+      <div class="seg"><span class="on"><i data-i="fan"></i>扇面</span><span><i data-i="grid"></i>网格</span><span><i data-i="rows"></i>列表</span></div>
+    </div>
+
+    <div class="card nextup">
+      <span class="chip signal">考研 · 18 天</span>
+      <span class="grow">今天还有 <b>2 件事</b>：打印准考证、考前踩点</span>
+      <div class="btn ghost sm">去考研冲刺<i data-i="chev"></i></div>
+    </div>
+
+    <div class="fan">
+      <div class="fc l3"><div class="cv"><h5>四六级报名通知</h5><i></i><i style="width:70%"></i><i style="width:85%"></i><span class="tag" style="background:#B23A31">PDF</span></div><div class="nm">2026年12月四六级考试报名通知.pdf</div></div>
+      <div class="fc r3"><div class="cv"><h5>历年复试分数线</h5><i></i><i></i><i style="width:60%"></i><span class="tag" style="background:#2F6B46">CSV</span></div><div class="nm">历年复试分数线.csv</div></div>
+      <div class="fc l2"><div class="cv" style="background:#C9D7E4"><h5 style="margin-top:44px;text-align:center">录用意向书</h5><span class="tag" style="background:#A23D6B">图片</span></div><div class="nm">录用意向书截图.png</div></div>
+      <div class="fc r2"><div class="cv"><h5>国考公告</h5><i></i><i style="width:80%"></i><i style="width:50%"></i><span class="tag" style="background:#B23A31">PDF</span></div><div class="nm">2027年度国考公务员公告.pdf</div></div>
+      <div class="fc l1"><div class="cv"><h5>个人简历</h5><i style="width:60%"></i><i></i><i style="width:75%"></i><i style="width:40%"></i><span class="tag" style="background:#B23A31">PDF</span></div><div class="nm">简历-字节.pdf</div></div>
+      <div class="fc r1"><div class="cv"><h5>肖四 · 2027 版</h5><i></i><i style="width:90%"></i><i style="width:65%"></i><span class="tag" style="background:#B23A31">PDF</span></div><div class="nm">肖四_2027版.pdf</div></div>
+      <div class="fc c0"><div class="cv"><span style="font-size:9px;color:#2F6B46;font-weight:700">DOCX</span><h5>第一章 绪论</h5><i></i><i style="width:92%"></i><i style="width:78%"></i><i style="width:88%"></i><i style="width:55%"></i><span class="tag" style="background:#23679A">文档</span></div><div class="nm">论文-终稿-导师改3.docx</div></div>
+    </div>
+
+    <div class="card pick">
+      <span class="ft" data-t="DOC" style="--tc:#23679A"></span>
+      <div class="grow"><b class="name">论文-终稿-导师改3.docx</b><div class="t-cap">文字文档 · 11 月 29 日用过 · 毕业论文 / 终稿</div></div>
+      <span class="hint"><kbd>←</kbd><kbd>→</kbd>换一份</span>
+      <div class="btn secondary sm"><i data-i="folder"></i>所在文件夹</div>
+      <div class="btn primary sm"><i data-i="open"></i>打开</div>
+    </div>
+
+    <div class="sec"><h2 class="t-title">刚收进来</h2><span class="t-cap">最近 7 天 · 2 份</span><span class="more">看全部<i data-i="chev"></i></span></div>
+    <div class="tiles">
+      <div class="card tile"><span class="ft" data-t="PDF" style="--tc:#B23A31"></span><div class="grow"><div class="name">准考证_2027.pdf</div><div class="t-cap">今天 09:12 · 来自微信</div></div></div>
+      <div class="card tile"><span class="ft" data-t="PDF" style="--tc:#B23A31"></span><div class="grow"><div class="name">肖四_2027版.pdf</div><div class="t-cap">昨天 · 来自百度网盘</div></div><span class="chip accent">最新版</span></div>
+      <div class="card tile" style="border-style:dashed;background:transparent;box-shadow:none;color:var(--text-3)"><i data-i="plus"></i><div class="grow"><div class="name" style="color:var(--text-2)">把文件拖到这里，或接入一个文件夹</div><div class="t-cap">微信、QQ、网盘在“软件协同”里一键接入</div></div></div>
+    </div>
+  </div>
+</main>
+<script src="shell.js"></script>
+</body></html>
