@@ -23,6 +23,34 @@ SPACE_HALF = 4
 FONT_CAPTION, FONT_META, FONT_BODY, FONT_TITLE, FONT_PAGE, FONT_HERO, FONT_DISPLAY = 12, 13, 14, 16, 20, 28, 88
 FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"]
 MONO_FAMILIES = ["Cascadia Code", "Consolas", "SF Mono", "Menlo", "Noto Sans Mono"]
+# Motion: three speeds for browsing and one for "you finished something". Pages use these, not
+# their own numbers. Position and size may overshoot a little (OutBack); colour and opacity never do.
+# fun.reduced() skips straight to the end whatever the speed.
+MOTION_FAST = 120  # Hover, press, a tick in a checkbox.
+MOTION_BASE = 180  # A page fading in, a segmented control or the sidebar pill sliding.
+MOTION_SLOW = 280  # Deck to row and back, a panel opening, the stage bar moving on a stop.
+MOTION_CELEBRATE = 1600  # The longest a celebration may run: a stamp, confetti, a number counting up.
+# Density: "pointer" for a mouse, "touch" for a finger (a touch laptop, later an iPad).
+# Controls grow from 36 to 44 and sidebar rows from 34 to 44; list rows are 44 either way.
+DENSITIES = ("pointer", "touch")
+SIZES = {
+    "pointer": {"CONTROL_HEIGHT": 36, "CONTROL_SMALL": 28, "NAV_ROW": 34, "LIST_ROW": 44},
+    "touch": {"CONTROL_HEIGHT": 44, "CONTROL_SMALL": 36, "NAV_ROW": 44, "LIST_ROW": 52},
+}
+DENSITY = "pointer"
+CONTROL_HEIGHT, CONTROL_SMALL, NAV_ROW, LIST_ROW = 36, 28, 34, 44
+
+
+def set_density(density) -> bool:
+    """Switches the size tokens to "pointer" or "touch". Returns whether anything changed; the caller restyles."""
+    global DENSITY
+    density = density if density in SIZES else "pointer"
+    if density == DENSITY:
+        return False
+    DENSITY = density
+    globals().update(SIZES[density])
+    return True
+
 
 # Each palette names every colour token. TEXT_3 keeps at least 4.5:1 on BG, CARD and
 # CARD_HOVER in both; tests/test_theme.py checks the contrast.
