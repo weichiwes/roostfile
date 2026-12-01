@@ -123,4 +123,5 @@ WORDS = {
     "{name} is {size}": "「{name}」有 {size}",
     "Calm archivist": "佛系存档人",
     "No hoarding, no all-nighters, no copies": "不囤、不熬夜、不重复",
+    "What kinds of files": "都是些什么文件",
 }

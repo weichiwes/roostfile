@@ -707,131 +707,200 @@ def _quiet(text, callback):
 
 # ---- The shared picture -----------------------------------------------------------------------------------
 
+# The picture has its own paper, never the app's palette: whoever saves it, friends see the same
+# warm cream sheet with an orange accent. The playful FUN_* colours stay (the deep ones that read on paper).
+PAPER = {**theme.LIGHT, "BG": "#F6EEDF", "CARD": "#FFFAF1", "RAISED": "#F1E6D2", "HAIRLINE": "#E6D8C0",
+         "HAIRLINE_STRONG": "#A8977F", "TEXT": "#2B2118", "TEXT_2": "#5E5040", "TEXT_3": "#7A6B58"}
+PAPER_ORANGE, PAPER_ORANGE_INK = "#E0662A", "#B4501C"  # The hero figure; the same orange deep enough for small type.
+CONFETTI = ("#E5675E", "#E9C46A", "#8EC5E8", "#F2A7C3", "#B9A3F0")
 
-class ShareSheet(QWidget):
-    """The whole report as one tall picture, laid out for a phone. Without names it shows numbers and badges only.
 
-    Each block draws itself from a top edge and says where it ended, so the picture
-    is measured once on a scratch image and then painted for real.
+class _Paper:
+    """Paints with the picture's own palette: every theme token is the paper one inside, and put back after.
+
+    Painting is synchronous, so nothing else on screen is drawn meanwhile."""
+
+    KEEP = ("name", "SHADOW_ALPHA", "FUN_COLORS")
+
+    def __enter__(self):
+        self.saved = {key: getattr(theme, key) for key in (*PAPER, *self.KEEP) if hasattr(theme, key)}
+        for key, value in PAPER.items():
+            setattr(theme, key, value)
+        theme.name = "light"
+        theme.SHADOW_ALPHA = theme.SHADOW_ALPHAS["light"]
+        theme.FUN_COLORS = (PAPER["ACCENT"], *(PAPER[key] for key in ("FUN_GOLD", "FUN_RED", "FUN_SKY", "FUN_PINK", "FUN_VIOLET")))
+        return self
+
+    def __exit__(self, *exc):
+        for key, value in self.saved.items():
+            setattr(theme, key, value)
+        return False
+
+
+def figure_font(size, bold=True):
+    """Display figures: bold, and all one width (tnum) so numbers line up."""
+    result = fun.font(size, bold)
+    try:
+        from PySide6.QtGui import QFont
+        result.setFeature(QFont.Tag("tnum"), 1)
+    except Exception:
+        pass
+    return result
+
+
+class ShareSheet:
+    """The whole report as one tall poster for a phone: the period, one big number, then a card per
+    chapter of the story under a numbered header, signed by Roo at the bottom. Without names it
+    shows numbers and badges only.
+
+    Each block draws itself from a top edge and says where it ended, so the picture is measured
+    once on a scratch image and then painted for real.
     """
 
-    PAD = 22.0
-    INNER = 22.0
-    GAP = 14.0
+    MARGIN = 24.0  # Paper to card.
+    PAD = 24.0  # Card to content.
+    GAP = 16.0  # Between cards.
+    HEAD = 40.0  # A card's numbered header and the space under it.
 
-    def __init__(self, report, names=False):
-        super().__init__()
-        self.setAttribute(Qt.WA_DontShowOnScreen)
+    def __init__(self, report, names=False, portrait=None):
         self.report = report
         self.names = names
-        self.blocks = self.build()
-        scratch = QImage(4, 4, QImage.Format_ARGB32)
-        p = QPainter(scratch)
-        self.heights = [paint(p, self.INNER, 0.0, self.inner_w) + 20 for _, paint in self.blocks]
-        p.end()
-        self.logical_h = self.PAD + 118 + sum(height + self.GAP for height in self.heights) + 46
-        self.resize(int(SHEET_W * SHEET_SCALE), int(self.logical_h * SHEET_SCALE))
+        self.portrait = portrait
+        with _Paper():
+            self.blocks = self.build()
+            scratch = QImage(4, 4, QImage.Format_ARGB32)
+            p = QPainter(scratch)
+            self.hero_h = self.hero(p, self.left, 0.0, self.inner_w)
+            self.heights = [paint(p, 0.0, 0.0, self.inner_w) for _, _, paint in self.blocks]
+            p.end()
+        self.cards_top = 160 + self.hero_h + 40
+        self.footer_top = self.cards_top + sum(self.PAD + self.HEAD + height + self.PAD + self.GAP for height in self.heights) + 16
+        self.logical_h = self.footer_top + 112
+
+    @property
+    def left(self):
+        return self.MARGIN + self.PAD
 
     @property
     def inner_w(self):
-        return SHEET_W - self.PAD * 2 - self.INNER * 2
+        return SHEET_W - self.left * 2
+
+    def size(self):
+        return int(SHEET_W * SHEET_SCALE), int(math.ceil(self.logical_h * SHEET_SCALE))
 
     def build(self):
+        """(title, accent token, painter) for each chapter, in reading order."""
         r = self.report
-        blocks = [(theme.FUN_GOLD, self.hero), (theme.ACCENT, self.sources), (theme.FUN_VIOLET, self.night)]
+        blocks = []
+        if r["types"]:
+            blocks.append((t("What kinds of files"), "FUN_RED", self.kinds))
+        blocks += [(t("Where they came from"), "ACCENT", self.sources), (t("Saved between midnight and 5 a.m."), "FUN_VIOLET", self.night)]
         if r["busiest"]:
-            blocks.append((theme.FUN_SKY, self.busiest))
-        blocks += [(theme.FUN_RED, self.family), (theme.FUN_GOLD, self.shelf), (theme.FUN_SKY, self.duplicates)]
+            blocks.append((t("Your busiest day"), "FUN_SKY", self.busiest))
+        blocks += [(t("The file you saved the most"), "FUN_RED", self.family), (t("Your shelf"), "FUN_GOLD", self.shelf),
+                   (t("Duplicate check-up"), "FUN_SKY", self.duplicates)]
         if r["badges"]:
-            blocks.append((theme.FUN_PINK, self.badges))
+            blocks.append((t("Your titles this time"), "FUN_PINK", self.badges))
         return blocks
 
     # Drawing helpers: each takes a top edge and returns the next one.
 
-    def text(self, p, x, y, width, text, size=16, color=None, gap=6.0):
-        p.setFont(fun.font(size))
+    def text(self, p, x, y, width, text, size=14, color=None, gap=8.0, bold=False):
+        p.setFont(fun.font(size, bold))
         p.setPen(QColor(color or theme.TEXT_2))
         flags = Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap
         box = p.fontMetrics().boundingRect(0, 0, int(width), 10_000, flags, text)
         p.drawText(QRectF(x, y, width, box.height() + 2), flags, text)
         return y + box.height() + gap
 
-    def number(self, p, x, y, width, number, unit, color):
-        p.setFont(fun.font(64))
+    def number(self, p, x, y, width, number, unit, color, size=theme.FONT_HERO):
+        """A section's figure at 28, or the hero's at 88, with its unit sitting on the same baseline."""
+        p.setFont(figure_font(size))
         p.setPen(QColor(color))
         metrics = p.fontMetrics()
         number_w = metrics.horizontalAdvance(number)
-        height = metrics.height()
-        p.drawText(QRectF(x, y, number_w + 6, height), Qt.AlignLeft | Qt.AlignVCenter, number)
+        p.drawText(QRectF(x, y, number_w + 4, metrics.height()), Qt.AlignLeft | Qt.AlignVCenter, number)
         if unit:
-            p.setFont(fun.font(20))
-            p.setPen(QColor(theme.TEXT))
-            p.drawText(QRectF(x + number_w + 12, y, width - number_w - 12, height - metrics.descent() + 2), Qt.AlignLeft | Qt.AlignBottom, unit)
-        return y + height + 2
+            unit_font = fun.font(20 if size > 40 else 14, bold=size > 40)
+            p.setFont(unit_font)
+            p.setPen(QColor(theme.TEXT if size > 40 else theme.TEXT_2))
+            unit_m = p.fontMetrics()
+            baseline = y + (metrics.height() + metrics.ascent() - metrics.descent()) / 2
+            p.drawText(QRectF(x + number_w + 8, baseline - unit_m.ascent(), width - number_w - 8, unit_m.height()),
+                       Qt.AlignLeft | Qt.AlignTop, unit)
+        return y + metrics.height()
 
     def caption(self, p, x, y, width, text, color):
-        return self.text(p, x, y + 8, width, t("\u201c{words}\u201d", words=text), 17, caption_color(color), 0)
+        """The chapter's last word: a hairline, then the line in quotes in the chapter's colour."""
+        y += 8
+        p.setPen(QPen(QColor(theme.HAIRLINE), 1))
+        p.drawLine(QPointF(x, y), QPointF(x + width, y))
+        return self.text(p, x, y + 16, width, t("“{words}”", words=text), 14, QColor(color), 0)
 
-    # Blocks
+    # The hero, straight on the paper: the picture's one big number.
 
     def hero(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, took_in(r["period"]), 18, theme.TEXT, 2)
-        y = self.number(p, x, y, width, f"{r['count']:,}", t("new files"), theme.FUN_GOLD)
-        y = self.text(p, x, y, width, t("{size} in all", size=sr.size_text(r["size"])), 17, theme.TEXT, 14)
+        y = self.text(p, x, y, width, took_in(r["period"]), 16, theme.TEXT_2, 0)
+        y = self.number(p, x - 4, y, width, f"{r['count']:,}", t("new files"), PAPER_ORANGE, theme.FONT_DISPLAY)
+        y = self.text(p, x, y, width, t("{size} in all", size=sr.size_text(r["size"])), 14, theme.TEXT_2, 16)
+        return self.text(p, x, y, width, t("“{words}”", words=hero_caption(r)), 16, theme.TEXT, 0, bold=True)
+
+    # Chapters
+
+    def kinds(self, p, x, y, width):
+        r = self.report
         types = r["types"][:6]
+        lead = types[0]
+        y = self.number(p, x, y, width, f"{round(lead['count'] / max(1, r['count']) * 100)}%", type_label(lead["type"]), theme.FUN_RED)
+        y += 8
         top = max((item["count"] for item in types), default=1)
         items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": type_color(item["type"]),
                   "note": t("{count} files", count=item["count"])} for item in types]
-        paint_bars(p, QRectF(x, y, width, len(items) * 30), items, 1.0, 30, 92, 64, 15)
-        return self.caption(p, x, y + len(items) * 30 + 4, width, hero_caption(r), theme.FUN_GOLD)
+        paint_bars(p, QRectF(x, y, width, len(items) * 32), items, 1.0, 32, 80, 64, 14)
+        return y + len(items) * 32
 
     def sources(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, t("Where they came from"), 16, theme.TEXT_2, 2)
         if r["chat_share"] >= CHAT_LEAD:
             y = self.number(p, x, y, width, f"{round(r['chat_share'] * 100)}%", t("from WeChat/QQ"), theme.ACCENT)
-            y = self.text(p, x, y, width, t("The rest came from {count} folders", count=r["folder_count"]), 16, theme.TEXT)
+            y = self.text(p, x, y + 4, width, t("The rest came from {count} folders", count=r["folder_count"]))
         else:
             y = self.number(p, x, y, width, f"{r['folder_count']:,}", t("folders in all"), theme.ACCENT)
             if r["chat_count"]:
-                y = self.text(p, x, y, width, t("{percent}% of them from WeChat/QQ", percent=round(r["chat_share"] * 100)), 16, theme.TEXT)
+                y = self.text(p, x, y + 4, width, t("{percent}% of them from WeChat/QQ", percent=round(r["chat_share"] * 100)))
         if self.names:
             items = source_items(r)[:4]
-            paint_bars(p, QRectF(x, y + 6, width, len(items) * 30), items, 1.0, 30, 130, 64, 15)
-            y += len(items) * 30 + 10
+            paint_bars(p, QRectF(x, y, width, len(items) * 32), items, 1.0, 32, 120, 64, 14)
+            y += len(items) * 32
         return self.caption(p, x, y, width, sources_caption(r, self.names), theme.ACCENT)
 
     def night(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, t("Saved between midnight and 5 a.m."), 16, theme.TEXT_2, 2)
         y = self.number(p, x, y, width, f"{r['late_count']:,}", t("saves"), theme.FUN_VIOLET)
-        y = self.text(p, x, y, width, latest_line(r, self.names), 16, theme.TEXT, 12)
-        paint_hours(p, QRectF(x, y, width, 110), r["hours"], 1.0, 14)
-        return self.caption(p, x, y + 112, width, night_caption(r), theme.FUN_VIOLET)
+        y = self.text(p, x, y + 4, width, latest_line(r, self.names), 14, theme.TEXT_2, 16)
+        paint_hours(p, QRectF(x, y, width, 104), r["hours"], 1.0, 13)
+        return self.caption(p, x, y + 104, width, night_caption(r), theme.FUN_VIOLET)
 
     def busiest(self, p, x, y, width):
         r = self.report
         busy = r["busiest"]
-        y = self.text(p, x, y, width, t("Your busiest day"), 16, theme.TEXT_2, 2)
         y = self.number(p, x, y, width, day_text(datetime.fromisoformat(busy["date"])), "", theme.FUN_SKY)
-        y = self.text(p, x, y, width, t("{weekday}, {count} files saved", weekday=t(WEEKDAYS[busy["weekday"]]), count=busy["count"]), 16, theme.TEXT)
+        y = self.text(p, x, y + 4, width, t("{weekday}, {count} files saved", weekday=t(WEEKDAYS[busy["weekday"]]), count=busy["count"]))
         return self.caption(p, x, y, width, busiest_caption(r), theme.FUN_SKY)
 
     def family(self, p, x, y, width):
         r = self.report
         family = r["family"]
-        y = self.text(p, x, y, width, t("The file you saved the most"), 16, theme.TEXT_2, 2)
         y = self.number(p, x, y, width, str(family["count"] if family else 0), t("versions saved"), theme.FUN_RED)
         if family and self.names:
-            y = self.text(p, x, y, width, family["name"], 16, theme.TEXT)
+            y = self.text(p, x, y + 4, width, family["name"], 14, theme.TEXT)
         return self.caption(p, x, y, width, family_caption(r), theme.FUN_RED)
 
     def shelf(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, t("Your shelf"), 16, theme.TEXT_2, 6)
-        y = self.text(p, x, y, width, hoard_line(r, r["opened_size_share"] * 100), 34, theme.FUN_GOLD, 6)
-        y = self.text(p, x, y, width, t("{opened} of {count} files opened", opened=r["opened_count"], count=r["count"]), 16, theme.TEXT, 14)
+        y = self.text(p, x, y, width, hoard_line(r, r["opened_size_share"] * 100), 28, theme.FUN_GOLD, 4, bold=True)
+        y = self.text(p, x, y, width, t("{opened} of {count} files opened", opened=r["opened_count"], count=r["count"]), 14, theme.TEXT_2, 16)
         books = r["shelf"]
         height = shelf_height(width, books)
         paint_shelf(p, QRectF(x, y, width, height), books, 1.0, 1.3, dust_specks(books))
@@ -840,67 +909,131 @@ class ShareSheet(QWidget):
         return self.caption(p, x, y, width, shelf_caption(r), theme.FUN_GOLD)
 
     def legend(self, p, x, y, width, types):
-        p.setFont(fun.font(14))
+        p.setFont(fun.font(13))
         left = x
         for item in types:
             name = type_label(item["type"])
-            advance = p.fontMetrics().horizontalAdvance(name) + 30
+            advance = p.fontMetrics().horizontalAdvance(name) + 32
             if left + advance > x + width:
                 left, y = x, y + 24
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(type_color(item["type"])))
-            p.drawRoundedRect(QRectF(left, y + 6, 10, 10), 2, 2)
+            p.drawRoundedRect(QRectF(left, y + 7, 8, 8), 2, 2)
             p.setPen(QColor(theme.TEXT_2))
-            p.drawText(QRectF(left + 15, y, advance, 22), Qt.AlignLeft | Qt.AlignVCenter, name)
+            p.drawText(QRectF(left + 14, y, advance, 22), Qt.AlignLeft | Qt.AlignVCenter, name)
             left += advance
-        return y + 26
+        return y + 24
 
     def duplicates(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, t("Duplicate check-up"), 16, theme.TEXT_2, 2)
         y = self.number(p, x, y, width, sr.size_text(r["duplicate_wasted"]), t("could be freed"), theme.FUN_SKY)
-        y = self.text(p, x, y, width, t("Duplicate sets: {groups}, extra copies: {extra}", groups=len(r["duplicates"]), extra=r["duplicate_extra"]), 16, theme.TEXT)
+        y = self.text(p, x, y + 4, width, t("Duplicate sets: {groups}, extra copies: {extra}", groups=len(r["duplicates"]), extra=r["duplicate_extra"]))
         if self.names:
             for group in r["duplicates"][:3]:
-                y = self.text(p, x, y, width, f"{group['name']}  \u00b7  {t('{count} copies', count=len(group['copies']))}", 14, theme.TEXT_2, 4)
+                y = self.text(p, x, y, width, f"{group['name']}  ·  {t('{count} copies', count=len(group['copies']))}", 13, theme.TEXT_3, 4)
         return self.caption(p, x, y, width, duplicates_caption(r), theme.FUN_SKY)
 
     def badges(self, p, x, y, width):
         r = self.report
-        y = self.text(p, x, y, width, t("Your titles this time"), 16, theme.TEXT_2, 12)
         items = [(*badge_text(badge, self.names), badge_color(badge["color"])) for badge in r["badges"]]
-        paint_badges(p, QRectF(x, y, width, 0), items, 1.0, size=18)
+        paint_badges(p, QRectF(x, y, width, 0), items, 1.0, size=16)
         return y + badge_rows(len(items)) * (BADGE_H + 12) - 12
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.TextAntialiasing)
-        p.scale(SHEET_SCALE, SHEET_SCALE)
-        p.fillRect(QRectF(0, 0, SHEET_W, self.logical_h), QColor(theme.BG))
-        top = QRadialGradient(QPointF(SHEET_W * .85, 0), SHEET_W * .9)
-        top.setColorAt(0, _alpha(theme.FUN_VIOLET, tone(.26, .10)))
-        top.setColorAt(1, _alpha(theme.FUN_VIOLET, 0))
-        p.fillRect(QRectF(0, 0, SHEET_W, SHEET_W), top)
-        left = self.PAD + 4
-        p.setFont(fun.font(16))
-        p.setPen(QColor(theme.TEXT_2))
-        p.drawText(QRectF(left, self.PAD, SHEET_W, 24), Qt.AlignLeft | Qt.AlignVCenter, f"{app_name()}  \u00b7  {t('Year in files')}")
-        p.setFont(fun.font(40))
+    # The page
+
+    def paint_header(self, p):
+        left = self.left
+        # Confetti over the top corner, fixed so every picture is the same.
+        p.setPen(Qt.NoPen)
+        scatter = random.Random(11)
+        for index in range(22):
+            x = SHEET_W - self.MARGIN - 8 - scatter.uniform(0, 184)
+            y = 24 + scatter.uniform(0, 120)
+            color = QColor(CONFETTI[index % 5])
+            color.setAlphaF(.8)
+            p.save()
+            p.translate(x, y)
+            p.rotate(scatter.uniform(-60, 60))
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(-5, -2.5, 10, 5), 1.5, 1.5)
+            p.restore()
+        sun = QRadialGradient(QPointF(SHEET_W - 24, 260), 200)
+        sun.setColorAt(0, _alpha(PAPER_ORANGE, .20))
+        sun.setColorAt(.7, _alpha(PAPER_ORANGE, .06))
+        sun.setColorAt(1, _alpha(PAPER_ORANGE, 0))
+        p.setBrush(sun)
+        p.drawEllipse(QPointF(SHEET_W - 24, 260), 200, 200)
+        p.setFont(fun.font(13, bold=True))
+        p.setPen(QColor(PAPER_ORANGE_INK))
+        p.drawText(QRectF(left, 40, SHEET_W, 20), Qt.AlignLeft | Qt.AlignVCenter, t("Year in files"))
+        p.setFont(fun.font(28, bold=True))
         p.setPen(QColor(theme.TEXT))
-        p.drawText(QRectF(left, self.PAD + 26, SHEET_W, 54), Qt.AlignLeft | Qt.AlignVCenter, period_label(self.report["period"]))
-        p.setFont(fun.font(15))
+        p.drawText(QRectF(left, 64, SHEET_W, 40), Qt.AlignLeft | Qt.AlignVCenter, period_label(self.report["period"]))
+        p.setFont(figure_font(13, bold=False))
         p.setPen(QColor(theme.TEXT_3))
-        p.drawText(QRectF(left, self.PAD + 82, SHEET_W, 22), Qt.AlignLeft | Qt.AlignVCenter, range_text(self.report))
-        y = self.PAD + 118
-        for (accent, paint), height in zip(self.blocks, self.heights):
-            card = QRectF(self.PAD, y, SHEET_W - self.PAD * 2, height + 20)
-            paint_card_back(p, card, QColor(accent), 16)
-            paint(p, card.left() + self.INNER, y + 20, self.inner_w)
-            y += height + 20 + self.GAP
-        p.setFont(fun.font(13))
+        p.drawText(QRectF(left, 108, SHEET_W, 20), Qt.AlignLeft | Qt.AlignVCenter, range_text(self.report))
+
+    def paint_card(self, p, rect, number, title, accent):
+        path = QPainterPath()
+        path.addRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+        p.fillPath(path, QColor(theme.CARD))
+        p.setPen(QPen(QColor(theme.HAIRLINE), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        x, y = rect.left() + self.PAD, rect.top() + self.PAD
+        p.setFont(figure_font(13))
+        p.setPen(QColor(accent))
+        tag = f"{number:02d}"
+        tag_w = p.fontMetrics().horizontalAdvance(tag)
+        p.drawText(QRectF(x, y, tag_w + 2, 24), Qt.AlignLeft | Qt.AlignVCenter, tag)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_alpha(accent, .5))
+        p.drawRoundedRect(QRectF(x + tag_w + 8, y + 11, 16, 2), 1, 1)
+        p.setFont(fun.font(16, bold=True))
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(QRectF(x + tag_w + 32, y, self.inner_w - tag_w - 32, 24), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(title, Qt.ElideRight, int(self.inner_w - tag_w - 32)))
+
+    def paint_footer(self, p, y):
+        left = self.left
+        p.setPen(QPen(QColor(theme.HAIRLINE), 1))
+        p.drawLine(QPointF(left, y), QPointF(SHEET_W - left, y))
+        y += 24
+        p.setFont(fun.font(13, bold=True))
+        label = t("Made with {app}", app=app_name())
+        label_w = p.fontMetrics().horizontalAdvance(label)
+        roo_w = 0.0
+        if self.portrait is not None and not self.portrait.isNull():
+            roo_w = self.portrait.width() / self.portrait.height() * 48
+        x = (SHEET_W - roo_w - (8 if roo_w else 0) - label_w) / 2
+        if roo_w:
+            p.drawImage(QRectF(x, y, roo_w, 48), self.portrait)
+            x += roo_w + 8
         p.setPen(QColor(theme.TEXT_3))
-        p.drawText(QRectF(0, y + 4, SHEET_W, 30), Qt.AlignCenter, t("Made with {app}", app=app_name()))
+        p.drawText(QRectF(x, y, label_w + 4, 48), Qt.AlignLeft | Qt.AlignVCenter, label)
+
+    def image(self):
+        width, height = self.size()
+        image = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
+        with _Paper():
+            image.fill(QColor(theme.BG))
+            p = QPainter(image)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.TextAntialiasing)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.scale(SHEET_SCALE, SHEET_SCALE)
+            self.paint_header(p)
+            self.hero(p, self.left, 160.0, self.inner_w)
+            y = self.cards_top
+            for number, ((title, token, paint), content) in enumerate(zip(self.blocks, self.heights), 1):
+                card = QRectF(self.MARGIN, y, SHEET_W - self.MARGIN * 2, self.PAD + self.HEAD + content + self.PAD)
+                accent = QColor(getattr(theme, token))
+                self.paint_card(p, card, number, title, accent)
+                paint(p, self.left, y + self.PAD + self.HEAD, self.inner_w)
+                y = card.bottom() + self.GAP
+            self.paint_footer(p, self.footer_top)
+            p.end()
+        return image
 
 
 # ---- Captions: the same in the window and in the picture --------------------------------------------------
@@ -1399,18 +1532,25 @@ class Page(StudyPage):
         if folder:
             self.export_to(folder)
 
+    def roo_signature(self):
+        """Roo, small, to sign the picture at the bottom; None when the window cannot draw her."""
+        maker = getattr(self.host, "roo_portrait", None)
+        try:
+            return maker(96 * SHEET_SCALE) if maker else None
+        except Exception:
+            return None
+
     def export_to(self, folder, names=None):
         """Saves the report as one tall picture in a folder the person chose. Returns the path, or None."""
         names = self.show_names if names is None else names
-        sheet = ShareSheet(self.report, names)
+        sheet = ShareSheet(self.report, names, self.roo_signature())
         stem = f"{t('Year in files')}-{period_label(self.period)}-{datetime.fromtimestamp(self.report['now']).strftime('%Y-%m-%d')}"
         path = Path(folder) / f"{stem}.png"
         number = 2
         while path.exists():
             path = Path(folder) / f"{stem} ({number}).png"
             number += 1
-        saved = fun.save_png(sheet, path)
-        sheet.deleteLater()
+        saved = sheet.image().save(str(path), "PNG")
         if not saved:
             fun.toast(self, t("Could not save the picture there."), 4, check=False)
             return None

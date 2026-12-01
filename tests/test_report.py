@@ -431,12 +431,52 @@ class PageTests(unittest.TestCase):
                 self.assertGreaterEqual(theme.contrast(page_report.caption_color(theme.LIGHT[token]).name(), theme.LIGHT["CARD"]), 4.5)
         with tempfile.TemporaryDirectory() as folder:
             image = QImage(str(page.export_to(folder)))
-            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.LIGHT["BG"].lower())  # Paper, not inverted dark.
+            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), page_report.PAPER["BG"].lower())  # The picture's own paper.
             theme.use("dark")
             page.apply_theme()
             self.assertIn(theme.DARK["TEXT"].lower(), page.cards["hero"].counters[0][0].styleSheet().lower())
             image = QImage(str(page.export_to(folder)))
-            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.DARK["BG"].lower())
+            self.assertEqual(image.pixelColor(4, image.height() - 4).name(), page_report.PAPER["BG"].lower())  # Still paper on dark.
+
+    def test_the_long_picture_is_the_same_in_either_theme_and_leaves_the_theme_alone(self):
+        import theme
+        import page_report
+        from PySide6.QtGui import QImage, QPainter
+        self.addCleanup(theme.use, "dark")
+        self.window.open_module("report")
+        self.app.processEvents()
+        report = self.page.report
+        pictures = {}
+        for palette in ("dark", "light"):
+            theme.use(palette)
+            before = {key: getattr(theme, key) for key in (*theme.LIGHT, "name", "SHADOW_ALPHA", "FUN_COLORS")}
+            with tempfile.TemporaryDirectory() as folder:
+                pictures[palette] = QImage(str(self.page.export_to(folder)))
+            self.assertEqual({key: getattr(theme, key) for key in before}, before)  # Every token is put back.
+        dark, light = pictures["dark"], pictures["light"]
+        self.assertEqual(dark.width(), page_report.SHEET_W * page_report.SHEET_SCALE)
+        self.assertEqual(dark.height(), page_report.ShareSheet(report).size()[1])
+        self.assertTrue(dark == light)
+        # Each chapter is a numbered card; without names, the folders behind "where they came from" stay out too.
+        drawn = []
+        original = QPainter.drawText
+
+        def record(painter, *args):
+            drawn.extend(arg for arg in args if isinstance(arg, str))
+            return original(painter, *args)
+
+        with patch.object(QPainter, "drawText", record):
+            sheet = page_report.ShareSheet(report, names=False)
+            sheet.image()
+        self.assertIn("01", drawn)
+        self.assertIn(f"{len(sheet.blocks):02d}", drawn)
+        folders = {item["source"] for item in report["sources"] if not item["chat"] and len(item["source"]) > 1}
+        self.assertTrue(folders)
+        self.assertFalse([text for text in drawn if any(folder in text for folder in folders)])
+        drawn.clear()
+        with patch.object(QPainter, "drawText", record):
+            page_report.ShareSheet(report, names=True).image()
+        self.assertTrue([text for text in drawn if any(folder in text for folder in folders)])
 
 
 if __name__ == "__main__":
