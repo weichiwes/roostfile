@@ -801,7 +801,8 @@ class PageTests(unittest.TestCase):
         self.assertTrue(id_cell.stamp_shown, "the stamp stays after it lands")
         self.assertEqual(len(self.live(id_cell, page_checklist.FileChip)), 1)
         self.assertEqual(self.page.card.slots.slots[0], (1, True))
-        self.assertIn("还差 7 份", self.page.card.progress.text())
+        self.assertEqual(self.page.card.progress.text(), "已备齐 1 / 8")
+        self.assertEqual(self.page.card.progress.toolTip(), "还差 7 份")
 
         self.page.set_deadline(dt.date(2026, 12, 26))
         self.assertIn("12 月 26 日截止", self.page.card.deadline.text().replace(" 截止", "截止"))
@@ -812,7 +813,11 @@ class PageTests(unittest.TestCase):
         self.assertEqual(tags[0].level, "warn")
         self.assertIn("比截止日早 6 天", tags[0].text)
         self.assertTrue(self.page.card.warning.isVisible())
-        self.assertIn("学信网备案表", self.page.card.warning.text())
+        hints = self.page.card.hints
+        self.assertEqual(len(hints), 1)
+        self.assertEqual((hints[0].pill.text(), hints[0].level), ("截止前会过期", "warn"))
+        self.assertIn("学信网备案表", hints[0].sentence.text())
+        self.assertIn("交之前记得重新开一份", hints[0].sentence.text())
 
         # Unassigning brings the suggestions back; dismissing hides one.
         chsi = self.cell("CHSI record / online verification report")
@@ -851,8 +856,7 @@ class PageTests(unittest.TestCase):
         self.app.clipboard().clear()  # A clipboard still holding files at exit can crash the offscreen platform.
 
         out = self.base / "handed-in"
-        self.page.card.prefix.setText("张三")
-        written = self.page.export(str(out))
+        written = self.page.export(str(out), prefix="张三")
         self.assertEqual(sorted(path.name for path in written), [
             "张三_01_身份证正反面.jpg", "张三_02_证件照.jpg", "张三_03_学信网备案表-学籍在线验证报告.pdf",
             "张三_04_在读证明.pdf", "张三_05_本科成绩单（盖章）.pdf", "张三_06_四六级成绩单.pdf"])
@@ -1003,6 +1007,109 @@ class PageTests(unittest.TestCase):
         with patch.object(self.page, "edit_template"):
             ref = saved(self.page)
         self.assertEqual(logic.get_template(self.window.core, ref)["name"], "某省考 2027 复审 (2)")
+
+    def test_waiting_slots_stand_out_and_done_ones_step_back(self):
+        import theme
+        import page_checklist
+        from PySide6.QtWidgets import QPushButton
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+            else:
+                self.window.config["appearance"] = saved
+            self.window.save_config()
+
+        self.addCleanup(restore)
+        import fun
+        fun.set_reduced(True)  # No fade-in, so the picture is the slot itself.
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        for mode, palette in (("light", theme.LIGHT), ("dark", theme.DARK)):
+            self.window.set_appearance(mode)
+            self.app.processEvents()
+            done, waiting = self.cell("ID card, both sides"), self.cell("Admission ticket")
+            for cell, wanted in ((done, page_checklist.done_fill()), (waiting, page_checklist.todo_fill())):
+                picture = cell.grab().toImage()
+                with self.subTest(mode=mode, filled=bool(cell.item["files"])):
+                    got = picture.pixelColor(picture.width() // 2, picture.height() - 10).name()
+                    self.assertTrue(near(got, wanted), (got, wanted))
+            self.assertEqual(page_checklist.todo_fill(), palette["CARD"] if mode == "light" else palette["RAISED_HOVER"])
+            self.assertEqual(page_checklist.done_fill(), palette["BG"] if mode == "light" else palette["CARD"])
+        # A waiting slot offers a real button to go and find its file.
+        self.assertEqual(self.cell("Admission ticket").find.objectName(), "button")
+        # The whole card has one primary button: copying what is ready.
+        primaries = [button for button in self.page.card.findChildren(QPushButton)
+                     if button.objectName() == "primary" and button.isVisibleTo(self.page.card)]
+        self.assertEqual(primaries, [self.page.card.copy])
+        # The header's progress is one segment per item, not a second row of numbers.
+        self.assertEqual(len(self.page.card.slots.slots), 8)
+        self.assertIsInstance(self.page.card.slots, page_checklist.SegmentBar)
+        self.assertNotIn("01", self.page.card.progress.text())
+
+    def test_a_filled_slot_keeps_open_on_the_chip_and_the_rest_in_its_menu(self):
+        import page_checklist
+        from PySide6.QtWidgets import QPushButton
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        cell = self.cell("ID card, both sides")
+        chip = [chip for chip in self.live(cell, page_checklist.FileChip) if not chip.isHidden()][0]
+        self.assertEqual([button.text() for button in chip.findChildren(QPushButton)], ["打开"])
+        self.window.open_file = MagicMock()
+        chip.open.click()
+        self.window.open_file.assert_called_once_with(cell.item["files"][0]["id"])
+        menu = cell.build_menu()
+        texts = [action.text() for action in menu.actions()]
+        self.assertIn("显示位置", texts)
+        self.assertIn("从这一项移除", texts)
+        file_id = cell.item["files"][0]["id"]
+        self.window.reveal_file = MagicMock()
+        next(action for action in menu.actions() if action.text() == "显示位置").trigger()
+        self.window.reveal_file.assert_called_once_with(file_id)
+        next(action for action in menu.actions() if action.text() == "从这一项移除").trigger()
+        menu.deleteLater()
+        self.assertEqual(self.cell("ID card, both sides").item["files"], [])
+        # With two files in one slot, each gets its own submenu under its name.
+        self.page.use_suggestion(0)
+        cell = self.cell("ID card, both sides")
+        other = next(row for row in self.page.core.search(limit=500) if row["name"] == "证件照_蓝底.jpg")
+        self.page.assign(cell.item["id"], other["id"])
+        menu = self.cell("ID card, both sides").build_menu()
+        self.assertEqual([action.menu().title() for action in menu.actions() if action.menu()], ["身份证正面.jpg", "证件照_蓝底.jpg"])
+        menu.deleteLater()
+
+    def test_the_name_prefix_is_asked_for_when_exporting(self):
+        import page_checklist
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        self.assertFalse(hasattr(self.page.card, "prefix"), "the prefix field lives in the export dialog")
+        out = self.base / "exported"
+
+        def fill():
+            dialog = self.page.export_dialog
+            self.assertEqual(dialog.field.text(), "")
+            dialog.field.setText("李四")
+            self.assertIn("李四_01_身份证正反面.jpg", dialog.example.text())
+            dialog.go.click()
+
+        self.later(fill)
+        with patch.object(page_checklist.QFileDialog, "getExistingDirectory", return_value=str(out)) as chosen:
+            written = self.page.export()
+        chosen.assert_called_once()
+        self.assertEqual([path.name for path in written], ["李四_01_身份证正反面.jpg"])
+        self.assertEqual(self.page.state["prefix"], "李四")
+        self.assertIsNone(self.page.export_dialog)
+
+        def check_and_cancel():
+            self.assertEqual(self.page.export_dialog.field.text(), "李四", "the prefix is remembered for next time")
+            self.page.export_dialog.reject()
+
+        self.later(check_and_cancel)
+        with patch.object(page_checklist.QFileDialog, "getExistingDirectory") as chosen:
+            self.assertIsNone(self.page.export())
+        chosen.assert_not_called()
 
     def test_markdown_copy_and_export(self):
         self.page.new_list("civil_review")
