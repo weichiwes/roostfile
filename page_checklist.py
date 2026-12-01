@@ -243,7 +243,7 @@ class Feel:
                 self.motion.stop()
         except RuntimeError:
             pass  # It had already finished and gone.
-        self.motion = fun.tween(self.widget, 140, lambda x: self._set(start + (end - start) * x))
+        self.motion = fun.tween(self.widget, theme.MOTION_FAST, lambda x: self._set(start + (end - start) * x))
 
     def _set(self, value):
         self.lift = value

@@ -2029,7 +2029,7 @@ class Page(StudyPage):
 
         def start():
             try:
-                fun.tween(widget, 260, effect.setOpacity, lambda: widget.setGraphicsEffect(None), curve=QEasingCurve.OutCubic)
+                fun.tween(widget, theme.MOTION_SLOW, effect.setOpacity, lambda: widget.setGraphicsEffect(None), curve=QEasingCurve.OutCubic)
             except RuntimeError:  # The card was replaced before its turn.
                 pass
 

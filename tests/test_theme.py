@@ -59,6 +59,18 @@ class PaletteTests(unittest.TestCase):
         theme.use("dark")
         self.assertEqual(theme.fun(stored), stored)
 
+    def test_density_and_motion_tokens(self):
+        self.addCleanup(theme.set_density, "pointer")
+        self.assertEqual((theme.DENSITY, theme.CONTROL_HEIGHT, theme.NAV_ROW), ("pointer", 36, 34))
+        self.assertTrue(theme.set_density("touch"))
+        self.assertEqual((theme.CONTROL_HEIGHT, theme.CONTROL_SMALL, theme.NAV_ROW), (44, 36, 44))
+        self.assertFalse(theme.set_density("touch"))
+        self.assertTrue(theme.set_density("anything else"))  # Unknown means a mouse.
+        self.assertEqual(theme.DENSITY, "pointer")
+        self.assertLess(theme.MOTION_FAST, theme.MOTION_BASE)
+        self.assertLess(theme.MOTION_BASE, theme.MOTION_SLOW)
+        self.assertLessEqual(theme.MOTION_CELEBRATE, 1600)
+
     def test_choices(self):
         self.assertEqual(theme.resolve("light"), "light")
         self.assertEqual(theme.resolve("dark"), "dark")

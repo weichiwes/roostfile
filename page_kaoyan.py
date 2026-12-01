@@ -126,6 +126,7 @@ class StageBar(QWidget):
         self.viewing = "sprint"
         self.hints = {}
         self.hover = -1
+        self.travel = None  # (index it leaves, 0..1) while the orange stop moves on to a new stage.
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(70)
@@ -138,6 +139,25 @@ class StageBar(QWidget):
 
     def keys(self):
         return [key for key, _ in logic.STAGES]
+
+    def advance(self, from_key):
+        """The orange stop slides along the road from the stage left behind to the new one, once."""
+        keys = self.keys()
+        if from_key not in keys or keys.index(from_key) >= keys.index(self.current) or fun.reduced():
+            return False
+        start = keys.index(from_key)
+
+        def step(x):
+            self.travel = (start, x)
+            self.update()
+
+        def done():
+            self.travel = None
+            self.update()
+
+        self.travel = (start, 0.0)
+        fun.tween(self, theme.MOTION_SLOW * 2, step, done, QEasingCurve.OutCubic)  # Two stops' worth: it is a journey.
+        return True
 
     def centers(self):
         count = len(logic.STAGES)
@@ -156,27 +176,31 @@ class StageBar(QWidget):
         xs = self.centers()
         step = self.width() / len(xs)
         y = 16
+        # While moving on, the dot is somewhere between the stop it left and the new one.
+        dot = xs[now] if self.travel is None else xs[self.travel[0]] + (xs[now] - xs[self.travel[0]]) * self.travel[1]
         for index in range(len(xs) - 1):  # The road between the stops: walked in moss.
-            p.setPen(QPen(QColor(theme.ACCENT if index < now else theme.HAIRLINE_STRONG), 2))
-            p.drawLine(QPointF(xs[index] + 11, y), QPointF(xs[index + 1] - 11, y))
+            left, right = xs[index] + 11, xs[index + 1] - 11
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 2))
+            p.drawLine(QPointF(left, y), QPointF(right, y))
+            walked = min(right, dot) if index < now else left
+            if walked > left:
+                p.setPen(QPen(QColor(theme.ACCENT), 2))
+                p.drawLine(QPointF(left, y), QPointF(walked, y))
         for index, (key, title) in enumerate(logic.STAGES):
             x = xs[index]
-            if index < now:
+            if self.travel is not None and index <= now and x > dot + 1:
+                # Not reached yet on the way: still an open stop.
+                p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 2))
+                p.setBrush(QColor(theme.CARD))
+                p.drawEllipse(QPointF(x, y), 8, 8)
+            elif index < now:
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(theme.ACCENT))
                 p.drawEllipse(QPointF(x, y), 8, 8)
                 p.setPen(QPen(QColor(theme.ON_ACCENT), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 p.drawPolyline([QPointF(x - 3.6, y), QPointF(x - 1, y + 2.6), QPointF(x + 3.8, y - 2.8)])
             elif index == now:
-                halo = QColor(theme.SIGNAL_SOLID)
-                halo.setAlphaF(.22)
-                p.setPen(Qt.NoPen)
-                p.setBrush(halo)
-                p.drawEllipse(QPointF(x, y), 14, 14)
-                p.setBrush(QColor(theme.SIGNAL_SOLID))
-                p.drawEllipse(QPointF(x, y), 9, 9)
-                p.setBrush(QColor(theme.ON_SIGNAL))
-                p.drawEllipse(QPointF(x, y), 3.5, 3.5)
+                self.draw_now(p, dot, y)
             else:
                 p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 2))
                 p.setBrush(QColor(theme.CARD))
@@ -196,6 +220,17 @@ class StageBar(QWidget):
                 p.setPen(QPen(QColor(theme.ACCENT), 2, Qt.SolidLine, Qt.RoundCap))
                 p.drawLine(QPointF(x - width / 2, y + 36), QPointF(x + width / 2, y + 36))
         p.end()
+
+    def draw_now(self, p, x, y):
+        halo = QColor(theme.SIGNAL_SOLID)
+        halo.setAlphaF(.22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(x, y), 14, 14)
+        p.setBrush(QColor(theme.SIGNAL_SOLID))
+        p.drawEllipse(QPointF(x, y), 9, 9)
+        p.setBrush(QColor(theme.ON_SIGNAL))
+        p.drawEllipse(QPointF(x, y), 3.5, 3.5)
 
     def mouseMoveEvent(self, event):
         index = self.index_at(event.position().x())
@@ -249,7 +284,7 @@ class BigNumber(QWidget):
                 self.progress = x
                 self.update()
 
-            fun.tween(self, 420, step, curve=QEasingCurve.OutCubic)
+            fun.tween(self, theme.MOTION_SLOW, step, curve=QEasingCurve.OutCubic)
         else:
             self.text, self.progress = text, 1.0
         self.unit = unit
@@ -888,6 +923,7 @@ class Page(StudyPage):
         current = self.stage_now()
         shown = self.viewing or current
         self.stages.set_state(current, shown, self.stage_hints(current))
+        self.note_stage(current)
         keys = [key for key, _ in logic.STAGES]
         if self.viewing:
             title = t(dict(logic.STAGES)[shown])
@@ -900,6 +936,15 @@ class Page(StudyPage):
             tab.setVisible(key in wanted)
         if pick or SECTIONS[self.stack.currentIndex()][0] not in wanted:
             self.select_section(wanted[0])
+
+    def note_stage(self, current):
+        """The first time the page is seen in a new stage, the stage bar shows the move; after that it just is."""
+        seen = self.setup.get("stage_seen")
+        if seen == current or not self.isVisible():
+            return
+        self.setup = logic.save_settings(self.host.core, stage_seen=current)
+        if seen:
+            self.stages.advance(seen)
 
     def show_section(self, index):
         key = SECTIONS[index][0]

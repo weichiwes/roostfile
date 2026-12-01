@@ -202,7 +202,7 @@ class AppCard(QWidget):
         except RuntimeError:
             pass
         start = self.hover
-        self._hover_anim = fun.tween(self, 140, lambda x: self._set("hover", start + (target - start) * x))
+        self._hover_anim = fun.tween(self, theme.MOTION_FAST, lambda x: self._set("hover", start + (target - start) * x))
 
     def _set(self, name, value):
         setattr(self, name, value)
@@ -229,7 +229,7 @@ class AppCard(QWidget):
             self._set("appear", 1.0)
             return
         self._set("appear", 0.0)
-        QTimer.singleShot(delay_ms, self, lambda: fun.tween(self, 320, lambda x: self._set("appear", fun.ease_out_cubic(x))))
+        QTimer.singleShot(delay_ms, self, lambda: fun.tween(self, theme.MOTION_SLOW, lambda x: self._set("appear", fun.ease_out_cubic(x))))
 
     def celebrate(self):
         """The folder is in: the check draws itself in the tile and the card glows once."""
@@ -261,7 +261,7 @@ class AppCard(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.pressed:
             self.pressed = False
-            fun.tween(self, 160, lambda x: self._set("squash", 1 - x))
+            fun.tween(self, theme.MOTION_FAST, lambda x: self._set("squash", 1 - x))
             if self.rect().contains(event.position().toPoint()):
                 self.trigger()
         super().mouseReleaseEvent(event)

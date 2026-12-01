@@ -558,6 +558,27 @@ class PageTests(unittest.TestCase):
         page.pinned = None
         page.refresh()
 
+    def test_the_stage_bar_shows_moving_on_once(self):
+        from PySide6.QtTest import QTest
+        page = self.page
+        self.assertEqual(logic.settings(self.window.core)["stage_seen"], "sprint")  # Seen once, nothing to show.
+        self.assertIsNone(page.stages.travel)
+        page.pinned = datetime(2027, 1, 5, 10)  # Weeks later, the exam behind: waiting for scores.
+        page.refresh()
+        self.assertEqual(logic.settings(self.window.core)["stage_seen"], "waiting")
+        self.assertEqual(page.stages.travel[0], 0)  # On its way from the sprint.
+        page.stages.grab()  # Paints mid-way without trouble.
+        QTest.qWait(self.ui.theme.MOTION_SLOW * 2 + 120)
+        self.assertIsNone(page.stages.travel)
+        page.refresh()
+        self.assertIsNone(page.stages.travel)  # Once only.
+        self.fun.set_reduced(True)
+        logic.save_settings(self.window.core, stage_seen="sprint")
+        page.refresh()
+        self.assertIsNone(page.stages.travel)  # Reduced motion: it just is there.
+        self.assertEqual(logic.settings(self.window.core)["stage_seen"], "waiting")
+        page.pinned = None
+
     def test_the_home_page_says_what_is_left(self):
         window = self.window
         window.select_place("all")

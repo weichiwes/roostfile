@@ -354,7 +354,7 @@ class TreeCanvas(QWidget):
             self.leaving[file_id] = x
             self.update()
 
-        fun.tween(self, 420, step, done, QEasingCurve.InCubic)
+        fun.tween(self, theme.MOTION_SLOW, step, done, QEasingCurve.InCubic)
 
     def arrive(self, file_id):
         """A card just added drops into its place with a gold ring."""

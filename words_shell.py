@@ -29,4 +29,5 @@ WORDS = {
     "From {folder}": "来自「{folder}」",
     "Take a look ›": "去看看 ›",
     "New": "新收进",
+    "Bigger buttons for a touch screen": "大按钮（触屏用）",
 }

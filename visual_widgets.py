@@ -704,7 +704,7 @@ class ArchiveDeck(QGraphicsView):
             for prop, value in destinations.items():
                 if animate and not self._reduced_motion:
                     animation = QPropertyAnimation(item, prop, group)
-                    animation.setDuration(290)
+                    animation.setDuration(theme.MOTION_SLOW)
                     animation.setStartValue(item.property(prop.decode()))
                     animation.setEndValue(value)
                     animation.setEasingCurve(QEasingCurve.Type.OutCubic)

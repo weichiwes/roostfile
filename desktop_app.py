@@ -995,7 +995,7 @@ class Island(QFrame):
             self.setGeometry(QRect(area.center().x() - 90, end.y(), 180, self.HEIGHT))
             self.show()
             self.growing = QPropertyAnimation(self, b"geometry", self)
-            self.growing.setDuration(220)
+            self.growing.setDuration(theme.MOTION_BASE)
             self.growing.setEndValue(end)
             self.growing.setEasingCurve(QEasingCurve.OutCubic)
             self.growing.start()
@@ -1242,7 +1242,7 @@ class SidebarSection(QWidget):
             self._settle()
             return
         self._from, self._to = start, end
-        self.animation.setDuration(200)
+        self.animation.setDuration(theme.MOTION_BASE)
         self.animation.setStartValue(0.0)
         self.animation.setEndValue(1.0)
         self.animation.start()
@@ -1275,7 +1275,7 @@ class NavIndicator(QWidget):
         self.watched = []
         self.start_rect = QRectF()
         self.animation = QVariantAnimation(self)
-        self.animation.setDuration(220)
+        self.animation.setDuration(theme.MOTION_BASE)
         self.animation.setEasingCurve(QEasingCurve.OutCubic)
         self.animation.valueChanged.connect(self._slide)
         self.animation.finished.connect(self.follow)
@@ -1388,7 +1388,7 @@ class FadeStack(QStackedWidget):
             return
         shot = old.grab()
         switch()
-        fun.crossfade(self, shot, 160)
+        fun.crossfade(self, shot, theme.MOTION_BASE)
 
 
 class GhostDeck(QWidget):
@@ -1457,18 +1457,18 @@ QPushButton#freshAdd:hover { color:@text; background:@raised; }
 QLabel#chip { color:@accent; background:@selected; border:none; border-radius:10px; padding:3px 10px; font-size:12px; }
 QLabel#match { color:@accent; font-size:12px; }
 QLabel#warning { color:@warning; font-size:12px; }
-QPushButton { background:@card; border:1px solid @hairline; border-radius:8px; padding:7px 14px; color:@text; }
+QPushButton { background:@card; border:1px solid @hairline; border-radius:8px; padding:@padV 14px; color:@text; }
 QPushButton:hover { background:@cardHover; border-color:@hairlineStrong; }
 QPushButton:pressed { background:@pressed; }
 QPushButton:focus { border-color:@focus; }
 QPushButton:disabled { color:@text3; background:@raised; border-color:transparent; }
-QPushButton#primary { background:@accent; color:@onAccent; border:1px solid transparent; font-weight:bold; padding:7px 16px; }
+QPushButton#primary { background:@accent; color:@onAccent; border:1px solid transparent; font-weight:bold; padding:@padV 16px; }
 QPushButton#primary:hover { background:@accentHover; }
 QPushButton#primary:pressed { background:@accentPressed; }
 QPushButton#primary:focus { border-color:@text; }
 QPushButton#primary:disabled { background:@raised; color:@text3; }
-QPushButton#signal { background:@signalSolid; color:@onSignal; border:1px solid transparent; font-weight:bold; padding:7px 16px; }
-QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:7px 7px; }
+QPushButton#signal { background:@signalSolid; color:@onSignal; border:1px solid transparent; font-weight:bold; padding:@padV 16px; }
+QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:@navPadV 7px; }
 QPushButton#nav:hover { background:@navHover; color:@text; }
 QPushButton#nav:pressed { background:@pressed; }
 QPushButton#nav:checked { background:transparent; color:@text; font-weight:bold; }
@@ -1480,7 +1480,7 @@ QPushButton#railToggle { background:transparent; border:1px solid transparent; b
 QPushButton#railToggle:hover { background:@raised; }
 QPushButton#railToggle:pressed { background:@pressed; }
 QPushButton#railToggle:focus { border-color:@focus; }
-QPushButton#quiet { background:transparent; border:1px solid transparent; color:@text2; padding:7px 10px; }
+QPushButton#quiet { background:transparent; border:1px solid transparent; color:@text2; padding:@padV 10px; }
 QPushButton#quiet:hover { color:@text; background:@raised; }
 QPushButton#quiet:pressed { background:@pressed; }
 QPushButton#quiet:focus { border-color:@focus; }
@@ -1490,7 +1490,7 @@ QPushButton#view:checked { background:@card; color:@text; font-weight:bold; }
 QPushButton#recentQuery { background:@raised; border:1px solid transparent; border-radius:8px; padding:4px 10px; font-size:13px; color:@text2; }
 QPushButton#recentQuery:hover { background:@raisedHover; color:@text; }
 QFrame#viewSwitch { background:@raised; border:none; border-radius:10px; }
-QLineEdit { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:7px 10px; selection-background-color:@selection; }
+QLineEdit { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:@padV 10px; selection-background-color:@selection; }
 QLineEdit:hover { border-color:@text3; }
 QLineEdit:focus { border-color:@accent; }
 QFrame#tip { background:@selected; border:none; border-radius:14px; }
@@ -1499,7 +1499,7 @@ QFrame#searchBox { background:@card; border:1px solid @hairline; border-radius:1
 QFrame#searchBox:hover { border-color:@hairlineStrong; }
 QFrame#searchBox[focused="true"] { border-color:@accent; }
 QLineEdit#search { border:none; background:transparent; padding:8px 2px; font-size:14px; }
-QComboBox { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:6px 10px; min-height:20px; color:@text; }
+QComboBox { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:@comboPadV 10px; min-height:20px; color:@text; }
 QComboBox:hover { border-color:@text3; }
 QComboBox:focus { border-color:@accent; }
 QComboBox[active="true"] { background:@selected; color:@accent; border-color:@accent; }
@@ -1564,7 +1564,10 @@ def build_style():
     style = _QSS
     arrow = _glyph_file("arrow", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" fill="none" stroke="{theme.TEXT_2}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>')
     check = _glyph_file("check", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 8.2l2.6 2.6L12 5.4" fill="none" stroke="{theme.ON_ACCENT}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>')
-    for token, value in (("@arrow", arrow), ("@check", check), ("@sunken", theme.SUNKEN), ("@signalSoft", theme.SIGNAL_SOFT), ("@signalSolid", theme.SIGNAL_SOLID),
+    # Padding carries the density: 36-high controls and 34-high sidebar rows for a mouse, 44 for a finger.
+    grow = (theme.CONTROL_HEIGHT - 36) // 2
+    for token, value in (("@navPadV", f"{7 + (theme.NAV_ROW - 34) // 2}px"), ("@comboPadV", f"{6 + grow}px"), ("@padV", f"{7 + grow}px"),
+                         ("@arrow", arrow), ("@check", check), ("@sunken", theme.SUNKEN), ("@signalSoft", theme.SIGNAL_SOFT), ("@signalSolid", theme.SIGNAL_SOLID),
                          ("@onSignal", theme.ON_SIGNAL), ("@signal", theme.SIGNAL), ("@fonts", ",".join(f"'{family}'" for family in theme.FONT_FAMILIES)), ("@bg", theme.BG), ("@raisedHover", theme.RAISED_HOVER), ("@raised", theme.RAISED), ("@selected", theme.SELECTED),
                          ("@cardHover", theme.CARD_HOVER), ("@card", theme.CARD), ("@pressed", theme.PRESSED), ("@navHover", theme.NAV_HOVER), ("@focus", theme.FOCUS_RING),
                          ("@accentPressed", theme.ACCENT_PRESSED), ("@accentHover", theme.ACCENT_HOVER), ("@selection", theme.SELECTION),
@@ -1660,6 +1663,7 @@ class ArchiveWindow(QMainWindow):
         self.reduced_motion = bool(self.config.get("reduced_motion", False))
         # The palette is chosen before anything is drawn, so the first frame is already right.
         theme.use(theme.resolve(self.config.get("appearance", "system")))
+        theme.set_density(self.config.get("density", "pointer"))
         fun.set_reduced(self.reduced_motion)
         fun.install_feedback(QApplication.instance())
         self.rail = bool(self.config.get("sidebar_rail", False))
@@ -1976,7 +1980,7 @@ class ArchiveWindow(QMainWindow):
             done()
             return
         self.rail_animation = QVariantAnimation(self)
-        self.rail_animation.setDuration(220)
+        self.rail_animation.setDuration(theme.MOTION_SLOW)
         self.rail_animation.setEasingCurve(QEasingCurve.OutCubic)
         self.rail_animation.setStartValue(0.0)
         self.rail_animation.setEndValue(1.0)
@@ -3171,7 +3175,7 @@ class ArchiveWindow(QMainWindow):
         arriving = self.details.isHidden()
         self.details.show()
         if arriving:
-            fun.slide_in(self.details, 32, 200)
+            fun.slide_in(self.details, 32, theme.MOTION_SLOW)
         if self.splitter.sizes()[1] < 280:
             self.splitter.setSizes([max(400, self.splitter.width() - 345), 345])
         self.show_status("")
@@ -4367,6 +4371,10 @@ class ArchiveWindow(QMainWindow):
         motion.setChecked(self.reduced_motion)
         motion.toggled.connect(self.set_reduced_motion)
         layout.addWidget(motion)
+        touch = QCheckBox(t("Bigger buttons for a touch screen"))
+        touch.setChecked(theme.DENSITY == "touch")
+        touch.toggled.connect(lambda on: self.set_density("touch" if on else "pointer"))
+        layout.addWidget(touch)
         layout.addSpacing(6)
         if self.hotkey:
             self.add_background_settings(layout)
@@ -4397,6 +4405,13 @@ class ArchiveWindow(QMainWindow):
         choice = choice if choice in theme.CHOICES else "system"
         self.save_setting("appearance", choice)
         theme.use(theme.resolve(choice))
+
+    def set_density(self, density):
+        """Bigger controls and sidebar rows for a finger, or the usual ones for a mouse. Takes effect at once."""
+        density = density if density in theme.DENSITIES else "pointer"
+        self.save_setting("density", density)
+        if theme.set_density(density):
+            self.restyle()
 
     def system_scheme_changed(self, *args):
         if self.config.get("appearance", "system") == "system":

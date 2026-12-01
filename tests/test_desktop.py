@@ -2570,7 +2570,7 @@ class ShellTests(unittest.TestCase):
         """The demo's settings file is shared, so nothing folded here leaks into other tests."""
         ui.fun.set_reduced(False)
         config = self.window.load_config()
-        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules", "appearance"):
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules", "appearance", "density"):
             config.pop(key, None)
         self.window.config = config
         self.window.save_config()
@@ -2785,6 +2785,25 @@ class ShellThemeTests(ShellTests):
         self.window.set_appearance("light")
         self.app.processEvents()
         self.assertEqual(ui.theme.name, "light")
+
+    def test_bigger_buttons_for_a_finger(self):
+        self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))
+        probe = ui.button("打开", None, None, "primary")
+        probe.setParent(self.window.main_area)
+        probe.show()
+        self.app.processEvents()
+        row = self.window.nav_buttons["all"]
+        before = (probe.sizeHint().height(), row.sizeHint().height())
+        self.assertLessEqual(before[0], 38)
+        self.window.set_density("touch")
+        self.app.processEvents()
+        self.assertEqual(self.window.config["density"], "touch")
+        self.assertGreaterEqual(probe.sizeHint().height(), 44)
+        self.assertGreaterEqual(row.sizeHint().height(), 44)
+        self.window.set_density("pointer")
+        self.app.processEvents()
+        self.assertEqual((probe.sizeHint().height(), row.sizeHint().height()), before)
+        probe.deleteLater()
 
     def test_the_deck_and_its_tiles_take_the_paper(self):
         deck = self.window.deck

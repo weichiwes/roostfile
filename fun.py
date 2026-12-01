@@ -506,17 +506,17 @@ class Feedback(QObject):
                 squash = watched.property("squash")
                 squash = float(squash) if squash is not None else .95
                 if squash < 1:
-                    animate(watched, 70, {"scale": squash}, QEasingCurve.OutQuad)
+                    animate(watched, theme.MOTION_FAST // 2, {"scale": squash}, QEasingCurve.OutQuad)  # A press answers at once.
         elif kind == QEvent.Type.MouseButtonRelease:
             effect = watched.graphicsEffect()
             if isinstance(effect, Motion) and effect.scale != 1.0:
-                animate(watched, 220, {"scale": 1.0}, QEasingCurve.OutBack)
+                animate(watched, theme.MOTION_BASE, {"scale": 1.0}, QEasingCurve.OutBack)
         elif watched.objectName() == "primary":
-            animate(watched, 160 if kind == QEvent.Type.Enter else 220, {"glow": 1.0 if kind == QEvent.Type.Enter else 0.0})
+            animate(watched, theme.MOTION_FAST if kind == QEvent.Type.Enter else theme.MOTION_BASE, {"glow": 1.0 if kind == QEvent.Type.Enter else 0.0})
         elif kind == QEvent.Type.Leave:
             effect = watched.graphicsEffect()
             if isinstance(effect, Motion) and effect.scale != 1.0:
-                animate(watched, 160, {"scale": 1.0})
+                animate(watched, theme.MOTION_FAST, {"scale": 1.0})
         return False
 
 
@@ -531,7 +531,7 @@ def install_feedback(app=None) -> Feedback:
     return found
 
 
-def slide_in(widget: QWidget, dx=28, duration_ms=200):
+def slide_in(widget: QWidget, dx=28, duration_ms=None):
     """A panel arrives from the side instead of popping: it is usable at once, only its picture moves."""
     effect = motion(widget)
     if effect is None or _reduced:
@@ -540,7 +540,7 @@ def slide_in(widget: QWidget, dx=28, duration_ms=200):
         return None
     effect.dx, effect.opacity = float(dx), 0.0
     effect.update()
-    return animate(widget, duration_ms, {"dx": 0.0, "opacity": 1.0})
+    return animate(widget, theme.MOTION_SLOW if duration_ms is None else duration_ms, {"dx": 0.0, "opacity": 1.0})
 
 
 class _Snapshot(QWidget):
@@ -561,10 +561,11 @@ class _Snapshot(QWidget):
         p.drawPixmap(QPointF(self.shift, 0), self.pixmap)
 
 
-def crossfade(host: QWidget, pixmap: QPixmap, duration_ms=160, drift=-12):
+def crossfade(host: QWidget, pixmap: QPixmap, duration_ms=None, drift=-12):
     """Fades a snapshot of the old content away over the new, drifting a little. Instant with reduced motion."""
     for old in host.findChildren(_Snapshot, options=Qt.FindDirectChildrenOnly):
         old.deleteLater()
+    duration_ms = theme.MOTION_BASE if duration_ms is None else duration_ms
     if _reduced or duration_ms <= 0 or pixmap.isNull() or not host.isVisible():
         return None
     shot = _Snapshot(host, pixmap)
