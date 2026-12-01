@@ -16,7 +16,7 @@ import random
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QLinearGradient
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -26,7 +26,8 @@ import study_report as sr
 from study_kit import StudyPage
 import theme
 
-COLUMN = 720  # The story's width in the window.
+COLUMN = 760  # The story's widest; it starts under the page title.
+HERO_NUMBER, NUMBER = 72, 56  # The hero's figure is the screen's one display number; the other cards' are a step down.
 SHEET_W = 540  # The shared picture's width before it is doubled, so it reads like a phone screenshot.
 SHEET_SCALE = 2
 STAGGER = .12
@@ -139,9 +140,13 @@ def paint_card_back(p, rect, accent, radius=16, quiet=False):
         p.drawPath(path)
 
 
-def paint_bars(p, rect, items, progress, row_h=30.0, label_w=104.0, note_w=128.0, size=13):
-    """Rows of label, a bar that grows, and a note. items: label, share (0..1), color, note."""
+def paint_bars(p, rect, items, progress, row_h=30.0, label_w=104.0, note_w=128.0, size=13, mono=False):
+    """Rows of label, a bar that grows, and a note. items: label, share (0..1), color, note.
+
+    mono is the window's quiet chart: every bar ACCENT, the longest solid and the rest at 60%.
+    The shared picture keeps a colour per kind."""
     p.save()
+    top = max((item["share"] for item in items), default=0)
     for index, item in enumerate(items):
         local = fun.ease_out_cubic(_local(progress, index, len(items)))
         top = rect.top() + index * row_h
@@ -156,10 +161,13 @@ def paint_bars(p, rect, items, progress, row_h=30.0, label_w=104.0, note_w=128.0
         p.drawRoundedRect(track, 5, 5)
         width = max(10.0, track.width() * item["share"]) * local
         if width > 0:
-            fill = QLinearGradient(track.left(), 0, track.left() + width, 0)
-            fill.setColorAt(0, _alpha(item["color"], .55))
-            fill.setColorAt(1, QColor(item["color"]))
-            p.setBrush(fill)
+            if mono:
+                p.setBrush(QColor(theme.ACCENT) if item["share"] >= top else _alpha(theme.ACCENT, .6))
+            else:
+                fill = QLinearGradient(track.left(), 0, track.left() + width, 0)
+                fill.setColorAt(0, _alpha(item["color"], .55))
+                fill.setColorAt(1, QColor(item["color"]))
+                p.setBrush(fill)
             p.drawRoundedRect(QRectF(track.left(), track.top(), width, track.height()), 5, 5)
         p.setPen(_alpha(theme.TEXT, local))
         p.setFont(fun.font(size))
@@ -575,16 +583,24 @@ class Card(QFrame):
     def kicker(self, text):
         return self.text(text, 14, theme.TEXT_2)
 
-    def big(self, target, format_value, unit="", color=None):
+    def big(self, target, format_value, unit="", size=NUMBER):
+        """The card's figure: bold, in the text colour, with figures of one width so counting up does not wobble."""
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE)
         number = QLabel(format_value(0 if not fun.reduced() else target))
-        number.setStyleSheet(f"color:{QColor(color or self.accent).name()}; font-size:60px; background:transparent;")
+        figure = fun.font(size, bold=True)
+        try:
+            from PySide6.QtGui import QFont
+            figure.setFeature(QFont.Tag("tnum"), 1)
+        except Exception:
+            pass
+        number.setFont(figure)
+        number.setStyleSheet(f"color:{QColor(theme.TEXT).name()}; font-size:{size}px; font-weight:bold; background:transparent;")
         row.addWidget(number, 0, Qt.AlignBottom)
         if unit:
             tail = QLabel(unit)
             tail.setTextFormat(Qt.PlainText)
-            tail.setStyleSheet(f"color:{theme.TEXT}; font-size:19px; background:transparent; padding-bottom:12px;")
+            tail.setStyleSheet(f"color:{theme.TEXT_2}; font-size:{theme.FONT_PAGE}px; background:transparent; padding-bottom:{size // 6}px;")
             row.addWidget(tail, 0, Qt.AlignBottom)
         row.addStretch(1)
         self.layout_.addLayout(row)
@@ -971,6 +987,49 @@ def duplicates_caption(r):
     return t("No copies at all. Neat.")
 
 
+class ExportDialog(QDialog):
+    """Before the long picture is saved: whether file names go in it. Off unless chosen; the page remembers the last choice."""
+
+    def __init__(self, names=False, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("Save as a long picture"))
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(3 * theme.SPACE, 3 * theme.SPACE, 3 * theme.SPACE, 3 * theme.SPACE)
+        layout.setSpacing(theme.SPACE)
+        title = QLabel(t("Save as a long picture"))
+        title.setStyleSheet(f"font-size:{theme.FONT_TITLE}px; font-weight:bold; color:{theme.TEXT};")
+        layout.addWidget(title)
+        note = QLabel(t("One tall picture of this report, sized for a phone, to share with friends."))
+        note.setWordWrap(True)
+        note.setStyleSheet(f"font-size:{theme.FONT_META}px; color:{theme.TEXT_2};")
+        layout.addWidget(note)
+        layout.addSpacing(theme.SPACE)
+        self.names_box = QCheckBox(t("Show file names in the picture"))
+        self.names_box.setChecked(bool(names))
+        layout.addWidget(self.names_box)
+        hint = QLabel(t("Off by default: the picture shows numbers and badges only."))
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"font-size:{theme.FONT_CAPTION}px; color:{theme.TEXT_3}; padding-left:26px;")
+        layout.addWidget(hint)
+        layout.addSpacing(2 * theme.SPACE)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(theme.SPACE)
+        buttons.addStretch(1)
+        self.cancel_button = QPushButton(t("Cancel"))
+        self.cancel_button.setCursor(Qt.PointingHandCursor)
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel_button)
+        self.export_button = QPushButton(t("Choose a folder and save"))
+        self.export_button.setObjectName("primary")
+        self.export_button.setCursor(Qt.PointingHandCursor)
+        self.export_button.setDefault(True)
+        self.export_button.clicked.connect(self.accept)
+        buttons.addWidget(self.export_button)
+        layout.addLayout(buttons)
+        self.setMinimumWidth(400)
+
+
 # ---- The page ---------------------------------------------------------------------------------------------
 
 
@@ -996,8 +1055,8 @@ class Page(StudyPage):
         holder = QWidget()
         holder.setObjectName("content")
         center = QHBoxLayout(holder)
-        center.setContentsMargins(3 * theme.SPACE, theme.SPACE, 3 * theme.SPACE, 5 * theme.SPACE)
-        center.addStretch(1)
+        # No left margin: the story starts under the page title, which the window already indents.
+        center.setContentsMargins(0, theme.SPACE, 3 * theme.SPACE, 5 * theme.SPACE)
         self.column = QWidget()
         self.column.setMaximumWidth(COLUMN)
         self.column.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -1008,6 +1067,7 @@ class Page(StudyPage):
         center.addStretch(1)
         self.scroll.setWidget(holder)
         self.story.addLayout(self.build_header())
+        self.show_names = False  # The export dialog's choice, kept while the app is open.
         self.body = QVBoxLayout()
         self.body.setSpacing(2 * theme.SPACE)
         self.story.addLayout(self.body)
@@ -1016,6 +1076,12 @@ class Page(StudyPage):
     def build_header(self):
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE)
+        switch = QFrame()
+        switch.setObjectName("viewSwitch")  # The window's segmented control: one batch of files, another way of looking.
+        segments = QHBoxLayout(switch)
+        segments.setContentsMargins(3, 3, 3, 3)
+        segments.setSpacing(2)
+        self.period_switch = switch
         self.period_buttons = QButtonGroup(self)
         for period in sr.PERIODS:
             b = QPushButton(period_label(period))
@@ -1025,16 +1091,13 @@ class Page(StudyPage):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, period=period: self.set_period(period))
             self.period_buttons.addButton(b)
-            row.addWidget(b)
+            segments.addWidget(b)
+        row.addWidget(switch)
         row.addStretch(1)
-        self.names_box = QCheckBox(t("Show file names in the picture"))
-        self.names_box.setToolTip(t("Off by default: the picture shows numbers and badges only."))
-        row.addWidget(self.names_box)
-        row.addSpacing(theme.SPACE)
-        self.save_button = QPushButton(t("Save as a long picture"))
+        self.save_button = QPushButton(t("Save as a long picture…"))
         self.save_button.setObjectName("primary")
         self.save_button.setCursor(Qt.PointingHandCursor)
-        self.save_button.clicked.connect(self.save_picture)
+        self.save_button.clicked.connect(self.open_export)
         row.addWidget(self.save_button)
         return row
 
@@ -1132,12 +1195,12 @@ class Page(StudyPage):
         card = self.add("hero", Card(theme.FUN_GOLD))
         card.kicker(range_text(r))
         card.text(took_in(r["period"]), 19, theme.TEXT)
-        card.big(r["count"], lambda value: f"{value:,.0f}", t("new files"))
+        card.big(r["count"], lambda value: f"{value:,.0f}", t("new files"), HERO_NUMBER)
         card.text(t("{size} in all", size=sr.size_text(r["size"])), 15, theme.TEXT)
         top = max((item["count"] for item in r["types"]), default=1)
         items = [{"label": type_label(item["type"]), "share": item["count"] / top, "color": type_color(item["type"]),
                   "note": f"{t('{count} files', count=item['count'])} · {sr.size_text(item['size'])}"} for item in r["types"]]
-        card.drawing(Painted(len(items) * 30, lambda p, rect, progress: paint_bars(p, rect, items, progress)))
+        card.drawing(Painted(len(items) * 30, lambda p, rect, progress: paint_bars(p, rect, items, progress, mono=True)))
         card.caption(hero_caption(r))
 
     def add_sources(self, r):
@@ -1150,7 +1213,7 @@ class Page(StudyPage):
             if r["chat_count"]:
                 card.text(t("{percent}% of them from WeChat/QQ", percent=round(r["chat_share"] * 100)), 15, theme.TEXT)
         items = source_items(r)[:5]
-        card.drawing(Painted(len(items) * 30, lambda p, rect, progress: paint_bars(p, rect, items, progress, label_w=150)))
+        card.drawing(Painted(len(items) * 30, lambda p, rect, progress: paint_bars(p, rect, items, progress, label_w=150, mono=True)))
         card.caption(sources_caption(r))
 
     def add_night(self, r):
@@ -1166,7 +1229,7 @@ class Page(StudyPage):
         card = self.add("busiest", Card(theme.FUN_SKY))
         card.kicker(t("Your busiest day"))
         moment = datetime.fromisoformat(busy["date"])
-        card.text(day_text(moment), 40, theme.FUN_SKY)
+        card.text(day_text(moment), theme.FONT_HERO, theme.TEXT)
         card.big(busy["count"], lambda value: f"{value:,.0f}", t("files, on a {weekday}", weekday=t(WEEKDAYS[busy["weekday"]])))
         card.caption(busiest_caption(r))
 
@@ -1187,7 +1250,7 @@ class Page(StudyPage):
         card = self.add("shelf", Card(theme.FUN_GOLD))
         card.kicker(t("Your shelf: every file is a book, the opened ones are lit"))
         percent = r["opened_size_share"] * 100
-        headline = card.text(hoard_line(r, 0 if not fun.reduced() else percent), 30, theme.FUN_GOLD)
+        headline = card.text(hoard_line(r, 0 if not fun.reduced() else percent), theme.FONT_HERO, theme.TEXT)
         card.counters.append((headline, percent, lambda value: hoard_line(r, value)))
         biggest = r["biggest"]
         card.text(t("{opened} of {count} files opened · biggest: {name}, {size}", opened=r["opened_count"], count=r["count"],
@@ -1316,6 +1379,19 @@ class Page(StudyPage):
 
     # Sharing
 
+    def open_export(self):
+        """The export dialog: whether names go in the picture is decided here, at export time. Returns the dialog."""
+        if not self.report:
+            return None
+        dialog = ExportDialog(self.show_names, self)
+        dialog.accepted.connect(lambda: self.export_chosen(dialog.names_box.isChecked()))
+        dialog.open()
+        return dialog
+
+    def export_chosen(self, names):
+        self.show_names = names
+        self.save_picture()
+
     def save_picture(self):
         if not self.report:
             return
@@ -1325,7 +1401,7 @@ class Page(StudyPage):
 
     def export_to(self, folder, names=None):
         """Saves the report as one tall picture in a folder the person chose. Returns the path, or None."""
-        names = self.names_box.isChecked() if names is None else names
+        names = self.show_names if names is None else names
         sheet = ShareSheet(self.report, names)
         stem = f"{t('Year in files')}-{period_label(self.period)}-{datetime.fromtimestamp(self.report['now']).strftime('%Y-%m-%d')}"
         path = Path(folder) / f"{stem}.png"
