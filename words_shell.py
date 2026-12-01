@@ -23,4 +23,9 @@ WORDS = {
     "{count} new files are not read yet. They can be found once they are.": "还有 {count} 份新文件没读完，读完就能搜到。",
     "New files are still being read. They can be found once they are.": "新文件还在读，读完就能搜到。",
     "The words in {count} pictures are still being read.": "还有 {count} 张图片里的文字没读完。",
+    "Press ← or → to pick another file": "按 ← → 换一份",
+    "Just came in": "刚收进来",
+    "Add a folder and new files show up here": "接入一个文件夹，新文件会出现在这里",
+    "From {folder}": "来自「{folder}」",
+    "Take a look ›": "去看看 ›",
 }

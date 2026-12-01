@@ -94,6 +94,14 @@ QSpinBox, QDateEdit {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLI
 QFrame#kyTodo {{ background:{theme.CARD}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
 QFrame#kyTodo[state="late"] {{ border:1px solid {theme.WARNING}; }}
 QFrame#kyTodo[state="done"] {{ background:transparent; }}
+QFrame#kyTodo[first="true"] {{ background:{theme.SIGNAL_SOFT}; border:none; }}
+QPushButton#kyQuiet {{ background:transparent; border:1px solid transparent; border-radius:{theme.RADIUS_SMALL}px; padding:6px 10px; color:{theme.TEXT_2}; text-align:right; }}
+QPushButton#kyQuiet:hover {{ background:{theme.RAISED}; color:{theme.TEXT}; }}
+QPushButton#kyQuiet:pressed {{ background:{theme.PRESSED}; }}
+QPushButton#kyDo {{ background:{theme.SIGNAL_SOLID}; color:{theme.ON_SIGNAL}; border:1px solid transparent; border-radius:{theme.RADIUS_SMALL}px; padding:6px 14px; font-weight:bold; }}
+QPushButton#kyDo:hover {{ background:{theme.SIGNAL}; }}
+QLabel#kyCount {{ background:{theme.RAISED}; color:{theme.TEXT_2}; border-radius:11px; padding:2px 10px; font-size:12px; font-weight:bold; }}
+QLabel#kyCountAll {{ background:{theme.SELECTED}; color:{theme.ACCENT}; border-radius:11px; padding:2px 10px; font-size:12px; font-weight:bold; }}
 QFrame#kyPeek {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
 QLabel#kyDone {{ font-size:14px; color:{theme.TEXT_3}; text-decoration:line-through; }}
 QComboBox#kyPick {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:4px 8px; color:{theme.TEXT}; min-width:120px; }}
@@ -291,6 +299,80 @@ class BigNumber(QWidget):
 
 
 FlipCounter = BigNumber  # The old name, for anything that still says it.
+
+
+REGISTRATION = (10, 10)  # Online registration opens around 10 October; the line starts there.
+
+
+class MarkLine(QWidget):
+    """A thin line under the big number that answers "where am I": from registration to the exam, or a score among the lines.
+
+    set_span: the walked part runs moss to orange and ends in an orange dot, with a word at each end.
+    set_marks: a score as a dot on a scale, with the lines it is measured against as ticks named underneath.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.share = 0.0
+        self.ends = ("", "")
+        self.marks = []
+        self.setFixedHeight(38)
+        self.setMinimumWidth(160)
+        self.setMaximumWidth(460)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_span(self, share, start, end):
+        self.share = max(0.0, min(1.0, share))
+        self.ends, self.marks = (start, end), []
+        self.update()
+
+    def set_marks(self, share, marks):
+        """marks: [(share 0..1, words)], drawn as ticks; share is where the score sits."""
+        self.share = max(0.0, min(1.0, share))
+        self.ends, self.marks = ("", ""), [(max(0.0, min(1.0, at)), words) for at, words in marks]
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        left, right, y = 6.0, self.width() - 6.0, 10.0
+        span = right - left
+        track = QPainterPath()
+        track.addRoundedRect(QRectF(left, y - 3, span, 6), 3, 3)
+        p.fillPath(track, QColor(theme.RAISED))
+        reach = left + span * self.share
+        walked = QPainterPath()
+        walked.addRoundedRect(QRectF(left, y - 3, max(6.0, reach - left), 6), 3, 3)
+        from PySide6.QtGui import QLinearGradient
+        paint = QLinearGradient(left, 0, max(left + 1, reach), 0)
+        paint.setColorAt(0, QColor(theme.ACCENT))
+        paint.setColorAt(1, QColor(theme.SIGNAL_SOLID) if not self.marks else QColor(theme.ACCENT))
+        p.fillPath(walked, paint)
+        p.setFont(fun.font(theme.FONT_CAPTION))
+        metrics = p.fontMetrics()
+        baseline = y + 12 + metrics.ascent()
+        p.setPen(QColor(theme.TEXT_3))
+        if self.ends[0]:
+            p.drawText(QPointF(left, baseline), self.ends[0])
+        if self.ends[1]:
+            p.drawText(QPointF(right - metrics.horizontalAdvance(self.ends[1]), baseline), self.ends[1])
+        placed = []
+        for at, words in self.marks:
+            x = left + span * at
+            p.setPen(QPen(QColor(theme.TEXT_2), 1.5))
+            p.drawLine(QPointF(x, y - 7), QPointF(x, y + 7))
+            width = metrics.horizontalAdvance(words)
+            start = max(0.0, min(self.width() - width, x - width / 2))
+            row = 0 if all(start > end + 6 or start + width + 6 < begin for begin, end, line in placed if line == 0) else 1
+            placed.append((start, start + width, row))
+            p.setPen(QColor(theme.TEXT_3))
+            p.drawText(QPointF(start, baseline + row * (metrics.height() - 2)), words)
+        p.setPen(Qt.NoPen)
+        halo = QColor(theme.SIGNAL_SOFT)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(reach, y), 8, 8)
+        p.setBrush(QColor(theme.SIGNAL_SOLID))
+        p.drawEllipse(QPointF(reach, y), 4.5, 4.5)
 
 
 # ---------------------------------------------------------------- the bag
@@ -640,16 +722,20 @@ class Page(StudyPage):
         for widget in (self.hero_kicker, self.hero_title, self.hero_line, self.hero_note):
             widget.setWordWrap(True)
             words.addWidget(widget)
+        words.addSpacing(4)
+        self.hero_line_mark = MarkLine()
+        words.addWidget(self.hero_line_mark)
         words.addStretch()
         row.addLayout(words, 1)
         tools = QVBoxLayout()
-        tools.setSpacing(8)
-        tools.addWidget(_button(t("Exam dates..."), self.edit_dates, "kySoft"))
-        self.route_button = _button(t("Add to Exam routes"), self.add_to_routes, "kySoft")
-        tools.addWidget(self.route_button)
+        tools.setSpacing(2)
+        # One stage-changing action stands out; the settings are quiet links.
         self.scores_button = _button(t("Scores are out"), self.toggle_scores_out, "kySoft")
         tools.addWidget(self.scores_button)
-        self.goal_button = _button(t("Pin my goal school..."), self.edit_goal, "kySoft")
+        tools.addWidget(_button(t("Exam dates..."), self.edit_dates, "kyQuiet"))
+        self.route_button = _button(t("Add to Exam routes"), self.add_to_routes, "kyQuiet")
+        tools.addWidget(self.route_button)
+        self.goal_button = _button(t("Pin my goal school..."), self.edit_goal, "kyQuiet")
         tools.addWidget(self.goal_button)
         tools.addStretch()
         row.addLayout(tools)
@@ -684,14 +770,27 @@ class Page(StudyPage):
                 self.counter.set_text("✓", t("Ashore"), False)
             elif where["phase"] == "after":
                 out_on, known = logic.scores_day(self.setup)
+                summary = logic.score_summary(self.setup)
+                total = summary["total"]
+                left = max(0, (out_on - self.now().date()).days)
                 if logic.stage(self.setup, self.now()) == "waiting":
                     self.hero_title.setText(t("The exam is over. Well done!"))
-                    self.hero_line.setText(t("Scores out on {day}.", day=long_date(out_on)) if known else
-                                           t("Scores usually come out in late February; each province announces its own day."))
-                    self.counter.set_text(str(max(0, (out_on - self.now().date()).days)), t("days to scores") if known else t("days, roughly"), flip)
+                    if total is not None:
+                        # With an estimate in, the estimate is the number; the wait becomes a line.
+                        self.counter.set_text(str(total), t("estimated"), flip)
+                        self.hero_line.setText(t("Scores out on {day}, in {days} days.", day=long_date(out_on), days=left) if known else
+                                               t("Scores come out in about {days} days, usually late February.", days=left))
+                    else:
+                        self.hero_line.setText(t("Scores out on {day}.", day=long_date(out_on)) if known else
+                                               t("Scores usually come out in late February; each province announces its own day."))
+                        self.counter.set_text(str(left), t("days to scores") if known else t("days, roughly"), flip)
                 else:
-                    total = logic.score_summary(self.setup)["total"]
-                    self.hero_title.setText(t("Scores are out. Next: the lines and the retest."))
+                    gap = summary["retest_gap"]
+                    if gap is not None:
+                        self.hero_title.setText(t("{gap} above last year's retest line", gap=gap) if gap >= 0 else
+                                                t("{gap} below last year's retest line", gap=-gap))
+                    else:
+                        self.hero_title.setText(t("Scores are out. Next: the lines and the retest."))
                     self.hero_line.setText(t("The national line usually comes in March; then retests, and transfers open."))
                     self.counter.set_text(str(total) if total is not None else "–", t("total score"), flip)
             else:
@@ -702,6 +801,7 @@ class Page(StudyPage):
                 nxt = next((row for row in logic.todo(self.setup, self.now()) if row["state"] in ("late", "now")), None)
                 if nxt:
                     self.hero_note.setText(t("Next up: {thing}", thing=t(nxt["title"])))
+        self.update_mark_line(where)
         if where["phase"] not in ("before", "eve"):
             self.hero_note.setText(t("Times and rooms as on your admission ticket."))
         self.hero_note.setVisible(where["phase"] in ("before", "eve", "exam"))
@@ -712,6 +812,29 @@ class Page(StudyPage):
         self.update_route_button()
         self.goal_button.setText(t("Edit my goal...") if logic.goal(self.setup) else t("Pin my goal school..."))
         self.update_stages()
+
+    def update_mark_line(self, where):
+        """Before the exam: how far from registration to the first paper. After: the total among the lines."""
+        mark = self.hero_line_mark
+        if where["phase"] in ("before", "eve"):
+            first = logic.exam_days(self.setup)[0]
+            start = date(first.year, REGISTRATION[0], REGISTRATION[1])
+            whole = max(1, (first - start).days)
+            mark.set_span(((self.now().date() - start).days) / whole, t("Registered in October"), t("Preliminary exam"))
+            mark.show()
+            return
+        summary = logic.score_summary(self.setup)
+        total = summary["total"]
+        lines = [(value, words) for value, words in ((summary["national_total"], t("National line {score}", score=summary["national_total"])),
+                                                      (summary["retest_total"], t("Last year's retest line {score}", score=summary["retest_total"])))
+                 if value is not None]
+        if where["phase"] != "after" or total is None or not lines:
+            mark.hide()
+            return
+        values = [total] + [value for value, _ in lines]
+        low, high = min(values) - 40, max(values) + 30
+        mark.set_marks((total - low) / (high - low), [((value - low) / (high - low), words) for value, words in lines])
+        mark.show()
 
     def tick_clock(self):
         if not self.isVisible():
@@ -805,7 +928,15 @@ class Page(StudyPage):
     # Before the exam
 
     def _build_todo(self, body):
-        column = self._section(body, "Before the exam", t("What students usually forget in the last weeks. Tick them off; the next one shows on top."))
+        column = self._section(body, "Before the exam")
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.todo_count = _label("", "kyCount")
+        head.addWidget(self.todo_count, 0, Qt.AlignVCenter)
+        self.todo_head = _label("", "kyNote")
+        self.todo_head.setWordWrap(True)
+        head.addWidget(self.todo_head, 1)
+        column.addLayout(head)
         self.todo_box = QVBoxLayout()
         self.todo_box.setSpacing(6)
         column.addLayout(self.todo_box)
@@ -818,10 +949,21 @@ class Page(StudyPage):
                 widget.setParent(None)
                 widget.deleteLater()
         self.todo_rows = logic.todo(self.setup, self.now())
+        done = sum(row["state"] == "done" for row in self.todo_rows)
+        open_now = [row for row in self.todo_rows if row["state"] in ("late", "now")]
+        everything = done == len(self.todo_rows)
+        self.todo_count.setObjectName("kyCountAll" if everything else "kyCount")
+        self.todo_count.setStyleSheet(self.todo_count.styleSheet())  # A new name needs a fresh look.
+        self.todo_count.setText(t("{done} / {total} done", done=done, total=len(self.todo_rows)))
+        self.todo_head.setText(t("All done. Now just keep to your rhythm.") if everything else
+                               t("What students usually forget in the last weeks. Tick them off; the next one shows on top."))
+        first = open_now[0]["key"] if open_now else None
+        self.todo_first = first
         for row in self.todo_rows:
             frame = QFrame()
             frame.setObjectName("kyTodo")
             frame.setProperty("state", row["state"])
+            frame.setProperty("first", row["key"] == first)
             line = QHBoxLayout(frame)
             line.setContentsMargins(12, 10, 12, 10)
             line.setSpacing(12)
@@ -842,6 +984,9 @@ class Page(StudyPage):
             line.addWidget(when, 0, Qt.AlignTop)
             if row["key"] == "bag" and row["state"] != "done":
                 line.addWidget(_button(t("Open the list"), lambda: self.select_section("bring"), "kySoft"), 0, Qt.AlignTop)
+            if row["key"] == first:
+                # Today's first thing: the one solid orange button on the page.
+                line.addWidget(_button(t("Done it"), lambda checked=False, key=row["key"]: self.tick_todo(key, True), "kyDo"), 0, Qt.AlignTop)
             self.todo_box.addWidget(frame)
 
     def todo_when(self, row):

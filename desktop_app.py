@@ -97,6 +97,9 @@ ROO_CLICK_GAP = 20  # Seconds between lines a click can bring.
 ROO_SAID_KEPT = 200  # Lines she has said, remembered so each is said once.
 HOME_FILES = 9
 HOME_USED = 5
+FRESH_TILES = 3  # New arrivals under the deck.
+CHAT_FOLDERS = ("wechat files", "xwechat_files", "tencent files", "wxwork files", "com.tencent.xinwechat", "com.tencent.qq")  # As study_report counts them.
+FRESH_MIN_PAGE = 520  # Below this the deck keeps the room.
 FILE_TYPES = (("Documents", "file"), ("Images", "image"), ("Spreadsheets", "table"), ("Media", "music"), ("Code", "code"), ("Other", "folder"))
 _fonts_loaded = False
 
@@ -248,6 +251,51 @@ def label(text, name="", parent=None):
     if name:
         result.setObjectName(name)
     return result
+
+
+class ElidingLabel(QLabel):
+    """One line that shortens itself with an ellipsis instead of pushing its row wider; the full text is the tooltip."""
+
+    def __init__(self, text="", name="", parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        if name:
+            self.setObjectName(name)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(24)
+        self.full = ""
+        self.setText(text)
+
+    def setText(self, text):
+        self.full = str(text)
+        self._elide()
+
+    def text_full(self):
+        return self.full
+
+    def _elide(self):
+        shown = self.fontMetrics().elidedText(self.full, Qt.ElideRight, max(24, self.width()))
+        super().setText(shown)
+        self.setToolTip(self.full if shown != self.full else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._elide()
+
+
+def arrival_source(row):
+    """Where a file came from, in a student's words: the chat app, or the folder it sits in."""
+    path = str(row.get("path") or "")
+    lowered = path.replace("\\", "/").lower()
+    if any(f"/{name}/" in f"/{lowered}/" for name in CHAT_FOLDERS):
+        return t("From WeChat/QQ")
+    folder = os.path.basename(os.path.dirname(path)) if path else ""
+    return t("From {folder}", folder=folder) if folder else t("New")
 
 
 def button(text, callback=None, glyph=None, name="", checkable=False):
@@ -999,6 +1047,7 @@ class NavButton(QPushButton):
         self.clicked.connect(callback)
         self.count = label("", "navCount", self)
         self.count.setAttribute(Qt.WA_TransparentForMouseEvents)
+        themed(self.count, self.badge_look)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 8, 0)
         layout.addStretch()
@@ -1017,7 +1066,14 @@ class NavButton(QPushButton):
         signal = bool(text)
         if self.count.property("signal") != signal:
             self.count.setProperty("signal", signal)
-            repolish(self.count)
+            self.badge_look()
+
+    def badge_look(self):
+        """The pill carries its own sheet: a property rule alone is lost when the row it sits in is polished again."""
+        signal = bool(self.count.property("signal"))
+        self.count.setStyleSheet(f"QLabel {{ font-size:12px; font-weight:bold; color:{theme.SIGNAL}; background:{theme.SIGNAL_SOFT};"
+                                 f" border-radius:9px; padding:1px 8px; }}" if signal else "")
+        self.count.updateGeometry()
 
     def set_rail(self, rail):
         """In the icon rail a row is its glyph, and its name moves into a tooltip."""
@@ -1383,11 +1439,21 @@ QLabel#brand { font-size:16px; font-weight:bold; }
 QLabel#brandSub,QLabel#caption { font-size:12px; color:@text3; }
 QLabel#section { font-size:12px; color:@text3; }
 QLabel#navCount { font-size:12px; color:@text3; }
-QLabel#navCount[signal="true"] { font-weight:bold; color:@signal; background:@signalSoft; border-radius:9px; padding:1px 8px; }
 QLabel#title { font-size:20px; font-weight:bold; }
 QLabel#hint { font-size:13px; color:@text2; }
 QLabel#keycap { font-size:12px; color:@text2; background:@raised; border:none; border-radius:6px; padding:2px 6px; }
 QLabel#detailTitle { font-size:16px; font-weight:bold; }
+QLabel#selectTitle,QLabel#sectionTitle { font-size:16px; font-weight:bold; color:@text; }
+QFrame#selectBar { background:@card; border:1px solid @hairline; border-radius:14px; }
+QFrame#homeHint { background:@card; border:1px solid @hairline; border-radius:14px; min-height:34px; }
+QLabel#hintPill { background:@signalSoft; color:@signal; font-size:12px; font-weight:bold; border-radius:12px; padding:3px 10px; }
+QLabel#hintLine { font-size:14px; color:@text; }
+QLabel#freshName { font-size:14px; color:@text; }
+QPushButton#freshTile { background:@card; border:1px solid @hairline; border-radius:14px; text-align:left; padding:0; }
+QPushButton#freshTile:hover { background:@cardHover; }
+QPushButton#freshTile:focus { border-color:@focus; }
+QPushButton#freshAdd { background:transparent; border:1px dashed @hairlineStrong; border-radius:14px; color:@text2; font-size:13px; font-weight:normal; padding:0 12px; }
+QPushButton#freshAdd:hover { color:@text; background:@raised; }
 QLabel#chip { color:@accent; background:@selected; border:none; border-radius:10px; padding:3px 10px; font-size:12px; }
 QLabel#match { color:@accent; font-size:12px; }
 QLabel#warning { color:@warning; font-size:12px; }
@@ -1708,6 +1774,21 @@ class ArchiveWindow(QMainWindow):
         content_header.addWidget(self.clear_filters)
         self.content_layout.addLayout(content_header)
         self.content_layout.addSpacing(8)
+        self.home_hint = QFrame()
+        self.home_hint.setObjectName("homeHint")
+        hint_row = QHBoxLayout(self.home_hint)
+        hint_row.setContentsMargins(12, 8, 8, 8)
+        hint_row.setSpacing(12)
+        self.home_hint_pill = label("", "hintPill")
+        hint_row.addWidget(self.home_hint_pill, 0, Qt.AlignVCenter)
+        self.home_hint_text = ElidingLabel("", "hintLine")
+        hint_row.addWidget(self.home_hint_text, 1)
+        self.home_hint_go = button(t("Take a look ›"), lambda checked=False: self.open_home_hint(), None, "quiet")
+        hint_row.addWidget(self.home_hint_go, 0, Qt.AlignVCenter)
+        self.home_hint_key = None
+        self.home_hint.hide()
+        self.content_layout.addWidget(self.home_hint)
+        self.content_layout.addSpacing(8)
         self.pages = FadeStack()
         self.content_layout.addWidget(self.pages, 1)
         self.pending_note = label("", "caption")  # "3 new files are not read yet", under results that may be missing them.
@@ -1985,20 +2066,49 @@ class ArchiveWindow(QMainWindow):
         self.deck.dragged.connect(self.drag_file)
         self.deck.menu_requested.connect(self.show_file_menu)
         layout.addWidget(self.deck, 1)
-        self.deck_focus_label = label("", "detailTitle")
-        self.deck_focus_label.setAlignment(Qt.AlignCenter)
-        self.deck_focus_label.setWordWrap(True)
-        layout.addWidget(self.deck_focus_label)
+        layout.addSpacing(8)
+        # The chosen file and what can be done with it, so a selection always leads somewhere.
+        self.select_bar = QFrame()
+        self.select_bar.setObjectName("selectBar")
+        bar = QHBoxLayout(self.select_bar)
+        bar.setContentsMargins(16, 10, 10, 10)
+        bar.setSpacing(8)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        self.deck_focus_label = label("", "selectTitle")
+        self.deck_focus_label.setMinimumWidth(80)
+        self.deck_focus_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        words.addWidget(self.deck_focus_label)
         self.deck_focus_meta = label("", "caption")
-        self.deck_focus_meta.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.deck_focus_meta)
-        layout.addSpacing(4)
-        deck_controls = QHBoxLayout()
-        deck_controls.addStretch()
+        self.deck_focus_meta.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        words.addWidget(self.deck_focus_meta)
+        bar.addLayout(words, 1)
+        self.deck_keys = label("← →", "keycap")
+        self.deck_keys.setToolTip(t("Press ← or → to pick another file"))
+        bar.addWidget(self.deck_keys, 0, Qt.AlignVCenter)
         self.deck_mode = button(t("Spread out"), self.toggle_deck_layout, None, "quiet")
-        deck_controls.addWidget(self.deck_mode)
-        deck_controls.addStretch()
-        layout.addLayout(deck_controls)
+        bar.addWidget(self.deck_mode, 0, Qt.AlignVCenter)
+        self.deck_folder = button(t("Show in folder"), lambda checked=False: self.reveal_file(self.deck_focus_id), "folder")
+        bar.addWidget(self.deck_folder, 0, Qt.AlignVCenter)
+        self.deck_open = button(t("Open"), lambda checked=False: self.open_file(self.deck_focus_id), None, "primary")
+        bar.addWidget(self.deck_open, 0, Qt.AlignVCenter)
+        self.deck_focus_id = None
+        layout.addWidget(self.select_bar)
+        # New arrivals: what "Last 7 days" in the sidebar used to show, a glance rather than a place.
+        self.fresh = QWidget()
+        fresh = QVBoxLayout(self.fresh)
+        fresh.setContentsMargins(0, 16, 0, 0)
+        fresh.setSpacing(8)
+        fresh.addWidget(label(t("Just came in"), "sectionTitle"))
+        self.fresh_row = QHBoxLayout()
+        self.fresh_row.setSpacing(8)
+        fresh.addLayout(self.fresh_row)
+        self.fresh_tiles = []
+        self.fresh_rows = []
+        self.fresh.hide()
+        layout.addWidget(self.fresh)
+        page.installEventFilter(self)
+        self.fan_page = page
         self.pages.addWidget(page)
 
     def build_empty_page(self):
@@ -2464,6 +2574,9 @@ class ArchiveWindow(QMainWindow):
 
     def eventFilter(self, watched, event):
         """Arrow keys move between the search box and the results."""
+        if watched is getattr(self, "fan_page", None) and event.type() == QEvent.Resize:
+            self.fit_fan_page()
+            return False
         if watched is self.search and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
             focused = event.type() == QEvent.FocusIn
             if self.search_box.property("focused") != focused:
@@ -2840,6 +2953,7 @@ class ArchiveWindow(QMainWindow):
             if not query:
                 self.filter_row.hide()
                 self.chip_row.hide()
+                self.home_hint.hide()
                 self.pending_note.hide()
                 if self.place == "links":
                     self.show_map()
@@ -2877,6 +2991,8 @@ class ArchiveWindow(QMainWindow):
         if focus_row:
             self.deck.set_selected(focus_row["id"])
         self.update_deck_caption(focus_row)
+        self.fill_home_hint(at_home)
+        self.fill_fresh(at_home and self.view_mode == "fan")
         self.section_title.setText(t("Results") if query else self.place_title())
         self.result_count.setText(file_count(total))
         first_run = not self.rows and (not self.core.sources() or (self.scanning and not self.scan_automatic and not query))
@@ -3116,11 +3232,111 @@ class ArchiveWindow(QMainWindow):
             self.preview_text.ensureCursorVisible()
 
     def update_deck_caption(self, row):
-        self.deck_focus_label.setText(row["name"] if row else "")
+        self.deck_focus_id = row["id"] if row else None
+        self.deck_focus_name = row["name"] if row else ""
         if row and row.get("last_used"):
             self.deck_focus_meta.setText(f"{kind_text(row)}   {t('Used {date}', date=date_text(row['last_used']))}")
         else:
             self.deck_focus_meta.setText(f"{kind_text(row)}   {date_text(row.get('mtime'))}" if row else "")
+        self.select_bar.setVisible(bool(row))
+        self.elide_deck_caption()
+
+    def elide_deck_caption(self):
+        name = getattr(self, "deck_focus_name", "")
+        room = max(80, self.deck_focus_label.width())
+        self.deck_focus_label.setText(self.deck_focus_label.fontMetrics().elidedText(name, Qt.ElideMiddle, room))
+        self.deck_focus_label.setToolTip(name if self.deck_focus_label.text() != name else "")
+
+    def fit_fan_page(self):
+        """New arrivals only when the deck keeps enough room to be a deck."""
+        page = getattr(self, "fan_page", None)
+        if page is None:
+            return
+        wanted = bool(self.fresh_rows)
+        room = page.height() >= FRESH_MIN_PAGE
+        if self.fresh.isVisibleTo(page) != (wanted and room):
+            self.fresh.setVisible(wanted and room)
+        QTimer.singleShot(0, self, self.elide_deck_caption)
+
+    def fill_fresh(self, at_home):
+        """The newest few files of the past week, as tiles, with where each came from."""
+        rows = []
+        if at_home:
+            filters = resolve_filters({}, "All", "Last 7 days")
+            try:
+                rows = load_results(self.core, {**self.search_args, **filters, "sort": "recent", "relevance": False}, limit=FRESH_TILES)["rows"]
+            except Exception:
+                traceback.print_exc()
+        self.fresh_rows = rows
+        while self.fresh_row.count():
+            item = self.fresh_row.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.fresh_tiles = []
+        for row in rows:
+            tile = QPushButton()
+            tile.setObjectName("freshTile")
+            tile.setCursor(Qt.PointingHandCursor)
+            tile.setMinimumHeight(60)
+            tile.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            inner = QHBoxLayout(tile)
+            inner.setContentsMargins(12, 8, 12, 8)
+            inner.setSpacing(10)
+            glyph = QLabel()
+            glyph.setPixmap(icon(file_glyph(row), theme.ACCENT, 20).pixmap(20, 20))
+            glyph.setAttribute(Qt.WA_TransparentForMouseEvents)
+            inner.addWidget(glyph, 0, Qt.AlignVCenter)
+            words = QVBoxLayout()
+            words.setSpacing(1)
+            name = ElidingLabel(row["name"], "freshName")
+            words.addWidget(name)
+            words.addWidget(ElidingLabel(f"{arrival_source(row)} · {date_text(row.get('mtime'))}", "caption"))
+            inner.addLayout(words, 1)
+            tile.setToolTip(row["name"])
+            tile.clicked.connect(lambda checked=False, file_id=row["id"]: self.pick_fresh(file_id))
+            self.fresh_row.addWidget(tile, 1)
+            self.fresh_tiles.append(tile)
+        add = QPushButton(t("Add a folder and new files show up here"))
+        add.setObjectName("freshAdd")
+        add.setCursor(Qt.PointingHandCursor)
+        add.setMinimumHeight(60)
+        add.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        add.clicked.connect(lambda checked=False: self.add_source())
+        self.fresh_row.addWidget(add, 1)
+        for tile in self.fresh_tiles + [add]:
+            tile.show()
+        self.fit_fan_page()
+
+    def pick_fresh(self, file_id):
+        """A tile picks its file in the deck when it is there, and shows its details either way."""
+        if file_id in {tile.file_id for tile in self.deck._tiles}:
+            self.deck.set_selected(file_id)
+        self.select_file(file_id)
+
+    def fill_home_hint(self, at_home):
+        """A turned-on module with something due puts one line above the files: the reason to open it today."""
+        found = None
+        if at_home:
+            for key in self.enabled_modules():
+                try:
+                    ask = getattr(importlib.import_module(f"study_{key}"), "home_hint", None)
+                    found = ask(self.core) if callable(ask) else None
+                except Exception:
+                    traceback.print_exc()
+                    found = None
+                if found:
+                    break
+        self.home_hint_key = found["key"] if found else None
+        if found:
+            wording, values = found["pill"]
+            self.home_hint_pill.setText(t(wording, **values))
+            wording, values = found["line"]
+            self.home_hint_text.setText(t(wording, **{name: t(value) if isinstance(value, str) else value for name, value in values.items()}))
+        self.home_hint.setVisible(bool(found))
+
+    def open_home_hint(self):
+        if self.home_hint_key:
+            self.select_place(f"study:{self.home_hint_key}")
 
     def close_details(self):
         self.save_tags()

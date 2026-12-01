@@ -20,6 +20,7 @@ import time as _time
 from datetime import date, datetime, time, timedelta
 
 TODAY = None  # Tests pin "today" here.
+HINT_DAYS = 100  # The home page mentions the exam from about the start of the autumn sprint.
 
 
 def today() -> date:
@@ -867,3 +868,30 @@ def nav_badge(core, now=None):
     if where["phase"] == "exam":
         return ("Exam days", {})
     return None
+
+
+def home_hint(core, now=None):
+    """One line for the home page while the exam is close, or None: {key, pill: (wording, values), line: (wording, values)}.
+
+    It is the reason to open the module today: what is left to do before the exam, or the next session on exam days.
+    """
+    setup = settings(core)
+    where = phase(setup, now)
+    if where["phase"] == "exam":
+        session = where["session"]
+        if not session:
+            return None
+        clock = session["start"].strftime("%H:%M")
+        line = ("Under way: {subject}", {"subject": session["subject"]}) if where["state"] == "now" else \
+            ("Next: {time} {subject}", {"time": clock, "subject": session["subject"]})
+        return {"key": "kaoyan", "pill": ("Kaoyan · exam days", {}), "line": line}
+    if where["phase"] not in ("before", "eve") or where["days"] > HINT_DAYS:
+        return None
+    pill = ("Kaoyan · tomorrow", {}) if where["phase"] == "eve" else ("Kaoyan · {days} days", {"days": where["days"]})
+    left = [row for row in todo(setup, _moment(now)) if row["state"] in ("now", "late")]
+    if not left:
+        return {"key": "kaoyan", "pill": pill, "line": ("Today's are all done", {})}
+    first = left[0]["title"]
+    if len(left) == 1:
+        return {"key": "kaoyan", "pill": pill, "line": ("1 thing left today: {first}", {"first": first})}
+    return {"key": "kaoyan", "pill": pill, "line": ("{count} things left today, first: {first}", {"count": len(left), "first": first})}

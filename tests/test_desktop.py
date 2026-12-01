@@ -2000,6 +2000,27 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.window.section_title.text(), t("Pick up where you left off"))
         self.assertEqual(self.window.deck_focus_label.text(), used["name"])
         self.assertIn(t("Used {date}", date=ui.date_text(time.time())), self.window.deck_focus_meta.text())
+        # The bar under the deck acts on the chosen file.
+        self.assertFalse(self.window.select_bar.isHidden())
+        with patch.object(self.window, "open_file") as opened, patch.object(self.window, "reveal_file") as revealed:
+            self.window.deck_open.click()
+            self.window.deck_folder.click()
+        opened.assert_called_once_with(used["id"])
+        revealed.assert_called_once_with(used["id"])
+        # Files from the past week show as tiles under it, newest first, with where they came from.
+        self.assertEqual([row["id"] for row in self.window.fresh_rows], [row["id"] for row in self.window.rows[:ui.FRESH_TILES]])
+        self.assertEqual(len(self.window.fresh_tiles), ui.FRESH_TILES)
+        with patch.object(self.window, "select_file") as picked:
+            self.window.fresh_tiles[0].click()
+        picked.assert_called_once_with(self.window.fresh_rows[0]["id"])
+        self.window.set_view("grid")
+        self.assertEqual(self.window.fresh_rows, [])  # Only beside the deck.
+        self.window.set_view("fan")
+
+    def test_where_a_new_file_came_from(self):
+        self.assertEqual(ui.arrival_source({"path": "/home/me/Documents/WeChat Files/wxid/FileStorage/File/a.pdf"}), t("From WeChat/QQ"))
+        self.assertEqual(ui.arrival_source({"path": "/home/me/Downloads/a.pdf"}), t("From {folder}", folder="Downloads"))
+        self.assertEqual(ui.arrival_source({"path": ""}), t("New"))
 
     def test_opening_copying_and_revealing_count_as_use(self):
         self.addCleanup(self.app.clipboard().clear)

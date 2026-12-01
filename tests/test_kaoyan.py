@@ -381,6 +381,27 @@ class OtherModuleTests(Archive):
         self.assertEqual(sum(1 for entry in study_checklist.lists(self.core) if entry["template"] == "kaoyan_retest"), 1)
 
 
+class HomeHintTests(Archive):
+    def test_the_home_page_hears_what_is_left_before_the_exam(self):
+        hint = logic.home_hint(self.core, datetime(2026, 11, 30, 9))
+        self.assertEqual(hint["key"], "kaoyan")
+        self.assertEqual(hint["pill"], ("Kaoyan · {days} days", {"days": 19}))
+        self.assertEqual(hint["line"], ("1 thing left today: {first}", {"first": "Know your exam site and how to get there"}))
+        hint = logic.home_hint(self.core, datetime(2026, 12, 12, 9))  # The ticket and the clock have opened too.
+        self.assertEqual(hint["line"][0], "{count} things left today, first: {first}")
+        self.assertEqual(hint["line"][1]["count"], 3)
+        self.assertEqual(logic.home_hint(self.core, datetime(2026, 12, 18, 9))["pill"], ("Kaoyan · tomorrow", {}))
+        for key, *_ in logic.TODO:
+            logic.tick_todo(self.core, key, True)
+        self.assertEqual(logic.home_hint(self.core, datetime(2026, 12, 18, 9))["line"], ("Today's are all done", {}))
+
+    def test_exam_days_name_the_paper_and_quiet_times_say_nothing(self):
+        self.assertEqual(logic.home_hint(self.core, datetime(2026, 12, 19, 9))["line"], ("Under way: {subject}", {"subject": "Politics"}))
+        self.assertEqual(logic.home_hint(self.core, datetime(2026, 12, 19, 12))["line"], ("Next: {time} {subject}", {"time": "14:00", "subject": "English I"}))
+        self.assertIsNone(logic.home_hint(self.core, datetime(2026, 12, 22, 9)))  # Over: the page itself says what's next.
+        self.assertIsNone(logic.home_hint(self.core, datetime(2026, 6, 1, 9)))  # Too far off to bring up every day.
+
+
 class PageTests(unittest.TestCase):
     """The page in the real window, on a copy of the study demo."""
 
@@ -486,12 +507,23 @@ class PageTests(unittest.TestCase):
         self.assertIs(page.stack.currentWidget(), page.sections["todo"])
         self.assertTrue(page.scores_button.isHidden())
         self.assertIn("确认考点和路线", page.hero_note.text())
-        # The to-do list ticks, and the next thing moves up.
+        # The to-do list ticks, and the next thing moves up. The first open one carries the page's one orange button.
         first = page.todo_rows[0]["key"]
-        page.tick_todo(first, True)
+        self.assertEqual(page.todo_first, first)
+        frames = [page.todo_box.itemAt(i).widget() for i in range(page.todo_box.count())]
+        self.assertEqual([frame.property("first") for frame in frames], [True] + [False] * (len(frames) - 1))
+        do = [b for b in frames[0].findChildren(self.ui.QPushButton) if b.objectName() == "kyDo"]
+        self.assertEqual([b.text() for b in do], ["做完了"])
+        self.assertEqual(page.todo_count.text(), "已完成 0 / 5")
+        do[0].click()
         self.settle()
         self.assertIn(first, logic.settings(self.window.core)["todo_done"])
         self.assertEqual(page.todo_rows[-1]["key"], first)
+        self.assertEqual(page.todo_count.text(), "已完成 1 / 5")
+        self.assertIsNone(page.todo_first)  # Nothing else is open on 30 November.
+        # The sprint line runs from October's registration to the exam.
+        self.assertFalse(page.hero_line_mark.isHidden())
+        self.assertGreater(page.hero_line_mark.share, .7)
         # A look ahead, and back.
         page.view_stage("retest")
         self.assertEqual(visible(), ["scores", "after", "landing"])
@@ -510,14 +542,33 @@ class PageTests(unittest.TestCase):
         page.refresh()
         self.assertEqual((page.stages.current, visible()), ("waiting", ["scores", "after"]))
         self.assertFalse(page.scores_button.isHidden())
+        self.assertEqual(page.counter.text, "51")  # No estimate yet: the days to scores.
+        logic.save_settings(self.window.core, scores={"politics": 72, "foreign": 68, "course1": 118, "course2": 105},
+                            target={"retest_total": 338, "national_total": 273})
+        page.refresh()
+        self.assertEqual((page.counter.text, page.counter.unit), ("363", "估分"))  # With one, the estimate is the number.
+        self.assertEqual([words for _, words in page.hero_line_mark.marks], ["国家线 273", "去年复试线 338"])
         page.toggle_scores_out()
         self.assertEqual((page.stages.current, visible()), ("retest", ["scores", "after", "landing"]))
         self.assertIs(page.stack.currentWidget(), page.sections["scores"])
         self.assertEqual(page.scores_button.text(), "其实还没出分")
+        self.assertEqual(page.hero_title.text(), "比去年复试线高 25 分")
         page.toggle_scores_out()
         self.assertEqual(page.stages.current, "waiting")
         page.pinned = None
         page.refresh()
+
+    def test_the_home_page_says_what_is_left(self):
+        window = self.window
+        window.select_place("all")
+        self.settle()
+        self.assertFalse(window.home_hint.isHidden())
+        self.assertEqual(window.home_hint_pill.text(), "考研 · 19 天")
+        self.assertEqual(window.home_hint_text.text_full(), "今天还有 1 件事：确认考点和路线")
+        window.home_hint_go.click()
+        self.settle()
+        self.assertEqual(window.place, "study:kaoyan")
+        self.assertTrue(window.home_hint.isHidden())  # Only on the home page.
 
     def test_the_goal_pinned_to_the_sidebar_and_roo_on_call(self):
         card = self.window.pin_card

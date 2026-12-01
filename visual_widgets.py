@@ -664,8 +664,8 @@ class ArchiveDeck(QGraphicsView):
                 angle = 0.
                 y = 17 + min(magnitude, 2) * 3
                 scale = max(.72, 1 - .065 * magnitude) * card_scale
-            # Far cards recede into the page: into the dark at night, more gently into paper, which washes out fast.
-            opacity = max(.62, 1.0 - magnitude * .08) if theme.is_light() else max(.40, 1.0 - magnitude * .13)
+            # Far cards recede only a little: covers stay paper-white at night too, so they still read as files.
+            opacity = max(.62, 1.0 - magnitude * .08) if theme.is_light() else max(.70, 1.0 - magnitude * .06)
             transform = QTransform()
             transform.translate(x, y - 14)
             transform.rotate(angle)
