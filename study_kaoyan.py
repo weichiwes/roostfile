@@ -674,3 +674,183 @@ def roo_click_line(core, today_value=None, rng=random):
     if where["days"] in LINES["countdown"]:
         pool.append(LINES["countdown"][where["days"]])
     return rng.choice(pool)
+
+
+# ---------------------------------------------------------------- the goal on the sidebar, and cheering on request
+
+# The goal shares the school and major with the score lines; its own score and motto sit beside them.
+def goal(settings):
+    """{school, major, score, motto, pinned}, or None while no school is set."""
+    target = settings.get("target") or {}
+    school = str(target.get("school") or "").strip()
+    if not school:
+        return None
+    score = target.get("goal_score")
+    return {"school": school, "major": str(target.get("major") or "").strip(), "score": score if isinstance(score, int) and score > 0 else None,
+            "motto": str(target.get("motto") or "").strip(), "pinned": settings.get("goal_pinned", True) is not False}
+
+
+def save_goal(core, school, major="", score=None, motto="", pinned=True):
+    school = str(school or "").strip()[:40]
+    return save_settings(core, goal_pinned=bool(pinned) and bool(school), target={
+        "school": school, "major": str(major or "").strip()[:40], "goal_score": int(score) if score and int(score) > 0 else None,
+        "motto": str(motto or "").strip()[:30]})
+
+
+def pin_goal(core, pinned):
+    return save_settings(core, goal_pinned=bool(pinned))
+
+
+# Lines for "Cheer me on", by stage. A line names only what the person filled in.
+CHEERS = {
+    "sprint": (
+        "{school} is waiting for you. One more set of past papers today?",
+        "{days} days left. Every page you review now is a step towards {school}.",
+        "Picture walking through the gate of {school} in September. Keep going!",
+        "Tired is allowed. Rest ten minutes, then one more push for {school}.",
+        "{score} points is not a dream. You are closer than yesterday.",
+        "{major} at {school}: Roo can already see you there.",
+        "You wrote: {motto}. Roo believes it too.",
+        "Slow is fine. Stopping is the only thing that is not.",
+    ),
+    "exam": (
+        "{school} is not on this desk; only this paper is. One question at a time.",
+        "Breathe. You have practised this. {school} is cheering too.",
+        "Whatever the last paper was like, this one starts from zero.",
+    ),
+    "waiting": (
+        "The exam is done, and you did it. {school} can wait while you rest.",
+        "Whatever the score, these months for {school} were real work.",
+        "Start the retest notes slowly. {school} interviews like a calm voice.",
+    ),
+    "retest": (
+        "The retest is the last stretch to {school}. Speak as you studied: steadily.",
+        "Practise the self-introduction once more. {school} will hear the real you.",
+        "Transfers are a real path too. Wherever you land, you earned it.",
+    ),
+    "landed": (
+        "{school}! You made it. Roo is so proud of you.",
+        "See you at {school} in September. Go tell the people who waited for you.",
+    ),
+}
+
+
+def _fill(template, values):
+    """The template's placeholders, filled; None when it needs something the person did not give."""
+    names = re.findall(r"{(\w+)}", template)
+    if any(values.get(name) in (None, "") for name in names):
+        return None
+    return {name: values[name] for name in names}
+
+
+def _values(setup, now):
+    found = goal(setup) or {}
+    where = phase(setup, now)
+    return {"school": found.get("school") or "", "major": found.get("major") or "", "score": found.get("score"),
+            "motto": found.get("motto") or "", "days": where["days"] if where["phase"] in ("before", "eve") and where["days"] > 0 else None}
+
+
+def cheer(core, now=None, rng=random, last=None):
+    """(line, values, mood) for "Cheer me on": a line for this stage with the person's own goal in it, not the last one again."""
+    setup = settings(core)
+    values = _values(setup, now)
+    current = stage(setup, now)
+    pool = [(line, filled) for line in CHEERS[current] for filled in [_fill(line, values)] if filled is not None]
+    if not pool:  # No school yet: the plain lines still cheer.
+        pool = [(line, {}) for line in LINES["daily"]]
+    fresh = [entry for entry in pool if entry[0] != last] or pool
+    line, filled = rng.choice(fresh)
+    return line, filled, "excited" if current in ("sprint", "landed") else "happy"
+
+
+# "Tell Roo": a few quick feelings, or a sentence of one's own, matched by its words. All on this computer.
+TALK_CHIPS = (("tired", "I'm a bit tired"), ("anxious", "I'm nervous"), ("math", "Maths won't budge"),
+              ("politics", "Too much politics to memorise"), ("good", "I did well today"), ("give_up", "I want to give up"))
+TALK = (
+    # Words that may mean someone is in danger come first, and get a person, not a pep talk.
+    ("care", re.compile(r"不想活|想死|自杀|轻生|活着没意思|结束生命|suicid|kill myself|end my life", re.I), "idle", (
+        "That sounds very heavy. Please tell someone you trust right now, or call the mental health line 12356. You matter far more than any exam.",
+    )),
+    ("give_up", re.compile(r"放弃|不想考|考不上|没希望|算了吧|二战|give up|no hope|can't do (it|this)", re.I), "idle", (
+        "Wanting to quit after months like these is normal. Sleep on it tonight; decide tomorrow.",
+        "You do not have to be sure you will make it. You only have to do today's part.",
+        "Remember why you picked {school}. That reason has not gone anywhere.",
+    )),
+    ("anxious", re.compile(r"焦虑|紧张|慌|害怕|怕|睡不着|失眠|心态|崩|anxious|nervous|scared|worried|can't sleep", re.I), "happy", (
+        "Nervous means you care. Breathe in for four, out for six, three times.",
+        "Write the worry on paper, then close the notebook. It can wait until tomorrow.",
+        "Everyone sitting the exam feels this. You are not behind; you are in the middle of it.",
+    )),
+    ("tired", re.compile(r"累|困|熬|疲|没劲|撑不住|tired|exhausted|sleepy|worn out", re.I), "happy", (
+        "Tired brains learn badly. Twenty minutes of rest is part of the plan.",
+        "Close the book, walk for ten minutes, drink some water. Then just one more page.",
+        "Go to bed on time tonight. Tomorrow's you will remember more.",
+    )),
+    ("math", re.compile(r"数学|高数|线代|概率|极限|积分|math", re.I), "happy", (
+        "Stuck on a maths problem? Go back to the one step you are sure of, and redo it from there.",
+        "Redo the questions you got wrong, not new ones. That is where the points hide.",
+    )),
+    ("politics", re.compile(r"政治|肖四|肖八|马原|毛中特|史纲|思修|背不完|politic|memoris", re.I), "happy", (
+        "Politics rewards the last weeks. Read the key points aloud once a day; it sticks.",
+        "Cannot remember it all? Nobody can. Learn the frames, then fill in what you can.",
+    )),
+    ("english", re.compile(r"英语|作文|阅读|单词|翻译|完形|english|essay|vocab", re.I), "happy", (
+        "Write one essay a day from your own template. Steady beats fancy.",
+        "Reading is about finding the sentence, not every word. Slow down to speed up.",
+    )),
+    ("course", re.compile(r"专业课|408|数据结构|计组|操作系统|计网|major subject", re.I), "happy", (
+        "For the major subject, past papers from {school} are worth more than any new book.",
+        "Make a one-page map of the subject. If you can draw it, you can answer it.",
+    )),
+    ("good", re.compile(r"刷完|完成|进步|不错|开心|做对|满分|搞定|学完|did well|finished|progress|good day", re.I), "excited", (
+        "Yes! That is how {school} gets closer. Roo is doing a little dance.",
+        "Well done! Note what worked today, and do it again tomorrow.",
+        "A good day deserves a good rest. Proud of you.",
+    )),
+)
+TALK_ELSE = (
+    "Roo is listening. Whatever it is, one small step today is enough.",
+    "Thank you for telling me. Have some water, then pick the easiest task first.",
+    "You are doing better than you think. {school} would be lucky to have you.",
+)
+
+
+def talk(core, text, now=None, rng=random, topic=None):
+    """(topic, line, values, mood) for what the person told Roo: a quick chip's topic, or their own words."""
+    setup = settings(core)
+    values = _values(setup, now)
+    mood = "happy"
+    lines = TALK_ELSE
+    if topic is None:
+        topic = "else"
+        for name, pattern, feeling, options in TALK:
+            if pattern.search(text or ""):
+                topic, mood, lines = name, feeling, options
+                break
+    else:
+        found = next((entry for entry in TALK if entry[0] == topic), None)
+        if found:
+            mood, lines = found[2], found[3]
+        else:
+            topic = "else"
+    pool = [(line, filled) for line in lines for filled in [_fill(line, values)] if filled is not None]
+    line, filled = rng.choice(pool or [(line, {}) for line in lines if "{" not in line] or [(TALK_ELSE[0], {})])
+    return topic, line, filled, mood
+
+
+def sidebar_pin(core, now=None):
+    """What the sidebar's pinned card shows, or None: {key, title, parts, motto, badge: (wording, values), stage}."""
+    setup = settings(core)
+    found = goal(setup)
+    if not found or not found["pinned"]:
+        return None
+    where = phase(setup, now)
+    current = stage(setup, now)
+    if current == "sprint":
+        badge = ("Tomorrow", {}) if where["phase"] == "eve" else ("{days} days to go", {"days": where["days"]})
+    else:
+        badge = (dict(STAGES)[current], {})
+    # Each part is (wording, values) to pass to t(): the major is the person's own words, the score a phrase.
+    parts = ([("{major}", {"major": found["major"]})] if found["major"] else []) + \
+        ([("Target {score}", {"score": found["score"]})] if found["score"] else [])
+    return {"key": "kaoyan", "title": found["school"], "parts": parts, "motto": found["motto"], "badge": badge, "stage": current}

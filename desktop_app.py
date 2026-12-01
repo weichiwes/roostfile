@@ -51,6 +51,7 @@ import fun
 import importlib
 import traceback
 import roo_props
+import module_pin
 from study_kit import MODULES, ROO_PROPS, available_pages, clean_enabled
 from chat_inbox import chat_folders
 from pages import page_count, render_page
@@ -1781,6 +1782,9 @@ class ArchiveWindow(QMainWindow):
         scroll.viewport().setAutoFillBackground(False)
         self.sidebar_scroll = scroll
         nav.addWidget(scroll, 1)
+        # A module's goal, pinned where every page shows it (Kaoyan sprint: the school to aim for).
+        self.pin_card = module_pin.PinCard(self, icon)
+        nav.addWidget(self.pin_card)
         nav.addSpacing(8)
         self.sources_button = NavButton(t("Sources"), "folder", self.show_sources)
         self.sources_button.setCheckable(False)
@@ -1815,6 +1819,7 @@ class ArchiveWindow(QMainWindow):
             widget.setVisible(not rail)
         for row in self.all_nav_rows():
             row.set_rail(rail)
+        self.pin_card.set_rail(rail)
         self.layout_sections()
         self.sidebar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff if rail else Qt.ScrollBarAsNeeded)
         words = t("Expand sidebar") if rail else t("Collapse sidebar")
@@ -3643,6 +3648,7 @@ class ArchiveWindow(QMainWindow):
         props = self.roo_offered - ({"hat"} if self.config.get("roo_hat_off") else set())
         if self.assistant is not None:
             self.assistant.set_props(props)
+        self.refresh_pin()
         if not states or self.roo_quiet():
             return
         said = dict(self.config.get("roo_said") or {})
@@ -3658,6 +3664,12 @@ class ArchiveWindow(QMainWindow):
                 break
         if mood != "idle" and self.assistant.mood == "idle":
             self.assistant.set_mood(mood, 3)
+
+    def refresh_pin(self):
+        """The pinned goal at the foot of the sidebar, asked again of the turned-on modules."""
+        card = getattr(self, "pin_card", None)
+        if card is not None:
+            card.refresh()
 
     def roo_after_midnight(self):
         """A new day can bring a new countdown line, so she asks again just after midnight."""
@@ -4127,6 +4139,7 @@ class ArchiveWindow(QMainWindow):
             self.deck.apply_theme()
             self.deck.refresh_covers()
         self.retheme_details()
+        self.pin_card.apply_theme()
         if self.assistant is not None:
             self.assistant.bubble.apply_theme()
         self.update_covers()

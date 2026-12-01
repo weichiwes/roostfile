@@ -516,6 +516,51 @@ class DatesDialog(QDialog):
         form.addRow(buttons)
 
 
+class GoalDialog(QDialog):
+    """The school to aim for, pinned to the sidebar: school, major, a score and a line of one's own."""
+
+    def __init__(self, parent, setup):
+        super().__init__(parent)
+        self.setWindowTitle(t("My goal"))
+        self.setStyleSheet(style())
+        form = QFormLayout(self)
+        form.setContentsMargins(20, 18, 20, 14)
+        form.setSpacing(10)
+        found = logic.goal(setup) or {}
+        target = setup.get("target") or {}
+        self.school = QLineEdit(found.get("school") or "")
+        self.school.setMaxLength(40)
+        self.school.setPlaceholderText(t("Such as Peking University"))
+        form.addRow(t("Goal school"), self.school)
+        self.major = QLineEdit(found.get("major") or target.get("major") or "")
+        self.major.setMaxLength(40)
+        form.addRow(t("Major"), self.major)
+        self.score = QSpinBox()
+        self.score.setRange(0, 500)
+        self.score.setSpecialValueText("–")
+        self.score.setValue(found.get("score") or 0)
+        form.addRow(t("Target score"), self.score)
+        self.motto = QLineEdit(found.get("motto") or "")
+        self.motto.setMaxLength(30)
+        self.motto.setPlaceholderText(t("Such as One go, ashore"))
+        form.addRow(t("Motto"), self.motto)
+        self.pinned = QCheckBox(t("Pin it to the sidebar, so I see it every day"))
+        self.pinned.setChecked(found.get("pinned", True) if found else True)
+        form.addRow("", self.pinned)
+        note = _label(t("It stays on this computer, like everything else here. Roo uses it to cheer you on."), "kyNote")
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox()
+        self.save = buttons.addButton(t("Save"), QDialogButtonBox.AcceptRole)
+        self.save.setObjectName("primary")
+        buttons.addButton(t("Cancel"), QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.school.textChanged.connect(lambda text: self.save.setEnabled(bool(text.strip())))
+        self.save.setEnabled(bool(self.school.text().strip()))
+        form.addRow(buttons)
+
+
 # ---------------------------------------------------------------- the page
 
 class Page(StudyPage):
@@ -609,6 +654,8 @@ class Page(StudyPage):
         tools.addWidget(self.route_button)
         self.scores_button = _button(t("Scores are out"), self.toggle_scores_out, "kySoft")
         tools.addWidget(self.scores_button)
+        self.goal_button = _button(t("Pin my goal school..."), self.edit_goal, "kySoft")
+        tools.addWidget(self.goal_button)
         tools.addStretch()
         row.addLayout(tools)
         return card
@@ -667,6 +714,7 @@ class Page(StudyPage):
                                                                and self.now().date() < logic.scores_day(self.setup)[0]))
         self.scores_button.setText(t("Scores are out") if current == "waiting" else t("Not out yet"))
         self.update_route_button()
+        self.goal_button.setText(t("Edit my goal...") if logic.goal(self.setup) else t("Pin my goal school..."))
         self.update_stages()
 
     def tick_clock(self):
@@ -1151,6 +1199,27 @@ class Page(StudyPage):
         self.setup = logic.save_settings(self.host.core, target={"school": self.target_school.text().strip()[:60],
                                                                  "major": self.target_major.text().strip()[:60]})
         self.fill_scores()
+        self.goal_changed()
+
+    def goal_changed(self):
+        """The goal and the score lines share the school, so the pinned card follows either."""
+        self.goal_button.setText(t("Edit my goal...") if logic.goal(self.setup) else t("Pin my goal school..."))
+        self.roo("refresh_pin")
+
+    def edit_goal(self, dialog=None):
+        dialog = dialog or GoalDialog(self, self.setup)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        return self.save_goal(dialog.school.text(), dialog.major.text(), dialog.score.value(), dialog.motto.text(), dialog.pinned.isChecked())
+
+    def save_goal(self, school, major="", score=None, motto="", pinned=True):
+        self.setup = logic.save_goal(self.host.core, school, major, score, motto, pinned)
+        self.fill_scores()
+        self.goal_changed()
+        if logic.goal(self.setup) and pinned:
+            self.host.show_status(t("Pinned to the sidebar."), 5)
+            fun.float_text(self.goal_button, t("Pinned"), color=theme.ACCENT, size=15)
+        return self.setup
 
     def table_options(self):
         """(file, line) pairs from score tables in the archive."""

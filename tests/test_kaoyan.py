@@ -263,6 +263,98 @@ class LandingAndRooTests(Archive):
             self.assertFalse(any(banned in line or banned in WORDS[line] for line in lines), banned)
 
 
+class GoalTests(Archive):
+    def test_the_goal_shares_the_school_with_the_lines(self):
+        self.assertIsNone(logic.goal(logic.settings(self.core)))
+        self.assertIsNone(logic.sidebar_pin(self.core, datetime(2026, 11, 30, 9)))
+        setup = logic.save_goal(self.core, " 北京某大学 ", "计算机技术", 380, "一战上岸")
+        self.assertEqual(logic.goal(setup), {"school": "北京某大学", "major": "计算机技术", "score": 380, "motto": "一战上岸", "pinned": True})
+        self.assertEqual(setup["target"]["school"], "北京某大学")  # The score lines see the same school.
+        pin = logic.sidebar_pin(self.core, datetime(2026, 11, 30, 9))
+        self.assertEqual((pin["key"], pin["title"], pin["motto"], pin["stage"]), ("kaoyan", "北京某大学", "一战上岸", "sprint"))
+        self.assertEqual(pin["badge"], ("{days} days to go", {"days": 19}))
+        self.assertEqual(pin["parts"], [("{major}", {"major": "计算机技术"}), ("Target {score}", {"score": 380})])
+        self.assertEqual(logic.sidebar_pin(self.core, datetime(2026, 12, 18, 9))["badge"], ("Tomorrow", {}))
+        self.assertEqual(logic.sidebar_pin(self.core, datetime(2026, 12, 19, 9))["badge"], ("Exam days", {}))
+        self.assertEqual(logic.sidebar_pin(self.core, datetime(2027, 1, 5))["badge"], ("Waiting for scores", {}))
+        logic.pin_goal(self.core, False)
+        self.assertIsNone(logic.sidebar_pin(self.core, datetime(2026, 11, 30, 9)))
+        self.assertFalse(logic.goal(logic.settings(self.core))["pinned"])
+        setup = logic.save_goal(self.core, "北京某大学", score=0)
+        self.assertIsNone(logic.goal(setup)["score"])
+        self.assertEqual(logic.sidebar_pin(self.core, datetime(2026, 11, 30, 9))["parts"], [])
+        setup = logic.save_goal(self.core, "  ")  # No school: nothing to pin.
+        self.assertIsNone(logic.goal(setup))
+        self.assertFalse(setup["goal_pinned"])
+
+    def test_cheers_name_only_what_was_filled_in(self):
+        moment = datetime(2026, 11, 30, 9)
+        for seed in range(30):  # No goal yet: only lines that need no school, never an empty {school}.
+            line, values, mood = logic.cheer(self.core, moment, random.Random(seed))
+            self.assertNotIn("{school}", line)
+            self.assertNotIn("{", line.format(**values))
+        logic.save_goal(self.core, "北京某大学")
+        seen = set()
+        for seed in range(60):
+            line, values, mood = logic.cheer(self.core, moment, random.Random(seed))
+            self.assertIn(line, logic.CHEERS["sprint"])
+            self.assertNotIn("{score}", line)
+            self.assertNotIn("{motto}", line)
+            self.assertNotIn("{major}", line)
+            self.assertEqual(mood, "excited")
+            seen.add(line)
+            text = line.format(**values)
+            self.assertNotIn("{", text)
+        self.assertGreaterEqual(len(seen), 4)
+        logic.save_goal(self.core, "北京某大学", "计算机技术", 380, "一战上岸")
+        lines = {logic.cheer(self.core, moment, random.Random(seed))[0] for seed in range(200)}
+        self.assertEqual(lines, set(logic.CHEERS["sprint"]))
+        first = logic.cheer(self.core, moment, random.Random(3))[0]
+        for seed in range(30):  # Never the same line twice in a row.
+            self.assertNotEqual(logic.cheer(self.core, moment, random.Random(seed), last=first)[0], first)
+        line, values, mood = logic.cheer(self.core, datetime(2026, 12, 19, 9), random.Random(1))
+        self.assertIn(line, logic.CHEERS["exam"])
+        self.assertEqual(mood, "happy")
+        self.assertIn(logic.cheer(self.core, datetime(2027, 1, 5), random.Random(1))[0], logic.CHEERS["waiting"])
+
+    def test_telling_roo_how_it_is_going(self):
+        logic.save_goal(self.core, "北京某大学")
+        moment = datetime(2026, 11, 30, 21)
+        topic = lambda text: logic.talk(self.core, text, moment, random.Random(1))[0]
+        self.assertEqual(topic("今天好累啊"), "tired")
+        self.assertEqual(topic("明天就考试了好紧张，睡不着"), "anxious")
+        self.assertEqual(topic("高数又卡住了"), "math")
+        self.assertEqual(topic("肖四背不完"), "politics")
+        self.assertEqual(topic("英语作文没底"), "english")
+        self.assertEqual(topic("408 的计组好难"), "course")
+        self.assertEqual(topic("今天刷完了一套卷子"), "good")
+        self.assertEqual(topic("感觉考不上了，想放弃"), "give_up")
+        self.assertEqual(topic("嗯"), "else")
+        self.assertEqual(topic("I'm so tired"), "tired")
+        # Words that may mean danger win over everything else, and point to a person and the hotline.
+        found, line, values, mood = logic.talk(self.core, "太累了，不想活了", moment, random.Random(1))
+        self.assertEqual((found, mood), ("care", "idle"))
+        self.assertIn("12356", WORDS[line])
+        # The quick feelings go straight to their topic, and every one has an answer.
+        for key, words in logic.TALK_CHIPS:
+            found, line, values, _ = logic.talk(self.core, words, moment, random.Random(2), topic=key)
+            self.assertEqual(found, key)
+            self.assertNotIn("{", line.format(**values))
+        # Without a school, no line asks for one.
+        logic.save_goal(self.core, "")
+        for seed in range(40):
+            _, line, values, _ = logic.talk(self.core, "嗯", moment, random.Random(seed))
+            self.assertNotIn("{", line.format(**values))
+
+    def test_every_new_line_is_translated(self):
+        import re
+        lines = [line for pool in logic.CHEERS.values() for line in pool] + [line for *_, pool in logic.TALK for line in pool]
+        lines += list(logic.TALK_ELSE) + [words for _, words in logic.TALK_CHIPS]
+        for line in lines:
+            self.assertIn(line, WORDS)
+            self.assertEqual(set(re.findall(r"{\w+}", line)), set(re.findall(r"{\w+}", WORDS[line])), line)
+
+
 class OtherModuleTests(Archive):
     def test_routes_and_checklist_without_duplicates(self):
         route_id, created = logic.add_to_routes(self.core)
@@ -423,6 +515,79 @@ class PageTests(unittest.TestCase):
         self.assertEqual(page.stages.current, "waiting")
         page.pinned = None
         page.refresh()
+
+    def test_the_goal_pinned_to_the_sidebar_and_roo_on_call(self):
+        card = self.window.pin_card
+        self.assertTrue(card.isHidden())  # Nothing pinned until a school is set.
+        page = self.page
+        self.assertEqual(page.goal_button.text(), "钉上目标院校…")
+        self.window.roo_say = MagicMock()
+        page.save_goal("北京某大学", "计算机技术", 380, "一战上岸", True)
+        self.settle()
+        self.assertFalse(card.isHidden())
+        self.assertEqual(page.goal_button.text(), "改我的目标…")
+        self.assertEqual(card.badge.text(), "还有 19 天")
+        self.assertEqual(card.full_title, "北京某大学")
+        self.assertIn(card.line.text(), ("计算机技术 · 目标 380 分", "计算机技术\n目标 380 分"))
+        self.assertEqual(card.full_motto, "「一战上岸」")
+        self.window.roo_portrait.assert_called()
+        # Cheer me on: Roo says a line with the goal in it, bounces, and the card shows it too.
+        card.rng = random.Random(4)
+        text = card.cheer()
+        self.window.roo_say.assert_called_with(text, "excited", 6)
+        self.window.roo_celebrate.assert_called_with("cheer")
+        self.assertFalse(card.say.isHidden())
+        self.assertEqual(card.say.text(), text)
+        self.assertNotIn("{", text)
+        again = card.cheer()
+        self.assertNotEqual(again, text)
+        # Tell Roo: a quick feeling, then a sentence of one's own.
+        panel = card.open_talk()
+        self.settle()
+        self.assertEqual(len(panel.chips), len(logic.TALK_CHIPS))
+        panel.chips["tired"].click()
+        self.assertFalse(panel.say.isHidden())
+        self.assertIn(panel.say.text(), [WORDS[line] for line in dict((k, v) for k, _, _, v in logic.TALK)["tired"]])
+        panel.line.setText("高数又卡住了")
+        panel.line.returnPressed.emit()
+        self.assertIn(panel.say.text(), [WORDS[line] for line in dict((k, v) for k, _, _, v in logic.TALK)["math"]])
+        self.assertEqual(panel.line.text(), "")
+        panel.hide()
+        # The icon rail keeps a single button that cheers.
+        self.window.set_rail(True, animate=False)
+        self.assertTrue(card.card.isHidden())
+        self.assertFalse(card.rail_button.isHidden())
+        self.assertIn("北京某大学", card.rail_button.toolTip())
+        self.window.set_rail(False, animate=False)
+        self.assertFalse(card.card.isHidden())
+        # The theme switches without rebuilding the card.
+        self.theme.use("light")
+        self.window.restyle()
+        self.assertIn(self.theme.LIGHT["CARD"], card.styleSheet())
+        self.theme.use("dark")
+        self.window.restyle()
+        # Editing the school among the score lines moves the card along.
+        page.target_school.setText("南方某大学")
+        page.save_target()
+        self.assertEqual(card.full_title, "南方某大学")
+        # Taken off the sidebar, then the module turned off: the card goes, the goal stays.
+        card.unpin("kaoyan")
+        self.assertTrue(card.isHidden())
+        self.assertEqual(logic.goal(logic.settings(self.window.core))["school"], "南方某大学")
+        page.save_goal("南方某大学", pinned=True)
+        self.assertFalse(card.isHidden())
+        had, saved = "modules" in self.window.config, self.window.config.get("modules")
+
+        def put_back():  # The demo's settings file is shared by every test: leave it as it was.
+            if had:
+                self.window.save_setting("modules", saved)
+            else:
+                self.window.config.pop("modules", None)
+                self.window.save_config()
+        self.addCleanup(put_back)
+        self.window.set_module_enabled("kaoyan", False)
+        self.window.refresh_pin()
+        self.assertTrue(card.isHidden())
 
     def test_routes_checklist_and_scores(self):
         page = self.page
