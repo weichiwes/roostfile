@@ -1,8 +1,9 @@
 """Checklists: the documents a review, an application or an exam asks for, as a stamp card.
 
-Each list is a card of slots. An empty slot is a dashed outline that offers the
-files it thinks fit, with the reason, and fills only when the person picks one
-(or drops one on it). A filled slot gets a red stamp. When the last slot fills,
+Each list is a card of slots. A slot still waiting is the most visible thing on
+the card: it offers the files it thinks fit, with the reason, and fills only when
+the person picks one (or drops one on it). A filled slot steps back, with a green
+tick and a small red stamp. When the last slot fills,
 the card gets a gold one. Validity dates found in a file show how long it lasts,
 and a file that runs out before the deadline says so. Copying and exporting hand
 over copies; nothing here moves or changes a file.
@@ -33,6 +34,7 @@ import theme
 CELL_MIN = 250
 ITEM_MIME = "application/x-roostfile-checklist-item"
 CELL_GAP = 8
+STAMP_SIZE = 11  # The "got it" stamp on a done slot: still there, no longer the loudest thing.
 SHY = ("Still missing this one", "This slot is still empty", "Waiting to be found")
 REASONS = {
     "name": "Name has \"{word}\"", "text": "Text mentions \"{word}\"", "ocr": "Words in the picture say \"{word}\"",
@@ -214,9 +216,14 @@ def card_fill():
     return theme.CARD if theme.is_light() else theme.RAISED
 
 
-def slot_fill():
-    """A filled slot sits a shade off the card it is on."""
-    return theme.RAISED if theme.is_light() else theme.RAISED_HOVER
+def todo_fill():
+    """A slot still waiting for its file is the most visible thing on the card: lifted off it."""
+    return theme.CARD if theme.is_light() else theme.RAISED_HOVER
+
+
+def done_fill():
+    """A slot that is done steps back: sunk a shade into the card, out of the way of what is left."""
+    return theme.BG if theme.is_light() else theme.CARD
 
 
 class Feel:
@@ -325,71 +332,61 @@ def paint_ring(p, center, radius, done, total, complete):
     p.drawText(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2), Qt.AlignCenter, f"{done}/{total}")
 
 
-class SlotsBar(QWidget):
-    """A row of stamp slots, one per item, that ink over as items fill."""
+class SegmentBar(QWidget):
+    """How far along the list is: one segment per item, filled green once that item has a file."""
+
+    HEIGHT = 8
+    GAP = 3
 
     def __init__(self):
         super().__init__()
         self.slots = []
-        self.size_px = 26
         self.popping = {}
         self.faded = False
+        self.setFixedHeight(self.HEIGHT + 4)
+        self.setFixedWidth(200)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
-    def set_slots(self, slots, size_px=26):
+    def set_slots(self, slots, width=200):
+        """slots: (number, filled) per item, in the card's order."""
         self.slots = slots
-        self.size_px = size_px
-        per_row = 10
-        rows = max(1, math.ceil(len(slots) / per_row))
-        columns = min(len(slots), per_row) or 1
-        self.setFixedSize(QSize(int(columns * (size_px + 6)), int(rows * (size_px + 6))))
+        self.setFixedWidth(width)
+        self.setToolTip(t("{done} of {total} ready", done=sum(1 for _, filled in slots if filled), total=len(slots)))
         self.update()
 
+    def segment(self, index):
+        count = max(1, len(self.slots))
+        step = (self.width() + self.GAP) / count
+        return QRectF(index * step, 2, max(2.0, step - self.GAP), self.HEIGHT)
+
     def center_of(self, index):
-        step = self.size_px + 6
-        return QPointF((index % 10) * step + step / 2, (index // 10) * step + step / 2)
+        return self.segment(index).center()
 
     def pop(self, index):
         def grow(x):
             self.popping[index] = x
             self.update()
 
-        fun.tween(self, 520, grow, lambda: (self.popping.pop(index, None), self.update()))
+        fun.tween(self, 420, grow, lambda: (self.popping.pop(index, None), self.update()))
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if self.faded:
-            p.setOpacity(.18)
-        radius = self.size_px / 2 - 1.5
-        for index, (number, filled) in enumerate(self.slots):
-            center = self.center_of(index)
-            p.save()
-            p.translate(center)
+            p.setOpacity(.3)
+        p.setPen(Qt.NoPen)
+        track = QColor(theme.RAISED if theme.is_light() else theme.BG)
+        for index, (_, filled) in enumerate(self.slots):
+            box = self.segment(index)
+            p.setBrush(track)
+            p.drawRoundedRect(box, 3, 3)
             if filled:
                 x = self.popping.get(index)
-                scale = 1.0 if x is None else 1 + .55 * math.sin(math.pi * min(1.0, x)) * (1 - x * .4)
-                p.rotate(-14 + (number * 37) % 11)
-                p.scale(scale, scale)
-                red = QColor(theme.FUN_RED)
-                p.setBrush(ink(38))
-                p.setPen(QPen(red, 1.8))
-                p.drawEllipse(QPointF(0, 0), radius, radius)
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(red, 1))
-                p.drawEllipse(QPointF(0, 0), radius - 3, radius - 3)
-                p.setPen(red)
-            else:
-                pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.4)
-                pen.setStyle(Qt.CustomDashLine)
-                pen.setDashPattern([2.5, 2.5])
-                p.setBrush(Qt.NoBrush)
-                p.setPen(pen)
-                p.drawEllipse(QPointF(0, 0), radius, radius)
-                p.setPen(QColor(theme.TEXT_3))
-            p.setFont(fun.font(max(9, self.size_px * .38), bold=filled))
-            p.drawText(QRectF(-radius, -radius, radius * 2, radius * 2), Qt.AlignCenter, f"{number:02d}")
-            p.restore()
+                part = QRectF(box)
+                if x is not None:
+                    part.setWidth(max(2.0, box.width() * min(1.0, x)))
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawRoundedRect(part, 3, 3)
 
 
 class ExpiryTag(QWidget):
@@ -512,15 +509,10 @@ class FileChip(QWidget):
         actions = QHBoxLayout()
         actions.setSpacing(2)
         actions.setContentsMargins(0, 2, 0, 0)
-        for glyph, tip, callback in (
-            ("open", t("Open"), lambda: cell.page.host.open_file(row["id"])),
-            ("folder", t("Show in folder"), lambda: cell.page.host.reveal_file(row["id"])),
-            ("x", t("Remove from this item"), lambda: cell.page.unassign(cell.item["id"], row["id"])),
-        ):
-            action = push("", callback, glyph=glyph, tip=tip)
-            action.setFixedSize(26, 24)
-            action.setStyleSheet("padding:0;")
-            actions.addWidget(action)
+        # Only opening sits on the chip; showing it in its folder and taking it out live in the slot's "…".
+        self.open = push(t("Open file"), lambda: cell.page.host.open_file(row["id"]), name="quiet")
+        self.open.setStyleSheet("font-size:12px; padding:2px 8px;")
+        actions.addWidget(self.open)
         actions.addStretch(1)
         words.addLayout(actions)
         layout.addLayout(words, 1)
@@ -569,7 +561,7 @@ class FileChip(QWidget):
 
 
 class ItemCell(QWidget):
-    """One slot of the card: dashed and shy while empty, stamped once a file is in."""
+    """One slot of the card: lifted and asking while empty; once a file is in, it steps back with a tick and a small stamp."""
 
     def __init__(self, page, item):
         super().__init__()
@@ -620,7 +612,7 @@ class ItemCell(QWidget):
         chips = [chip for chip in self.findChildren(FileChip) if not chip.isHidden()] if self.item["files"] else []
         chip = chips[0] if chips else None  # Not one that was just replaced and waits to be deleted.
         y = chip.geometry().center().y() if chip is not None and chip.height() > 0 else 64
-        return QPointF(self.width() - 62, y)
+        return QPointF(self.width() - 46, y)
 
     def set_item(self, item, suggestions, notes):
         self.item = item
@@ -639,7 +631,7 @@ class ItemCell(QWidget):
             for index, row in enumerate(item["files"]):
                 chip = FileChip(self, row)
                 if index == 0:
-                    chip.layout().setContentsMargins(0, 0, 96, 0)  # Room for the stamp.
+                    chip.layout().setContentsMargins(0, 0, 70, 0)  # Room for the stamp.
                 self.body.addWidget(chip)
                 for kind, value in notes.get(row["id"], []):
                     if kind == "tag":
@@ -664,9 +656,9 @@ class ItemCell(QWidget):
                 self.body.addWidget(SuggestionRow(self, entry))
             foot = QHBoxLayout()
             foot.setSpacing(6)
-            find = push(t("Find in the archive…"), lambda: self.page.pick_for(self.item["id"]), glyph="search")
-            find.setStyleSheet("font-size:12px; padding:4px 6px;")
-            foot.addWidget(find)
+            self.find = push(t("Find in the archive…"), lambda: self.page.pick_for(self.item["id"]), glyph="search", name="button")
+            self.find.setStyleSheet("font-size:12px; padding:4px 10px;")
+            foot.addWidget(self.find)
             foot.addWidget(text_label(t("or drop a file here"), size=12, color=theme.TEXT_3))
             foot.addStretch(1)
             self.body.addLayout(foot)
@@ -688,17 +680,25 @@ class ItemCell(QWidget):
 
     def _thump_now(self):
         QApplication.sendPostedEvents(None, QEvent.LayoutRequest)  # Wrapped labels settle first, so the stamp lands where it stays.
-        fun.stamp(self, t("GOT IT"), at=self.stamp_center(), size=15, angle=self.angle)
+        fun.stamp(self, t("GOT IT"), at=self.stamp_center(), size=STAMP_SIZE, angle=self.angle)
         fun.tween(self, 420, lambda x: None, self._keep_stamp)
 
     def _keep_stamp(self):
         self.stamp_shown = True
         self.ink.update()
 
-    def show_menu(self):
+    def build_menu(self):
         menu = QMenu(self)
         menu.addAction(t("Edit item…"), lambda: self.page.edit_item(self.item["id"]))
         menu.addAction(t("Add another file…") if self.item["files"] else t("Find in the archive…"), lambda: self.page.pick_for(self.item["id"]))
+        files = self.item["files"]
+        if files:
+            menu.addSeparator()
+            for row in files:
+                # One file: its actions right here. More: one submenu per file, under its name.
+                target = menu if len(files) == 1 else menu.addMenu(menu.fontMetrics().elidedText(row["name"], Qt.ElideMiddle, 260))
+                target.addAction(t("Show in folder"), lambda row=row: self.page.host.reveal_file(row["id"]))
+                target.addAction(t("Remove from this item"), lambda row=row: self.page.unassign(self.item["id"], row["id"]))
         menu.addSeparator()
         index = self.item["number"] - 1
         up = menu.addAction(t("Move up"), lambda: self.page.move_item(self.item["id"], index - 1))
@@ -707,6 +707,10 @@ class ItemCell(QWidget):
         down.setEnabled(index < len(self.page.state["items"]) - 1 if self.page.state else False)
         menu.addSeparator()
         menu.addAction(t("Remove item"), lambda: self.page.remove_item(self.item["id"]))
+        return menu
+
+    def show_menu(self):
+        menu = self.build_menu()
         menu.exec(self.more.mapToGlobal(QPoint(0, self.more.height())))
         menu.deleteLater()
 
@@ -775,41 +779,77 @@ class ItemCell(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         box = self.feel.box(QRectF(self.rect()).adjusted(1, 3, -1, -3))
         filled = bool(self.item["files"])
-        if filled:
+        if filled:  # Done: sunk into the card, no edge; it only answers a hover by a shade.
+            p.setBrush(self.feel.fill(done_fill()))
+            p.setPen(QPen(QColor(theme.ACCENT), 1.5) if self.drop_hover else Qt.NoPen)
+        else:  # Still to find: a solid card with a firm edge, lifted a little more under the pointer.
             self.feel.shadow(p, box, 10)
-            p.setBrush(self.feel.fill(slot_fill()))
-            p.setPen(QPen(QColor(theme.ACCENT), 1) if self.drop_hover else Qt.NoPen)
-        else:
-            pen = QPen(QColor(theme.ACCENT if self.drop_hover else theme.TEXT_3 if self.feel.lift > .5 else theme.HAIRLINE_STRONG), 1.2)
-            pen.setStyle(Qt.CustomDashLine)
-            pen.setDashPattern([5, 4])
-            hover = QColor(theme.RAISED_HOVER)
-            hover.setAlphaF(.55 * self.feel.lift)
-            p.setBrush(QColor(theme.SELECTED) if self.drop_hover else hover)
-            p.setPen(pen)
-        p.drawRoundedRect(box, 10, 10)
+            edge = QColor(theme.ACCENT if self.drop_hover else theme.TEXT_3 if self.feel.lift > .5 else theme.HAIRLINE_STRONG)
+            if not self.drop_hover and self.feel.lift <= .5:
+                edge.setAlphaF(.75)
+            p.setBrush(QColor(theme.SELECTED) if self.drop_hover else self.feel.fill(todo_fill()))
+            p.setPen(QPen(edge, 1.5 if self.drop_hover else 1))
+        p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 10, 10)
         center = QPointF(29, 25)
-        if filled:
-            p.setBrush(ink(40))
-            p.setPen(QPen(QColor(theme.FUN_RED), 1.4))
-        else:
-            pen = QPen(QColor(theme.HAIRLINE_STRONG), 1.2)
-            pen.setStyle(Qt.CustomDashLine)
-            pen.setDashPattern([2, 2])
-            p.setBrush(Qt.NoBrush)
+        if filled:  # A green tick where the number was; the number is still on the export names.
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(center, 11, 11)
+            pen = QPen(QColor(theme.ON_ACCENT), 2)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
             p.setPen(pen)
-        p.drawEllipse(center, 12, 12)
-        p.setPen(QColor(theme.FUN_RED if filled else theme.TEXT_3))
-        p.setFont(fun.font(11, bold=filled))
+            p.setBrush(Qt.NoBrush)
+            tick = QPainterPath(QPointF(center.x() - 5, center.y() + .5))
+            tick.lineTo(center.x() - 1.5, center.y() + 4)
+            tick.lineTo(center.x() + 5, center.y() - 3.5)
+            p.drawPath(tick)
+            return
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1.2))
+        p.drawEllipse(center, 11, 11)
+        p.setPen(QColor(theme.TEXT_2))
+        p.setFont(fun.font(11))
         p.drawText(QRectF(center.x() - 12, center.y() - 12, 24, 24), Qt.AlignCenter, f"{self.item['number']:02d}")
 
     def paint_ink(self, p):
         if self.item["files"] and self.stamp_shown:
-            fun.draw_stamp(p, self.stamp_center(), t("GOT IT"), theme.FUN_RED, 15, self.angle, .9)
+            fun.draw_stamp(p, self.stamp_center(), t("GOT IT"), theme.FUN_RED, STAMP_SIZE, self.angle, .6)
 
 
 # ---------------------------------------------------------------------------
 # The card
+
+class HintBar(QWidget):
+    """A one-row note on the card: a coloured pill names what kind of thing it is, the sentence says what to do.
+    Only the pill carries the colour; the row itself stays neutral."""
+
+    def __init__(self, category, sentence, level="warn"):
+        super().__init__()
+        self.level = level
+        self.setObjectName("hintBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 8, 12, 8)
+        layout.setSpacing(10)
+        self.pill = text_label(category)
+        self.pill.setFixedHeight(24)
+        layout.addWidget(self.pill, 0, Qt.AlignTop)
+        self.sentence = text_label(sentence, size=13, color=theme.TEXT, wrap=True)
+        self.sentence.setMinimumHeight(24)
+        layout.addWidget(self.sentence, 1)
+        themed(self, HintBar.restyle)
+
+    def restyle(self):
+        color = QColor(theme.DANGER if self.level == "bad" else theme.WARNING)
+        soft = f"rgba({color.red()},{color.green()},{color.blue()},{.14 if theme.is_light() else .18})"
+        ground = theme.CARD if theme.is_light() else theme.RAISED_HOVER
+        self.setStyleSheet(f"QWidget#hintBar {{ background:{ground}; border:1px solid {theme.HAIRLINE}; border-radius:10px; }}")
+        self.pill.setStyleSheet(f"background:{soft}; color:{color.name()}; border-radius:12px; padding:0 10px; font-size:12px;")
+
+    def text(self):
+        return f"{self.pill.text()} {self.sentence.text()}"
+
 
 class StampCard(QWidget):
     def __init__(self, page):
@@ -835,8 +875,14 @@ class StampCard(QWidget):
         heading.addWidget(self.kicker)
         heading.addWidget(self.title)
         top.addLayout(heading, 1)
-        self.slots = SlotsBar()
-        top.addWidget(self.slots, 0, Qt.AlignTop | Qt.AlignRight)
+        # How far along: one bar with a segment per item, and the count beside it. The numbers stay on the slots.
+        meter = QHBoxLayout()
+        meter.setSpacing(10)
+        self.slots = SegmentBar()
+        meter.addWidget(self.slots, 0, Qt.AlignVCenter)
+        self.progress = text_label("", size=13, color=theme.TEXT_2)
+        meter.addWidget(self.progress, 0, Qt.AlignVCenter)
+        top.addLayout(meter)
         outer.addLayout(top)
 
         line = QHBoxLayout()
@@ -844,23 +890,15 @@ class StampCard(QWidget):
         self.deadline = push("", page.edit_deadline, glyph="calendar")
         self.deadline.setStyleSheet("padding:4px 8px 4px 4px;")
         line.addWidget(self.deadline)
-        self.progress = text_label("", "hint")
-        line.addWidget(self.progress)
         line.addStretch(1)
         outer.addLayout(line)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.copy = push("", page.copy_ready, glyph="copy", name="primary")
+        self.copy = push("", page.copy_ready, glyph="copy", name="primary")  # The page's one primary action.
         actions.addWidget(self.copy)
         self.export = push(t("Export copies…"), page.export, glyph="export", name="button")
         actions.addWidget(self.export)
-        self.prefix = QLineEdit()
-        self.prefix.setPlaceholderText(t("Name prefix (optional)"))
-        self.prefix.setToolTip(t("Exported names start with this, such as your name."))
-        self.prefix.setFixedWidth(170)
-        self.prefix.editingFinished.connect(lambda: page.set_prefix(self.prefix.text()))
-        actions.addWidget(self.prefix)
         actions.addStretch(1)
         self.add = push(t("Add item"), page.add_item, glyph="plus")
         actions.addWidget(self.add)
@@ -872,8 +910,11 @@ class StampCard(QWidget):
         self.tear = QWidget()
         self.tear.setFixedHeight(22)
         outer.addWidget(self.tear)
-        self.warning = text_label("", "warning", wrap=True)
-        styled(self.warning, "color:{WARNING}; font-size:13px;")
+        self.warning = QWidget()  # Hint bars about files that run out, one per kind.
+        self.hints = []
+        hints = QVBoxLayout(self.warning)
+        hints.setContentsMargins(0, 0, 0, 4)
+        hints.setSpacing(6)
         outer.addWidget(self.warning)
         self.grid_holder = QWidget()
         self.grid = QGridLayout(self.grid_holder)
@@ -898,7 +939,7 @@ class StampCard(QWidget):
         super().resizeEvent(event)
         if self.state and self.columns_for(self.width()) != self.columns:
             self.place_cells()
-        self.slots.set_slots(self.slots.slots, 22 if self.width() < 640 else 26)
+        self.slots.set_slots(self.slots.slots, self.bar_width())
         narrow = self.width() < 640
         if narrow != getattr(self, "narrow", None):
             self.narrow = narrow
@@ -906,7 +947,10 @@ class StampCard(QWidget):
             self.export.setToolTip(t("Export copies…") if narrow else "")
             self.add.setText("" if narrow else t("Add item"))
             self.add.setToolTip(t("Add item") if narrow else "")
-            self.prefix.setFixedWidth(140 if narrow else 170)
+
+    def bar_width(self):
+        count = len(self.slots.slots)
+        return int(max(96, min(240 if self.width() >= 640 else 140, count * 28)))
 
     def place_cells(self):
         self.columns = self.columns_for(self.width())
@@ -926,18 +970,17 @@ class StampCard(QWidget):
         self.kicker.setText(t("Stamp card No. {number}", number=f"{state['id']:03d}"))
         self.title.setText(logic.display_title(state, t))
         done, total = state["done"], state["total"]
-        self.slots.set_slots([(item["number"], bool(item["files"])) for item in state["items"]], 22 if self.width() < 640 else 26)
-        self.progress.setText(t("{done} of {total} collected · all in", done=done, total=total) if total and done == total
-                              else t("{done} of {total} collected · {count} to go", done=done, total=total, count=total - done))
+        self.slots.slots = [(item["number"], bool(item["files"])) for item in state["items"]]
+        self.slots.set_slots(self.slots.slots, self.bar_width())
+        self.slots.setVisible(bool(total))
+        self.progress.setText(t("{done} of {total} ready", done=done, total=total))
+        self.progress.setToolTip(t("All in") if total and done == total else t("{count} to go", count=total - done))
         self.deadline.setText(self.page.deadline_text(state, today))
         ready = len(logic.ready_rows(state))
         self.copy.setText(t("Copy {count} ready files", count=ready))
         self.copy.setEnabled(bool(ready))
         self.export.setEnabled(bool(ready))
-        if not self.prefix.hasFocus():
-            self.prefix.setText(state.get("prefix", ""))
-        self.warning.setText(self.page.warning_text(state, today))
-        self.warning.setVisible(bool(self.warning.text()))
+        self.set_hints(self.page.warning_hints(state))
         alive = {item["id"] for item in state["items"]}
         for item_id in list(self.cells):
             if item_id not in alive:
@@ -961,6 +1004,16 @@ class StampCard(QWidget):
             fade_in(fresh)
         self.set_gold(bool(total) and done == total)
         self.update()
+
+    def set_hints(self, hints):
+        """hints: (category, sentence, level) per bar."""
+        for bar in self.hints:
+            discard(bar)
+        self.hints = [HintBar(category, sentence, level) for category, sentence, level in hints]
+        for bar in self.hints:
+            self.warning.layout().addWidget(bar)
+            bar.show()
+        self.warning.setVisible(bool(self.hints))
 
     def set_gold(self, shown):
         self.gold_shown = shown
@@ -1364,6 +1417,47 @@ class DateDialog(QDialog):
             return None
         chosen = self.calendar.selectedDate()
         return dt.date(chosen.year(), chosen.month(), chosen.day())
+
+
+class ExportDialog(QDialog):
+    """Before the copies go out: what their names should start with. The folder is picked next."""
+
+    def __init__(self, parent, state):
+        super().__init__(parent)
+        self.state = state
+        self.setWindowTitle(t("Export copies"))
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(10)
+        count = len(logic.ready_rows(state))
+        layout.addWidget(text_label(t("Copies of the {count} ready files go into a folder you pick. The originals stay where they are.", count=count),
+                                    size=13, color=theme.TEXT_2, wrap=True))
+        layout.addSpacing(4)
+        layout.addWidget(text_label(t("Name prefix (optional)"), size=13, color=theme.TEXT))
+        self.field = QLineEdit(state.get("prefix", ""))
+        self.field.setPlaceholderText(t("For example, your name"))
+        self.field.setToolTip(t("Exported names start with this, such as your name."))
+        self.field.textChanged.connect(self.show_example)
+        layout.addWidget(self.field)
+        self.example = text_label("", size=12, color=theme.TEXT_3, wrap=True)
+        layout.addWidget(self.example)
+        layout.addSpacing(6)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(push(t("Cancel"), self.reject, name="button"))
+        self.go = push(t("Choose a folder and export…"), self.accept, name="primary")
+        buttons.addWidget(self.go)
+        layout.addLayout(buttons)
+        self.show_example()
+        self.field.setFocus()
+
+    def prefix(self):
+        return self.field.text().strip()
+
+    def show_example(self, *_):
+        names = logic.export_names(self.state, t, self.prefix())
+        self.example.setText(t("Names look like {name}", name=names[0][1]) if names else "")
 
 
 class FlowLayout(QLayout):
@@ -1887,6 +1981,7 @@ class Page(StudyPage):
         self.fixed_today = None  # Tests and screenshots pin the date.
         self.manager = None
         self.editor = None
+        self.export_dialog = None
         self.setAcceptDrops(True)  # A template file dropped anywhere on the page is imported.
         self.compact = False  # A narrow page shows the lists as rings only.
         layout = QHBoxLayout(self)
@@ -2010,9 +2105,7 @@ class Page(StudyPage):
                         self.wobbled.add(key)
                     found.append(("tag", (text, level, wobble)))
                     if status["state"] in warnings:
-                        warnings[status["state"]].append(self.label_of(item))
-                        if status["state"] == "before_deadline":
-                            found.append(("note", t("Get a fresh copy before you hand it in.")))
+                        warnings[status["state"]].append(self.label_of(item))  # What to do about it is said once, in the card's hint bar.
                 if logic.needs_missing(item, row, body):
                     found.append(("note", t("No stamp mentioned. Check this copy has one.")))
                 if row.get("missing"):
@@ -2020,14 +2113,18 @@ class Page(StudyPage):
         self.warnings = warnings
         return notes
 
-    def warning_text(self, state, today):
-        lines = []
+    def warning_hints(self, state):
+        """The card's hint bars: which files run out before the date, and which already have. (category, sentence, level)"""
+        hints = []
         warnings = getattr(self, "warnings", {})
+        join = t(", ").join
         if warnings.get("before_deadline"):
-            lines.append(t("Runs out before the deadline: {items}", items=t(", ").join(dict.fromkeys(warnings["before_deadline"]))))
+            hints.append((t("Runs out before the exam") if is_exam(state) else t("Runs out before the deadline"),
+                          t("{items}: get a fresh copy before you hand it in.", items=join(dict.fromkeys(warnings["before_deadline"]))), "warn"))
         if warnings.get("expired"):
-            lines.append(t("Already expired: {items}", items=t(", ").join(dict.fromkeys(warnings["expired"]))))
-        return "\n".join(lines)
+            hints.append((t("Already expired"),
+                          t("{items}: swap in one that is still valid.", items=join(dict.fromkeys(warnings["expired"]))), "bad"))
+        return hints
 
     def suggestions(self, state):
         stats = self.core.stats()
@@ -2444,16 +2541,29 @@ class Page(StudyPage):
             fun.float_text(self.card.copy, t("Copied"), at=QPointF(self.card.copy.width() / 2, 0), color=theme.ACCENT, size=14)
         return copied
 
-    def export(self, folder=None):
+    def export(self, folder=None, prefix=None):
+        """Copies of the ready files into a folder. From the button, a dialog asks for the name prefix first,
+        since that only matters now; tests and scripts pass the folder (and prefix) straight in."""
         if not self.state:
             return None
         if not logic.ready_rows(self.state):
             self.host.show_status(t("Nothing is ready to copy yet."), 4)
             return None
-        folder = folder or QFileDialog.getExistingDirectory(self, t("Choose a folder for the copies"))
-        if not folder:
-            return None
-        self.set_prefix(self.card.prefix.text())
+        if folder is None:
+            self.export_dialog = ExportDialog(self, self.state)
+            try:
+                if not self.export_dialog.exec():
+                    return None
+                prefix = self.export_dialog.prefix()
+            finally:
+                self.export_dialog.deleteLater()
+                self.export_dialog = None
+            self.set_prefix(prefix)
+            folder = QFileDialog.getExistingDirectory(self, t("Choose a folder for the copies"))
+            if not folder:
+                return None
+        elif prefix is not None:
+            self.set_prefix(prefix)
         try:
             written, skipped = logic.export_list(self.state, folder, t, self.state.get("prefix", ""))
         except OSError as error:
