@@ -645,13 +645,13 @@ class QtSmokeTests(unittest.TestCase):
         page.select_versions(page.version_named("简历终版(2).pdf").id, page.version_named("简历-字节.pdf").id)
         version = page.family.versions[0]
         red = QColor_of(theme.DARK["FUN_RED"])
-        self.assertIn(theme.DARK["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.DARK["TEXT_2"], page.finals.styleSheet())
         self.assertIn(theme.DARK["BG"], page.diff.styleSheet())
         self.assertIn(red, page.diff.render(page.diff.result))
         self.window.set_appearance("light")  # The window restyles and calls apply_theme.
         self.app.processEvents()
         self.assertEqual(theme.name, "light")
-        self.assertIn(theme.LIGHT["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.LIGHT["TEXT_2"], page.finals.styleSheet())  # The joke line is quiet, not gold.
         self.assertIn(theme.LIGHT["BG"], page.diff.styleSheet())
         self.assertIn(theme.LIGHT["HAIRLINE_STRONG"], page.scroll.styleSheet())
         self.assertIn(QColor_of(theme.LIGHT["FUN_RED"]), page.diff.text.toHtml().replace(" ", ""))
@@ -661,7 +661,7 @@ class QtSmokeTests(unittest.TestCase):
         page.canvas.grab()
         theme.use("dark")
         page.apply_theme()
-        self.assertIn(theme.DARK["FUN_GOLD"], page.finals.styleSheet())
+        self.assertIn(theme.DARK["TEXT_2"], page.finals.styleSheet())
         self.assertIn(theme.DARK["BG"], page.diff.styleSheet())
         self.assertEqual(sv.mark_color("review"), theme.DARK["FUN_RED"])
 
@@ -702,6 +702,93 @@ class QtSmokeTests(unittest.TestCase):
         self.assertIsNotNone(page.version_named("简历_英文.pdf"))
         self.assertFalse(page.join_file(back.id))  # Already a member.
         page.canvas.grab()
+
+    def test_newest_on_top_with_its_pill_and_left_aligned_cards(self):
+        self.fun.set_reduced(True)
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        family = page.show_family("论文", animate=False)
+        canvas = page.canvas
+        newest, oldest = family.versions[-1], family.versions[0]
+        self.assertLess(canvas.dot(newest).y(), canvas.dot(oldest).y())
+        self.assertEqual(canvas.display_ids(), list(reversed(family.ids)))
+        self.assertIs(canvas.newest(), newest)
+        for version in family.versions:
+            card = canvas.card(version)
+            self.assertLessEqual(card.width(), 560)
+            self.assertLess(card.left(), 120)  # On the content's left edge, not centred in the space.
+            if version.parent is not None:  # The days since the parent sit on the line, below the card toward it.
+                pill, _ = canvas.gap_rect(version)
+                self.assertAlmostEqual(pill.center().x(), canvas.dot(version).x(), delta=1)
+                self.assertGreater(pill.top(), card.bottom())
+        # The pill goes to the current version, not to a fresh copy of a retired edition.
+        xiao = page.show_family("肖四", animate=False)
+        current = canvas.newest()
+        self.assertFalse(current.old or current.copy_of is not None)
+        self.assertNotEqual(current.id, xiao.versions[-1].id)
+
+    def test_one_primary_button_and_compare_buttons_on_cards(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+        self.fun.set_reduced(True)
+        self.window.select_place("study:versions")
+        page = self.window.study_pages["versions"]
+        page.wait_loaded()
+        family = page.show_family("论文", animate=False)
+        canvas = page.canvas
+        self.assertFalse(hasattr(page, "hint"))  # The Ctrl help line is gone: the buttons say it.
+        solid = [button for button in page.findChildren(QPushButton) if button.objectName() in ("primary", "signal") and button.isVisible()]
+        self.assertEqual(solid, [page.compare_button])
+        self.assertEqual(page.export_button.objectName(), "quiet")
+        self.assertNotIn(page.mark_button.objectName(), ("primary", "signal"))
+        # With nothing selected, the header compares the newest version with the one before it.
+        self.assertIsNone(canvas.selected)
+        self.assertTrue(page.compare_button.isEnabled())
+        newest = canvas.newest()
+        with patch.object(self.window, "select_file"):
+            page.compare_button.click()
+        self.assertTrue(page.diff.isVisible())
+        self.assertEqual((canvas.selected, canvas.second), (newest.id, newest.parent))
+        page.close_diff()
+        # Every card but the oldest has its own compare; every card can be opened.
+        oldest, middle = family.versions[0], family.versions[2]
+        self.assertNotIn("compare", canvas.card_buttons(oldest))
+        self.assertIn("open", canvas.card_buttons(oldest))
+        self.assertIn("compare", canvas.card_buttons(middle))
+        self.app.processEvents()
+        with patch.object(self.window, "select_file"):
+            button = canvas.card_buttons(middle)["compare"][0]
+            QTest.mouseClick(canvas, Qt.LeftButton, pos=button.center().toPoint())
+        self.assertTrue(page.diff.isVisible())
+        self.assertEqual((canvas.selected, canvas.second), (middle.id, middle.parent))
+        page.close_diff()
+        self.app.processEvents()
+        opened = []
+        canvas.opened.connect(opened.append)
+        with patch.object(self.ui, "open_with_default"):
+            button = canvas.card_buttons(oldest)["open"][0]
+            QTest.mouseClick(canvas, Qt.LeftButton, pos=button.center().toPoint())
+        canvas.opened.disconnect(opened.append)
+        self.assertEqual(opened, [oldest.id])
+        # Ctrl-click still compares any two, for those who know it.
+        with patch.object(self.window, "select_file"):
+            page.select_versions(oldest.id)
+            self.app.processEvents()
+            QTest.mouseClick(canvas, Qt.LeftButton, Qt.ControlModifier, canvas.card(middle).center().toPoint())
+        self.assertTrue(page.diff.isVisible())
+        self.assertEqual((canvas.selected, canvas.second), (oldest.id, middle.id))
+        page.close_diff()
+        # Down walks down the screen: from the top (newest) to older versions.
+        canvas.selected = None
+        with patch.object(self.window, "select_file"):
+            QTest.keyClick(canvas, Qt.Key_Down)
+            self.assertEqual(canvas.selected, family.versions[-1].id)
+            QTest.keyClick(canvas, Qt.Key_Down)
+            self.assertEqual(canvas.selected, family.versions[-2].id)
+        self.assertGreaterEqual(page.delegate.sizeHint(None, None).height(), 44)
+        canvas.grab()
 
     def test_intro_animation_runs_and_ends(self):
         self.window.open_module("versions")

@@ -1,8 +1,9 @@
 """Version trees: every save of one document, drawn as a branch graph.
 
 The rail lists families found across folders (study_versions does the finding).
-Opening one draws its branches in, oldest at the top; each card is a version
-hanging from the earlier version it most resembles. Selecting two shows what
+Opening one draws its branches in, newest at the top; each card is a version
+hanging from the earlier version it most resembles, and carries its own
+"compare with parent" and "open" buttons. Selecting two shows what
 changed. A version can be marked as the copy sent for review, submitted or
 current, and the mark keeps the file's SHA-256, so a later change is noticed.
 """
@@ -28,12 +29,18 @@ from i18n import t
 from study_kit import StudyPage
 import theme
 
-CARD_W, CARD_H = 252.0, 94.0
-ROW_H = 126.0
+CARD_W, CARD_H = 560.0, 98.0  # The widest a card gets; it narrows with the window.
+CARD_MIN = 300.0  # Narrower than this, the tree goes compact.
 COMPACT_CARD_W = 216.0
-DOT_GAP = 16.0  # From a lane's dot to its card.
-PAD_X, PAD_TOP, PAD_BOTTOM = 84.0, 40.0, 40.0
-COMPACT_PAD_X = 32.0
+BUTTONS_MIN = 360.0  # A card this wide has room for its compare and open buttons.
+ROW_H = 134.0
+DOT_GAP = 16.0  # From the last lane to the cards.
+LANE_GAP = 22.0  # Lanes are thin columns, like a git graph, so every card starts at one left edge.
+PAD_X, PAD_TOP, PAD_BOTTOM = 40.0, 28.0, 40.0
+RIGHT_ROOM = 24.0
+TAG_ROOM = 150.0  # Beside a circled card, for its hand-written tag.
+BUTTON_H = 24.0
+ROW_RADIUS = 10  # Rail rows, from the list-row spec.
 LANE_TOKENS = ("ACCENT", "FUN_SKY", "FUN_PINK", "FUN_VIOLET", "FUN_GOLD")  # Read at paint time, so a theme switch shows at once.
 
 
@@ -180,6 +187,7 @@ class TreeCanvas(QWidget):
     dragged = Signal(int)
     menu = Signal(int, object)
     split_asked = Signal(int)  # "Not the same document" on the selected card
+    compare_asked = Signal(int)  # "Compare with parent" on a card
     add_asked = Signal()  # the dashed slot under the tree
     dropped = Signal(list)  # local paths dropped on the tree
 
@@ -196,11 +204,13 @@ class TreeCanvas(QWidget):
         self.final_numbers = {}  # file id -> which "final" this one was, when there were several
         self.press = None
         self.compact = False
+        self.card_width = CARD_W
+        self.newest_first = True  # The current version on top, where it is seen first.
         self.leaving = {}  # file id -> 0..1, a card split off sliding out
         self.arriving = {}  # file id -> 0..1, a card just added settling in
         self.drop_hover = False
         self.add_hover = False
-        self.split_hover = False
+        self.button_hover = None  # (file id, "open" / "compare" / "split") under the pointer
         self.setAcceptDrops(True)
         self.lift = {}  # file id -> 0..1, how far a card has risen under the pointer
         self.squash = {}  # file id -> scale while pressed
@@ -212,33 +222,35 @@ class TreeCanvas(QWidget):
 
     # Layout ---------------------------------------------------------------
 
-    # A narrow window gets a compact tree: slimmer cards, day gaps beside the line, the tag above the card.
+    # Cards line up on one left edge after the lanes, as wide as the view allows up to
+    # CARD_W. A narrow window gets a compact tree: slimmer cards, the tag above the card.
 
     @property
     def card_w(self):
-        return COMPACT_CARD_W if self.compact else CARD_W
-
-    @property
-    def lane_w(self):
-        return self.card_w + 64.0
+        return self.card_width
 
     @property
     def pad_x(self):
-        return COMPACT_PAD_X if self.compact else PAD_X
+        return PAD_X
 
-    def width_needed(self, compact):
-        if not self.family:
-            return 400
-        card_w = COMPACT_CARD_W if compact else CARD_W
-        reach = 24 if compact or not self.circled() else 150  # Room for the tag beside a marked card, or a badge's overhang.
-        pad = COMPACT_PAD_X if compact else PAD_X
-        return pad * 2 + (self.family.lanes - 1) * (card_w + 64.0) + DOT_GAP + card_w + reach
+    def rail_w(self):
+        """From the canvas edge to where every card starts: the lanes and the gap after them."""
+        lanes = self.family.lanes if self.family else 1
+        return PAD_X + (lanes - 1) * LANE_GAP + DOT_GAP
 
     def fit(self, available):
-        """Chooses the compact tree when the full one would not fit the visible width."""
-        compact = bool(self.family) and available < self.width_needed(False)
-        if compact != self.compact:
-            self.compact = compact
+        """Picks the card width for the visible width, and the compact tree when even CARD_MIN would not fit."""
+        compact, width = False, CARD_W
+        if self.family:
+            room = available - self.rail_w() - RIGHT_ROOM
+            beside = room - (TAG_ROOM - RIGHT_ROOM if self.circled() else 0)
+            if beside >= CARD_MIN:
+                width = min(CARD_W, beside)
+            else:
+                compact, width = True, max(COMPACT_CARD_W, min(CARD_W, room))
+        width = float(int(width))
+        if (compact, width) != (self.compact, self.card_width):
+            self.compact, self.card_width = compact, width
             self.update()
         self.setMinimumSize(self.content_size())
 
@@ -246,42 +258,93 @@ class TreeCanvas(QWidget):
         if not self.family:
             return QSize(400, 300)
         height = PAD_TOP + (len(self.family.versions) + 1) * ROW_H - (ROW_H - CARD_H) + PAD_BOTTOM  # One row for the add slot.
-        return QSize(int(self.width_needed(self.compact)), int(height))
+        reach = TAG_ROOM if self.circled() and not self.compact else RIGHT_ROOM
+        return QSize(int(self.rail_w() + self.card_w + reach), int(height))
 
-    def offset_x(self):
-        width = self.content_size().width()
-        return max(self.pad_x, (self.width() - width) / 2 + self.pad_x)
+    def slot(self, version):
+        """Which row from the top a version sits in: newest first, unless newest_first is off."""
+        return len(self.family.versions) - 1 - version.row if self.newest_first else version.row
+
+    def display_ids(self):
+        return [version.id for version in sorted(self.family.versions, key=self.slot)] if self.family else []
+
+    def newest(self):
+        """The version that gets the "Newest" pill: the last one saved, skipping a retired edition or a byte-for-byte
+        repeat, since a fresh copy of last year's book is not the current version."""
+        if not self.family or not self.family.versions:
+            return None
+        current = [version for version in self.family.versions if not version.old and version.copy_of is None]
+        return (current or self.family.versions)[-1]
 
     def dot(self, version) -> QPointF:
-        return QPointF(self.offset_x() + version.lane * self.lane_w, PAD_TOP + version.row * ROW_H + CARD_H / 2)
+        return QPointF(PAD_X + version.lane * LANE_GAP, PAD_TOP + self.slot(version) * ROW_H + CARD_H / 2)
 
     def card(self, version) -> QRectF:
         at = self.dot(version)
-        return QRectF(at.x() + DOT_GAP, at.y() - CARD_H / 2, self.card_w, CARD_H)
+        return QRectF(self.rail_w(), at.y() - CARD_H / 2, self.card_w, CARD_H)
 
     def edge(self, version) -> QPainterPath:
+        """From the parent's dot to this one's; a branch bends into its lane right after the parent."""
         parent = self.family.version(version.parent)
         start, end = self.dot(parent), self.dot(version)
         path = QPainterPath(start)
         if abs(start.x() - end.x()) < 1:
             path.lineTo(end)
             return path
-        bend = start.y() + CARD_H / 2 + (ROW_H - CARD_H) / 2
-        path.lineTo(start.x(), bend - 16)
-        path.cubicTo(QPointF(start.x(), bend + 2), QPointF(end.x(), bend - 2), QPointF(end.x(), bend + 16))
+        d = 1 if end.y() > start.y() else -1
+        bend = start.y() + d * ROW_H / 2
+        path.lineTo(start.x(), bend - 16 * d)
+        path.cubicTo(QPointF(start.x(), bend + 2 * d), QPointF(end.x(), bend - 2 * d), QPointF(end.x(), bend + 16 * d))
         path.lineTo(end)
         return path
 
+    def gap_rect(self, version):
+        """The pill with the days since the parent, on the line in the gap between this card and the next toward its parent."""
+        parent = self.family.version(version.parent)
+        at, before = self.dot(version), self.dot(parent)
+        d = 1 if at.y() > before.y() else -1
+        text = gap_text(version.mtime - parent.mtime)
+        width = QFontMetrics(_font(12)).horizontalAdvance(text) + 14
+        return QRectF(at.x() - width / 2, at.y() - d * ROW_H / 2 - 10, width, 20), text
+
     def add_rect(self):
         """The dashed slot under the last version: click to add a file, or drop one on it."""
-        at = QPointF(self.offset_x(), PAD_TOP + len(self.family.versions) * ROW_H + CARD_H / 2)
-        return QRectF(at.x() + DOT_GAP, at.y() - 26, self.card_w, 52)
+        y = PAD_TOP + len(self.family.versions) * ROW_H + CARD_H / 2
+        return QRectF(self.rail_w(), y - 26, self.card_w, 52)
+
+    def card_buttons(self, version, with_split=None):
+        """The small buttons along a card's bottom right, rightmost first: open, compare with parent, and on
+        the selected card "Not the same document". Narrow cards keep only the last."""
+        rect = self.card(version)
+        metrics = QFontMetrics(_font(12))
+        wanted = []
+        if self.card_w >= BUTTONS_MIN:
+            wanted.append(("open", t("Open version")))
+            if version.parent is not None:
+                wanted.append(("compare", t("Compare with parent")))
+        if with_split if with_split is not None else (version.id == self.selected and len(self.family.versions) > 1):
+            wanted.append(("split", t("Not the same document")))
+        found, right = {}, rect.right() - 12
+        for key, text in wanted:
+            width = metrics.horizontalAdvance(text) + 20
+            found[key] = (QRectF(right - width, rect.bottom() - 10 - BUTTON_H, width, BUTTON_H), text)
+            right -= width + 6
+        return found
 
     def split_rect(self, version):
-        rect = self.card(version)
-        f = _font(11)
-        width = QFontMetrics(f).horizontalAdvance(t("Not the same document")) + 18
-        return QRectF(rect.right() - 10 - width, rect.bottom() - 26, width, 20)
+        return self.card_buttons(version, with_split=True)["split"][0]
+
+    def button_at(self, point):
+        """(file id, which button) under a point, once the tree is drawn."""
+        if not self.family or self.clock < self.drawn_by():
+            return None
+        for version in self.family.versions:
+            if not self.card(version).contains(point):
+                continue
+            for key, (rect, _) in self.card_buttons(version).items():
+                if rect.adjusted(-2, -2, 2, 2).contains(point):
+                    return version.id, key
+        return None
 
     def leave(self, file_id, done):
         """A card split off slides out of the tree, then done() rebuilds the family."""
@@ -438,18 +501,15 @@ class TreeCanvas(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawPath(partial_path(self.edge(version), share))
         p.setOpacity(1.0)
-        if share > .6:
-            parent = self.family.version(version.parent)
-            at = self.dot(version)
-            p.setOpacity(min(1.0, (share - .6) / .4))
-            p.setFont(_font(11))
-            p.setPen(QColor(theme.TEXT_3))
-            if self.compact:  # Beside the line, in the gap between two cards.
-                box = QRectF(at.x() + 8, at.y() - ROW_H / 2 - 9, 90, 18)
-                p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
-            else:
-                box = QRectF(at.x() - 82, at.y() - ROW_H / 2 - 9, 72, 18)
-                p.drawText(box, Qt.AlignRight | Qt.AlignVCenter, gap_text(version.mtime - parent.mtime))
+        if share > .6:  # The days since the parent, in a small neutral pill on the line.
+            box, text = self.gap_rect(version)
+            p.setOpacity(min(1.0, (share - .6) / .4) * (1 - gone))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.RAISED))
+            p.drawRoundedRect(box, box.height() / 2, box.height() / 2)
+            p.setFont(_font(12))
+            p.setPen(QColor(theme.TEXT_2))
+            p.drawText(box, Qt.AlignCenter, text)
             p.setOpacity(1.0)
 
     def paint_dot(self, p, version):
@@ -458,6 +518,12 @@ class TreeCanvas(QWidget):
             return
         at = self.dot(version)
         color = self.lane_color(version) if version.copy_of is None else QColor(theme.FUN_GOLD)
+        reach = self.card(version).left() - 2
+        if version.lane < self.family.lanes - 1:  # A dot in an inner lane: a faint tie across the other lanes to its card.
+            tie = QColor(color)
+            tie.setAlphaF(.45 * min(1.0, grow) * (1 - self.leaving.get(version.id, 0.0)))
+            p.setPen(QPen(tie, 1.2))
+            p.drawLine(QPointF(at.x() + 7, at.y()), QPointF(reach, at.y()))
         radius = 5.5 * fun.ease_out_back(min(1.0, grow), 2.4) if grow < 1 else 5.5
         p.setPen(QPen(QColor(theme.BG), 3))
         p.setBrush(color)
@@ -512,38 +578,49 @@ class TreeCanvas(QWidget):
                                    fill.blueF() + (hover.blueF() - fill.blueF()) * lift)
         if self.squash.get(version.id, 1.0) < .99:
             fill = QColor(theme.PRESSED) if not (selected or second) else fill
-        p.setPen(QPen(QColor(theme.ACCENT if selected else theme.FUN_SKY), 1.2) if selected or second else Qt.NoPen)
+        p.setPen(QPen(QColor(theme.ACCENT if selected else theme.FUN_SKY), 2) if selected or second else Qt.NoPen)
         p.setBrush(fill)
         p.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
+        base = p.opacity()
         dim = .5 if version.old and not selected else 1.0
-        p.setOpacity(p.opacity() * dim)
+        p.setOpacity(base * dim)
         inner = rect.adjusted(14, 10, -14, -10)
         record = self.marks.get(version.id)
-        chip_w = 0.0
-        chip, ink = "", None
+        # Pills along the top right, rightmost last: "Newest" (green), then a mark (in its colour) or which final it was (neutral).
+        chips = []
+        if self.newest() is version and len(self.family.versions) > 1:
+            soft = getattr(theme, "ACCENT_SOFT", theme.SELECTED)
+            chips.append((t("Newest"), QColor(soft), QColor(theme.ACCENT), QColor(soft) == fill))
         if record:
-            chip = mark_display(record["label"])
             ink = QColor(theme.WARNING if record.get("state") in ("changed", "missing") else sv.mark_color(record["label"]))
+            chips.append((mark_display(record["label"]), None, ink, True))
         elif version.id in self.final_numbers:
-            chip, ink = t("Final no. {count}", count=self.final_numbers[version.id]), QColor(theme.FUN_GOLD)
-        if chip:
-            p.setFont(_font(11))
-            chip = QFontMetrics(p.font()).elidedText(chip, Qt.ElideRight, 118)
-            chip_w = QFontMetrics(p.font()).horizontalAdvance(chip) + 14
-            chip_rect = QRectF(inner.right() - chip_w, inner.top() - 1, chip_w, 18)
-            p.setPen(QPen(ink, 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(chip_rect, theme.RADIUS_SMALL - 2, theme.RADIUS_SMALL - 2)
-            p.drawText(chip_rect, Qt.AlignCenter, chip)
-            chip_w += 8
-        p.setFont(_font(13))
+            chips.append((t("Final no. {count}", count=self.final_numbers[version.id]), QColor(theme.RAISED), QColor(theme.TEXT_2), False))
+        chip_w = 0.0
+        p.setFont(_font(12))
+        metrics = QFontMetrics(p.font())
+        right = inner.right()
+        for text, back, ink, outline in reversed(chips):
+            text = metrics.elidedText(text, Qt.ElideRight, 118)
+            width = metrics.horizontalAdvance(text) + 16
+            chip_rect = QRectF(right - width, inner.top() - 1, width, 20)
+            p.setPen(QPen(ink, 1) if outline else Qt.NoPen)
+            p.setBrush(back if back is not None else Qt.NoBrush)
+            p.drawRoundedRect(chip_rect, 10, 10)
+            p.setPen(ink)
+            p.drawText(chip_rect, Qt.AlignCenter, text)
+            right -= width + 6
+            chip_w += width + 6
+        if chip_w:
+            chip_w += 2
+        p.setFont(_font(14))
         p.setPen(QColor(theme.TEXT))
         name_rect = QRectF(inner.left(), inner.top() - 2, inner.width() - chip_w, 20)
         p.drawText(name_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(version.name, Qt.ElideMiddle, int(name_rect.width())))
         p.setFont(_font(12))
         p.setPen(QColor(theme.TEXT_3))
         folder = version.folder or t("Top folder")
-        room = inner.width() - (40 if version.old else 0)  # The stamp sits over the right side.
+        room = inner.width() - (96 if version.old else 0)  # The stamp sits over the right side.
         folder_rect = QRectF(inner.left(), inner.top() + 19, room, 18)
         p.drawText(folder_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(folder, Qt.ElideMiddle, int(folder_rect.width())))
         facts = [_date(version.mtime)]
@@ -562,28 +639,31 @@ class TreeCanvas(QWidget):
             line = t("Changed since marked") if record["state"] == "changed" else t("Missing since marked")
         facts_rect = QRectF(inner.left(), inner.top() + 37, room, 18)
         p.drawText(facts_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(line, Qt.ElideRight, int(facts_rect.width())))
-        # Why it is here, so a person can judge, and on the selected card the way out.
-        why_room = room
-        if selected and len(self.family.versions) > 1:
-            pill = self.split_rect(version)
-            why_room = min(room, pill.left() - 8 - inner.left())
-            p.setFont(_font(11))
-            p.setPen(QPen(QColor(theme.FUN_RED if self.split_hover else theme.HAIRLINE_STRONG), 1))
-            p.setBrush(QColor(theme.CARD))
-            p.drawRoundedRect(pill, theme.RADIUS_SMALL, theme.RADIUS_SMALL)
-            p.setPen(QColor(theme.FUN_RED if self.split_hover else theme.TEXT_2))
-            p.drawText(pill, Qt.AlignCenter, t("Not the same document"))
-        p.setFont(_font(11))
+        # Why it is here, so a person can judge; beside it the card's own buttons.
+        buttons = self.card_buttons(version) if self.clock >= self.drawn_by() else {}
+        why_room = inner.width()
+        if buttons:
+            why_room = min(why_room, min(rect.left() for rect, _ in buttons.values()) - 8 - inner.left())
+        p.setFont(_font(12))
         manual = version.why and version.why[0] == "manual"
         p.setPen(QColor(theme.ACCENT if manual else theme.TEXT_3))
-        why_rect = QRectF(inner.left(), inner.top() + 55, why_room, 18)
+        why_rect = QRectF(inner.left(), inner.top() + 56, why_room, 18)
         p.drawText(why_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(reason_text(version), Qt.ElideRight, int(why_rect.width())))
+        p.setOpacity(base)  # Buttons stay readable on a retired card.
+        for key, (button, text) in buttons.items():
+            hover = self.button_hover == (version.id, key)
+            danger = key == "split" and hover
+            p.setPen(QPen(QColor(theme.FUN_RED if danger else theme.HAIRLINE_STRONG), 1))
+            p.setBrush(QColor(theme.RAISED if hover and not danger else theme.CARD))
+            p.drawRoundedRect(button, theme.RADIUS_SMALL, theme.RADIUS_SMALL)
+            p.setPen(QColor(theme.FUN_RED if danger else theme.TEXT))
+            p.drawText(button, Qt.AlignCenter, text)
         p.restore()
         stamp_age = (self.clock - self.appear_at(version) - .18) / .38
         if version.old and stamp_age > 0:
             x = min(1.0, stamp_age)
             scale = 1.9 - .9 * fun.ease_out_back(x, 2.0)
-            fun.draw_stamp(p, QPointF(rect.right() - 16, rect.center().y() + 10), t("Retired"), theme.TEXT_3, 15, -14, min(1.0, x * 2.5) * .95, scale)
+            fun.draw_stamp(p, QPointF(rect.right() - 62, rect.top() + 46), t("Retired"), theme.TEXT_3, 15, -14, min(1.0, x * 2.5) * .95, scale)
         if version.copies > 1 and version.copy_of is None and age > .4:
             self.paint_badge(p, rect, t("You saved this {count} times", count=version.copies), min(1.0, (age - .4) * 2))
 
@@ -689,9 +769,10 @@ class TreeCanvas(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.family:
-            chosen = self.family.version(self.selected) if self.selected else None
-            if chosen and len(self.family.versions) > 1 and self.split_rect(chosen).contains(event.position()):
-                self.split_asked.emit(chosen.id)
+            hit = self.button_at(event.position())
+            if hit:
+                file_id, key = hit
+                {"split": self.split_asked, "compare": self.compare_asked, "open": self.opened}[key].emit(file_id)
                 return
             if self.clock >= self.drawn_by() and self.add_rect().contains(event.position()):
                 self.add_asked.emit()
@@ -714,11 +795,10 @@ class TreeCanvas(QWidget):
                 self.dragged.emit(file_id)
             return
         point = event.position()
-        chosen = self.family.version(self.selected) if self.family and self.selected else None
-        split_hover = bool(chosen and len(self.family.versions) > 1 and self.split_rect(chosen).contains(point))
+        button = self.button_at(point)
         add_hover = bool(self.family) and self.add_rect().contains(point)
-        if (split_hover, add_hover) != (self.split_hover, self.add_hover):
-            self.split_hover, self.add_hover = split_hover, add_hover
+        if (button, add_hover) != (self.button_hover, self.add_hover):
+            self.button_hover, self.add_hover = button, add_hover
             self.update()
         version = self.version_at(point)
         hover = version.id if version else None
@@ -735,14 +815,16 @@ class TreeCanvas(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        if self.button_at(event.position()):  # A quick second click on a card button is not a double-click on the card.
+            return
         version = self.version_at(event.position())
         if version:
             self.opened.emit(version.id)
 
     def leaveEvent(self, event):
         self.set_hover(None)
-        if self.split_hover or self.add_hover:
-            self.split_hover = self.add_hover = False
+        if self.button_hover or self.add_hover:
+            self.button_hover, self.add_hover = None, False
             self.update()
 
     @staticmethod
@@ -774,7 +856,7 @@ class TreeCanvas(QWidget):
     def keyPressEvent(self, event):
         if not self.family:
             return super().keyPressEvent(event)
-        ids = self.family.ids
+        ids = self.display_ids()  # Down goes down the screen, to older versions.
         if event.key() in (Qt.Key_Down, Qt.Key_Up):
             index = ids.index(self.selected) if self.selected in ids else -1
             index = min(len(ids) - 1, index + 1) if event.key() == Qt.Key_Down else max(0, index - 1)
@@ -788,8 +870,8 @@ class TreeCanvas(QWidget):
 class FamilyDelegate(QStyledItemDelegate):
     """A family in the rail: its name, how many versions in how many folders, and a count.
 
-    Rows fade in one after another when the list fills; the selection is the same soft
-    pill with a moss bar as the main sidebar.
+    Rows fade in one after another when the list fills. A list row: at least 44 high,
+    radius 10, CARD_HOVER under the pointer and SELECTED when chosen, no bar.
     """
 
     def __init__(self, parent=None):
@@ -797,7 +879,7 @@ class FamilyDelegate(QStyledItemDelegate):
         self.reveal = fun.Reveal(lambda: parent.viewport().update(), parent=self)
 
     def sizeHint(self, option, index):
-        return QSize(220, 56)
+        return QSize(220, 60)
 
     def paint(self, p, option, index):
         family = index.data(Qt.UserRole)
@@ -812,12 +894,8 @@ class FamilyDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         if selected or option.state & QStyle.State_MouseOver:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.RAISED_HOVER if selected else theme.NAV_HOVER))
-            p.drawRoundedRect(rect, theme.RADIUS_SMALL, theme.RADIUS_SMALL)
-            if selected:
-                bar = 14.0
-                p.setBrush(QColor(theme.ACCENT))
-                p.drawRoundedRect(QRectF(rect.left(), rect.center().y() - bar / 2, 3, bar), 1.5, 1.5)
+            p.setBrush(QColor(theme.SELECTED if selected else theme.CARD_HOVER))
+            p.drawRoundedRect(rect, ROW_RADIUS, ROW_RADIUS)
         inner = rect.adjusted(theme.SPACE + 4, theme.SPACE, -theme.SPACE - 4, -theme.SPACE)
         count = str(len(family.versions))
         p.setFont(_font(12))
@@ -825,7 +903,7 @@ class FamilyDelegate(QStyledItemDelegate):
         badge = QRectF(inner.right() - count_w, inner.top(), count_w, 20)
         p.setPen(QColor(theme.TEXT if selected else theme.TEXT_3))
         p.drawText(badge, Qt.AlignRight | Qt.AlignVCenter, count)
-        p.setFont(_font(13))
+        p.setFont(_font(theme.FONT_BODY, bold=selected))
         p.setPen(QColor(theme.TEXT))
         title_rect = QRectF(inner.left(), inner.top(), inner.width() - count_w - 8, 20)
         p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(family.title, Qt.ElideRight, int(title_rect.width())))
@@ -836,7 +914,7 @@ class FamilyDelegate(QStyledItemDelegate):
         if any(version.old for version in family.versions):
             notes.append(t("Has an old edition"))
         p.setPen(QColor(theme.TEXT_2 if selected else theme.TEXT_3))  # TEXT_3 is too faint on the pill in light.
-        meta = QRectF(inner.left(), inner.top() + 21, inner.width(), 18)
+        meta = QRectF(inner.left(), inner.top() + 22, inner.width(), 18)
         p.drawText(meta, Qt.AlignLeft | Qt.AlignVCenter, QFontMetrics(p.font()).elidedText("  ·  ".join(notes), Qt.ElideRight, int(meta.width())))
         p.restore()
 
@@ -1078,17 +1156,12 @@ class Page(StudyPage):
         actions = QHBoxLayout()
         actions.setContentsMargins(0, theme.SPACE, 0, 0)
         actions.setSpacing(theme.SPACE)
+        # The page's one solid button; marking is secondary and the export quiet.
+        self.compare_button = self.action(t("Compare with parent"), lambda: self.compare_with_parent(), "primary")
         self.mark_button = self.action(t("Mark as"), self.show_mark_menu)
-        self.compare_button = self.action(t("Compare with parent"), self.compare_with_parent)
-        self.export_button = self.action(t("Export timeline"), self.export_timeline)
-        for widget in (self.mark_button, self.compare_button, self.export_button):
+        self.export_button = self.action(t("Export timeline"), self.export_timeline, "quiet")
+        for widget in (self.compare_button, self.mark_button, self.export_button):
             actions.addWidget(widget)
-        actions.addSpacing(theme.SPACE)
-        self.hint = QLabel(t("Click a version to show it. Ctrl-click a second one to compare. Double-click to open."))
-        self.hint.setTextFormat(Qt.PlainText)
-        self.hint.setObjectName("caption")
-        self.hint.setMinimumWidth(10)
-        actions.addWidget(self.hint, 1)
         actions.addStretch()
         header.addLayout(actions)
         body.addLayout(header)
@@ -1106,6 +1179,7 @@ class Page(StudyPage):
         self.canvas.dragged.connect(self.host.drag_file)
         self.canvas.menu.connect(self.host.show_file_menu)
         self.canvas.split_asked.connect(self.split_version)
+        self.canvas.compare_asked.connect(self.compare_with_parent)
         self.canvas.add_asked.connect(self.ask_add)
         self.canvas.dropped.connect(self.join_paths)
         self.scroll.setWidget(self.canvas)
@@ -1129,8 +1203,10 @@ class Page(StudyPage):
         self.update_actions()
         self.apply_theme()
 
-    def action(self, text, callback):
+    def action(self, text, callback, kind=None):
         widget = QPushButton(text)
+        if kind:
+            widget.setObjectName(kind)
         widget.setCursor(Qt.PointingHandCursor)
         widget.setFocusPolicy(Qt.TabFocus)
         widget.clicked.connect(callback)
@@ -1266,7 +1342,6 @@ class Page(StudyPage):
         self.family = family
         self.empty.hide()
         self.split.show()
-        self.hint.setVisible(self.width() - self.rail.width() >= 760)
         self.close_diff()
         self.canvas.set_family(family, self.family_marks(), animate)
         self.scroll.verticalScrollBar().setValue(0)
@@ -1290,17 +1365,24 @@ class Page(StudyPage):
         self.empty.setText(text)
         self.empty.show()
         self.split.hide()
-        self.hint.hide()
         self.heading.setText("")
         self.meta.setText("")
         self.finals.hide()
         self.warning.hide()
         self.update_actions()
 
+    def compare_target(self):
+        """The version the header's compare button means: the selected one, else the newest."""
+        if not self.family:
+            return None
+        return self.family.version(self.canvas.selected) if self.canvas.selected else self.canvas.newest()
+
     def update_actions(self):
         version = self.family.version(self.canvas.selected) if self.family and self.canvas.selected else None
         self.mark_button.setEnabled(version is not None)
-        self.compare_button.setEnabled(bool(version and version.parent is not None))
+        target = self.compare_target()
+        self.compare_button.setEnabled(bool(target and target.parent is not None))
+        self.compare_button.setToolTip(t("Compare {name} with the version before it", name=target.name) if target and target.parent is not None else "")
         self.export_button.setEnabled(self.family is not None)
 
     # Versions -------------------------------------------------------------
@@ -1386,12 +1468,16 @@ class Page(StudyPage):
         if second is not None:
             self.pick_version(second, True)
 
-    def compare_with_parent(self):
-        version = self.family.version(self.canvas.selected) if self.family and self.canvas.selected else None
-        if version and version.parent is not None:
-            self.canvas.second = version.parent
-            self.canvas.update()
-            self.show_diff()
+    def compare_with_parent(self, file_id=None):
+        """One version against the one before it: a card's own button, or the header's for the selected or newest."""
+        version = self.compare_target() if file_id is None else (self.family.version(file_id) if self.family else None)
+        if not version or version.parent is None:
+            return
+        if self.canvas.selected != version.id:
+            self.pick_version(version.id, False)
+        self.canvas.second = version.parent
+        self.canvas.update()
+        self.show_diff()
 
     def show_diff(self):
         one, other = self.family.version(self.canvas.selected), self.family.version(self.canvas.second)
@@ -1518,7 +1604,7 @@ class Page(StudyPage):
 
     def apply_theme(self):
         """Called by the window after a light or dark switch: redoes what was coloured once at build time."""
-        self.finals.setStyleSheet(f"color:{theme.FUN_GOLD}; font-size:12px;")
+        self.finals.setStyleSheet(f"color:{theme.TEXT_2}; font-size:{theme.FONT_CAPTION}px;")  # A joke, said quietly.
         self.scroll.setStyleSheet(
             f"QScrollBar:horizontal {{ background:transparent; height:6px; margin:0; }}"
             f"QScrollBar::handle:horizontal {{ background:{theme.HAIRLINE_STRONG}; border-radius:3px; min-width:28px; }}"
@@ -1533,9 +1619,8 @@ class Page(StudyPage):
         fun.toast(self.window(), text, seconds, check)
 
     def resizeEvent(self, event):
-        # Narrow windows give the tree the room: a slimmer rail, and the hint goes.
+        # Narrow windows give the tree the room: a slimmer rail.
         self.rail.setFixedWidth(256 if self.width() >= 980 else 196)
-        self.hint.setVisible(self.width() - self.rail.width() >= 760 and self.family is not None)
         super().resizeEvent(event)
 
     def hideEvent(self, event):
