@@ -28,4 +28,5 @@ WORDS = {
     "Add a folder and new files show up here": "接入一个文件夹，新文件会出现在这里",
     "From {folder}": "来自「{folder}」",
     "Take a look ›": "去看看 ›",
+    "New": "新收进",
 }
