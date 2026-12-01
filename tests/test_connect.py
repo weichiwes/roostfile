@@ -131,6 +131,15 @@ class FolderTests(Scratch):
         found = sc.find_folders(self.roots(drives=[self.root / "home"]))
         self.assertEqual(len(found), 1)
 
+    def test_counting_files_skips_hidden_ones_and_gives_up_on_huge_folders(self):
+        for name in ("a.pdf", "b.docx", "sub/c.txt", "sub/deeper/d.png", ".hidden/e.pdf", ".DS_Store"):
+            self.write("x", "box", *name.split("/"))
+        self.assertEqual(sc.count_files(self.root / "box"), 4)
+        self.assertIsNone(sc.count_files(self.root / "box", limit=3))
+        self.assertIsNone(sc.count_files(self.root / "missing"))
+        ticks = iter(range(100))
+        self.assertIsNone(sc.count_files(self.root / "box", seconds=1, clock=lambda: next(ticks)))  # Too slow: no number.
+
 
 PAPERS = [
     {"key": "AAAA1111", "title": "Attention Is All You Need", "creators": [("Ashish", "Vaswani"), ("Noam", "Shazeer"), ("Niki", "Parmar")],
@@ -542,7 +551,7 @@ class PageTests(unittest.TestCase):
         self.addCleanup(restore)
         theme.use("dark")
         page.apply_theme()
-        card = page.cards["qq"]
+        card = page.cards["wechat"]
 
         def card_fill():
             card.appear = 1.0  # Past its entrance, which may still be playing.
@@ -560,6 +569,68 @@ class PageTests(unittest.TestCase):
         page.apply_theme()
         self.assertIn(theme.DARK["TEXT"].lower(), page.headings[-1].styleSheet().lower())
         self.assertEqual(card_fill(), dark_fill)
+
+    def test_found_apps_are_cards_and_the_rest_fold_into_one_row(self):
+        from PySide6.QtWidgets import QFileDialog
+        from unittest.mock import patch
+        page = self.open()
+        shown = [card.key for card in page.found_grid.cards]
+        self.assertEqual(shown, ["wechat", "baidu", "onedrive", "zotero"])
+        self.assertTrue(all(card.isVisible() for card in page.found_grid.cards))
+        self.assertFalse(page.cards["qq"].isVisible())
+        missing = [key for key, *_ in page.missing.entries]
+        self.assertIn("qq", missing)
+        self.assertNotIn("baidu", missing)
+        self.assertEqual(page.missing_heading.text(), f"没找到的 {len(missing)} 个")
+        self.assertEqual(page.missing.buttons, {})  # Folded: names only, no buttons.
+        page.missing.set_open(True)
+        self.assertEqual(set(page.missing.buttons), set(missing))
+        self.assertEqual(page.missing.buttons["qq"].text(), "手动选择")
+        with tempfile.TemporaryDirectory() as folder, patch.object(QFileDialog, "getExistingDirectory", return_value=folder):
+            page.missing.buttons["qq"].click()
+            self.assertEqual(self.added, [folder])
+        self.assertIn("qq", [card.key for card in page.found_grid.cards])  # Chosen by hand, it is found now.
+        self.assertNotIn("qq", [key for key, *_ in page.missing.entries])
+        page.missing.set_open(False)
+        self.assertEqual(page.missing.buttons, {})
+
+    def test_one_primary_button_on_the_first_app_not_added_yet(self):
+        from PySide6.QtWidgets import QPushButton
+        page = self.open()
+        self.app.processEvents()
+
+        def primaries():
+            return [b for b in page.findChildren(QPushButton) if b.objectName() == "primary" and b.isVisibleTo(page)]
+        self.assertEqual(primaries(), [page.cards["baidu"].button])
+        self.assertEqual(page.cards["baidu"].button.text(), "接入")
+        self.assertEqual(page.cards["wechat"].button.objectName(), "")  # Secondary, like every other card's button.
+        page.cards["baidu"].button.click()
+        self.assertEqual(primaries(), [page.cards["onedrive"].button])
+        page.cards["onedrive"].trigger()
+        page.cards["zotero"].trigger()
+        self.assertEqual(primaries(), [])  # Everything found is in: no primary left to press.
+
+    def test_cards_say_how_much_was_found_and_keep_paths_in_the_tooltip(self):
+        page = self.open()
+        for key in ("wechat", "baidu", "onedrive"):
+            card = page.cards[key]
+            paths = [str(item["path"]) for item in page.states() if item["key"] == key]
+            with self.subTest(key=key):
+                self.assertTrue(card.status.startswith("找到 1 个文件夹"), card.status)
+                self.assertIn("份文件", card.status)
+                for path in paths:
+                    self.assertNotIn(path, card.status + card.detail)
+                    self.assertIn(path, card.toolTip())
+        self.assertIn("还没接入", page.cards["baidu"].detail)
+        self.assertEqual(page.cards["wechat"].detail, "已接入")
+
+    def test_the_promise_sits_in_a_hint_bar_with_a_quiet_look_again(self):
+        page = self.open()
+        self.assertIn("不会改动其他软件的数据", page.intro.text())
+        self.assertIs(page.intro.parent(), page.hint_bar)
+        self.assertFalse(page.lock.pixmap().isNull())
+        self.assertEqual(page.again.objectName(), "quiet")
+        self.assertIs(page.again.parent(), page.hint_bar)
 
 
 if __name__ == "__main__":

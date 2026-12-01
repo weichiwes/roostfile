@@ -292,6 +292,41 @@ def find_folders(r: Roots | None = None) -> list[dict]:
     return found
 
 
+def count_files(folder, limit=20000, seconds=1.0, clock=None) -> int | None:
+    """How many files a found folder holds, for a card's "about 230 files". Only names are listed, nothing is read.
+
+    Hidden folders are skipped. None when it cannot be counted, or there are more than
+    limit entries, or it takes longer than seconds (a huge chat folder), so a card then
+    says only that the folder was found.
+    """
+    import time
+    clock = clock or time.monotonic
+    deadline = clock() + seconds
+    root = os.fspath(folder)
+    pending, count, seen = [root], 0, 0
+    while pending:
+        here = pending.pop()
+        try:
+            with os.scandir(here) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > limit or clock() > deadline:
+                        return None
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            count += 1
+                    except OSError:
+                        continue
+        except OSError:
+            if here == root:
+                return None  # The folder itself cannot be listed; a locked subfolder is just skipped.
+    return count
+
+
 # ---------------------------------------------------------------- the archive
 
 def _key(path) -> str:

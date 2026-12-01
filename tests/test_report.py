@@ -339,6 +339,65 @@ class PageTests(unittest.TestCase):
             self.assertNotEqual(again, path)  # Never overwrites an earlier picture.
             self.assertTrue([text for text in drawn if any(name in text for name in names)])
 
+    def test_the_story_lines_up_under_the_page_title(self):
+        from PySide6.QtCore import QPoint
+        import page_report
+        self.window.open_module("report")
+        self.app.processEvents()
+        self.page.settle_layout()
+        title_x = self.window.section_title.mapTo(self.window, QPoint(0, 0)).x()
+        self.assertEqual(self.page.column.mapTo(self.window, QPoint(0, 0)).x(), title_x)
+        self.assertLessEqual(self.page.column.width(), page_report.COLUMN)
+        self.assertEqual(self.page.period_switch.objectName(), "viewSwitch")  # A segmented control, not loose tabs.
+
+    def test_one_primary_button_and_names_are_chosen_in_the_export_dialog(self):
+        from PySide6.QtWidgets import QCheckBox, QFileDialog, QPushButton
+        from i18n import t
+        self.window.open_module("report")
+        self.app.processEvents()
+        primaries = [b for b in self.page.findChildren(QPushButton) if b.objectName() == "primary" and b.isVisible()]
+        self.assertEqual(primaries, [self.page.save_button])
+        self.assertTrue(self.page.save_button.text().endswith("…"))
+        self.assertEqual(self.page.findChildren(QCheckBox), [])  # The names box is in the dialog now.
+        with tempfile.TemporaryDirectory() as folder, patch.object(QFileDialog, "getExistingDirectory", return_value=folder):
+            dialog = self.page.open_export()
+            self.assertFalse(dialog.names_box.isChecked())  # Off unless chosen.
+            dialog.names_box.setChecked(True)
+            with patch.object(self.page, "export_to", wraps=self.page.export_to) as export:
+                dialog.export_button.click()
+                export.assert_called_once_with(folder)
+            self.assertTrue(self.page.show_names)
+            self.assertEqual(len(list(Path(folder).glob("*.png"))), 1)
+            again = self.page.open_export()
+            self.assertTrue(again.names_box.isChecked())  # The last choice comes back.
+            again.names_box.setChecked(False)
+            again.cancel_button.click()
+            self.assertTrue(self.page.show_names)  # Cancelling changes nothing.
+            self.assertEqual(len(list(Path(folder).glob("*.png"))), 1)
+
+    def test_bars_in_the_window_are_one_colour_and_the_longest_is_solid(self):
+        from PySide6.QtGui import QImage, QPainter
+        import page_report
+        import theme
+        items = [{"label": "a", "share": 1.0, "color": theme.FUN_RED, "note": "3"},
+                 {"label": "b", "share": .5, "color": theme.FUN_SKY, "note": "1"}]
+        brushes = []
+        original = QPainter.setBrush
+
+        def record(painter, brush):
+            brushes.append(brush)
+            return original(painter, brush)
+
+        image = QImage(400, 60, QImage.Format_ARGB32)
+        image.fill(0)
+        with patch.object(QPainter, "setBrush", record):
+            p = QPainter(image)
+            page_report.paint_bars(p, page_report.QRectF(0, 0, 400, 60), items, 1.0, mono=True)
+            p.end()
+        fills = [page_report.QColor(b) for b in brushes if isinstance(b, page_report.QColor)]
+        bars = [c for c in fills if c.rgb() == page_report.QColor(theme.ACCENT).rgb()]
+        self.assertEqual([round(c.alphaF(), 1) for c in bars], [1.0, .6])
+        self.assertFalse([c for c in fills if c.rgb() in (page_report.QColor(theme.FUN_RED).rgb(), page_report.QColor(theme.FUN_SKY).rgb())])
 
     def test_light_theme_switches_at_once_and_the_picture_follows(self):
         import theme
@@ -354,12 +413,12 @@ class PageTests(unittest.TestCase):
         self.settle(1600)
         where = page.scroll.verticalScrollBar().value()
         hero = page.cards["hero"]
-        self.assertIn(theme.DARK["FUN_GOLD"].lower(), hero.counters[0][0].styleSheet().lower())
+        self.assertIn(theme.DARK["TEXT"].lower(), hero.counters[0][0].styleSheet().lower())
         theme.use("light")
         page.apply_theme()
         hero = page.cards["hero"]
         number, target, form = hero.counters[0]
-        self.assertIn(theme.LIGHT["FUN_GOLD"].lower(), number.styleSheet().lower())  # Was fixed at build time before.
+        self.assertIn(theme.LIGHT["TEXT"].lower(), number.styleSheet().lower())  # Was fixed at build time before.
         self.assertEqual(number.text(), form(target))  # The last frame at once, no replay.
         self.assertTrue(page.cards["shelf"].revealed)
         self.assertEqual(page.shelf.progress, 1.0)
@@ -375,7 +434,7 @@ class PageTests(unittest.TestCase):
             self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.LIGHT["BG"].lower())  # Paper, not inverted dark.
             theme.use("dark")
             page.apply_theme()
-            self.assertIn(theme.DARK["FUN_GOLD"].lower(), page.cards["hero"].counters[0][0].styleSheet().lower())
+            self.assertIn(theme.DARK["TEXT"].lower(), page.cards["hero"].counters[0][0].styleSheet().lower())
             image = QImage(str(page.export_to(folder)))
             self.assertEqual(image.pixelColor(4, image.height() - 4).name(), theme.DARK["BG"].lower())
 
