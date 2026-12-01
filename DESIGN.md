@@ -6,11 +6,13 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 **The files are the interface.** Interface chrome stays neutral so covers and images carry the colour. Nothing decorative competes with them.
 
-**Colour means something.** The moss accent marks only what the user selected or matched, plus the one main action on screen. If everything is highlighted, nothing is.
+**Colour means something, and only four things.** Moss (`ACCENT`) marks what the user selected or matched, what is done, and the one main action on screen. Orange (`SIGNAL`) marks "now": the current stage, the days to go, today's first thing, at most twice on a screen. `WARNING` is a heads-up and `DANGER` is removal or something truly expired. Everything else is neutral. If everything is highlighted, nothing is.
 
-**One neutral, a few strengths.** Text is a single warm off-white at three strengths, not a set of unrelated greys. Depth comes from hairlines rather than shadows or heavy fills.
+**One neutral, a few strengths.** Text is a single warm off-white at three strengths, not a set of unrelated greys. Depth comes from four surfaces you can tell apart (sunken sidebar, page, card, control) and hairlines. Shadows are kept for things that float over the page: the deck's cards, a menu, a dialog, Roo's bubble.
 
-**Hierarchy comes from size and strength, not weight.** Headings are regular weight. Bold type is the first thing that makes a dark interface look like a template.
+**Hierarchy comes from size and weight, in a short scale.** Page and card titles are bold, body text is regular, and nothing else gets a weight of its own. Chinese at a regular weight cannot separate a title from body text by size alone. Two weights only, because Microsoft YaHei has no medium and fakes it.
+
+**One main action per screen.** Buttons come in three kinds: primary (solid moss, at most one on a screen), secondary (card with a hairline) and ghost (text that gains a fill on hover). The one exception is orange for today's first thing, and a screen that has it has no moss button. An empty state is a question and a button that starts the task, never a paragraph.
 
 **Give the space to content.** No breadcrumbs that do not navigate, no page title that repeats the sidebar, and no boxes around boxes. Search sits at the top; everything below it serves the result.
 
@@ -24,30 +26,33 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 ## Tokens
 
-Defined in `theme.py`, in two palettes with the same names: dark (below) and light. Light is warm paper (`#F6F4EE`) with ink text (`#1C1D19`), white-ish cards and a deeper moss (`#3C6A49`) that carries white type; the playful colours are deepened so stamps read as ink on paper. Every text colour, the accent and the playful colours keep 4.5:1 on every surface in both, which `tests/test_theme.py` checks.
+Defined in `theme.py`, in two palettes with the same names: dark (below) and light. Light is warm paper (`#F7F4EC`) with ink text (`#1C1D19`), white-ish cards and a deeper moss (`#2F6B46`) that carries white type; the playful colours are deepened so stamps read as ink on paper. Every text colour, the accent, the signal and the playful colours keep 4.5:1 on every surface in both, which `tests/test_theme.py` checks.
 
 **Light and dark are the same design, not an inversion.** Settings › Appearance offers Match the system, Light and Dark, and a change applies at once: nothing is rebuilt, so the page, the selection and the scroll position stay. Code reads `theme.X` when it paints and never copies a colour at import; whatever caches a colour (a stylesheet, a rendered icon, a page's own styles) redoes it when the palette changes. File covers keep their own look in both, because they show the file. A colour that was saved, such as a route's, is stored as its dark value and painted through `theme.fun()`, so it reads in either palette.
 
-The dark values:
+The dark values (the 2026-12 redesign; see [docs/design/ui-redesign-plan.md](docs/design/ui-redesign-plan.md)):
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `BG` | `#0B0C0A` | Page, sidebar, details |
-| `RAISED` | `#171815` | Search box, hover |
-| `RAISED_HOVER` | `#1F201C` | Pressed, selected navigation |
-| `HAIRLINE` | `#2A2B27` | Borders and separators |
+| `SUNKEN` | `#0E0E0C` | The sidebar, a step below the page |
+| `BG` | `#141412` | Page and details |
+| `CARD` / `CARD_HOVER` | `#1D1D1A` / `#242420` | Cards, the search box, secondary buttons |
+| `RAISED` / `RAISED_HOVER` | `#272723` / `#31312C` | Controls inside cards, the selected sidebar row |
+| `HAIRLINE` | `#2F2F2A` | Card edges and separators |
+| `HAIRLINE_STRONG` | `#77766C` | Input and checkbox edges, at least 3:1 |
 | `TEXT` | `#F0EDE5` | Names and titles |
-| `TEXT_2` | `#A9A7A0` | Body and controls |
-| `TEXT_3` | `#85837D` | Metadata, at least 4.5:1 on `BG` |
-| `ACCENT` | `#C2E0C9` | Selection, matches, the main action |
-| `WARNING` | `#D9B98A` | A file that is not where it was |
-| `CARD` / `CARD_HOVER` | `#141512` / `#1A1B17` | Cards on module pages, and their hover |
-| `FOCUS_RING` | `#6B8C73` | Keyboard focus, about 5:1 on `BG` |
-| `RADIUS` / `RADIUS_SMALL` / `SPACE` | 12 / 8 / 8 px | Card radius, control radius, the spacing unit |
+| `TEXT_2` | `#B8B5AC` | Body and controls |
+| `TEXT_3` | `#9C9A91` | Metadata, at least 4.5:1 on every surface |
+| `ACCENT` | `#A8D5B5` | Selection, matches, done, the main action |
+| `SIGNAL` / `SIGNAL_SOFT` | `#F2A65A` / `#3A2A18` | "Now": the current stage, the days to go |
+| `WARNING` | `#D9B98A` | A file that is not where it was, something due soon |
+| `DANGER` | `#EE7A70` | Removing, or truly expired |
+| `FOCUS_RING` | `#7FA98B` | Keyboard focus |
+| `RADIUS` / `RADIUS_SMALL` / `SPACE` | 14 / 8 / 8 px | Cards; buttons, inputs and rows; the spacing unit |
 
-Type sizes are 12, 13, 14, 16 and 19 px. Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. No remote fonts or images are loaded.
+Type sizes are 12 (captions, counts), 13 (secondary text), 14 (body, buttons, the sidebar), 16 bold (card titles), 20 bold (the page title), 28 bold (the question of an empty state), and one display figure of 88 with tabular digits (a countdown). Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. No remote fonts or images are loaded.
 
-Gutters between tiles are 10 px. Controls use a 6 px radius, covers 9 px and the search box 10 px.
+Controls are 36 px tall. The search box is 40 px tall and at most 560 px wide. Pills (a tag, a count, the days left at the end of a sidebar row) are fully rounded; buttons never are.
 
 ## Finding a file
 

@@ -854,3 +854,16 @@ def sidebar_pin(core, now=None):
     parts = ([("{major}", {"major": found["major"]})] if found["major"] else []) + \
         ([("Target {score}", {"score": found["score"]})] if found["score"] else [])
     return {"key": "kaoyan", "title": found["school"], "parts": parts, "motto": found["motto"], "badge": badge, "stage": current}
+
+
+def nav_badge(core, now=None):
+    """The days left, for the end of the sidebar row, while the sprint is on; nothing after."""
+    setup = settings(core)
+    where = phase(setup, now)
+    if where["phase"] == "eve":
+        return ("Tomorrow", {})
+    if where["phase"] == "before" and where["days"] > 0:
+        return ("{days} days", {"days": where["days"]})
+    if where["phase"] == "exam":
+        return ("Exam days", {})
+    return None

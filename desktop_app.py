@@ -158,6 +158,7 @@ STROKES = {
 SIDEBAR_WIDTH = 216
 RAIL_WIDTH = 56
 SECTIONS = (("modules", "My modules"), ("collections", "Collections"), ("types", "Types"), ("folders", "Folders"))
+QUIET_WHEN_EMPTY = {"favorites"}  # A row that is still worth a click when empty shows no "0".
 RAIL_SECTIONS = {"modules", "types"}  # Collections and folders are all one glyph, so the rail leaves them out.
 
 
@@ -999,9 +1000,9 @@ class NavButton(QPushButton):
         self.count = label("", "navCount", self)
         self.count.setAttribute(Qt.WA_TransparentForMouseEvents)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 10, 0)
+        layout.setContentsMargins(0, 0, 8, 0)
         layout.addStretch()
-        layout.addWidget(self.count)
+        layout.addWidget(self.count, 0, Qt.AlignVCenter)  # A pill stays pill-sized, not row-tall.
 
     def set_count(self, value):
         self.count.setText("" if value is None else f"{value:,}")
@@ -1009,6 +1010,14 @@ class NavButton(QPushButton):
         if self.property("empty") != empty:
             self.setProperty("empty", empty)
             repolish(self)
+
+    def set_badge(self, text):
+        """Words in an orange pill instead of a count: the days left for a module with a deadline."""
+        self.count.setText(text or "")
+        signal = bool(text)
+        if self.count.property("signal") != signal:
+            self.count.setProperty("signal", signal)
+            repolish(self.count)
 
     def set_rail(self, rail):
         """In the icon rail a row is its glyph, and its name moves into a tooltip."""
@@ -1298,12 +1307,13 @@ class NavIndicator(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(theme.RAISED_HOVER))
+        # The selected row is a small card on the sunken sidebar (in dark, a raised one), with no bar.
+        p.setBrush(QColor(theme.CARD if theme.is_light() else theme.RAISED))
         p.drawRoundedRect(QRectF(self.rect()), theme.RADIUS_SMALL, theme.RADIUS_SMALL)
-        bar = min(14.0, self.height() - 12.0)
-        if bar > 4:
-            p.setBrush(QColor(theme.ACCENT))
-            p.drawRoundedRect(QRectF(0, (self.height() - bar) / 2, 3, bar), 1.5, 1.5)
+        if theme.is_light():
+            p.setPen(QPen(QColor(theme.HAIRLINE), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), theme.RADIUS_SMALL, theme.RADIUS_SMALL)
 
 
 class FadeStack(QStackedWidget):
@@ -1361,37 +1371,41 @@ class WorkerSignals(QObject):
 
 
 _QSS = """
-* { font-family:@fonts; font-size:13px; color:@text; }
+* { font-family:@fonts; font-size:14px; color:@text; }
 QMainWindow,QDialog { background:@bg; }
 QWidget#root,QWidget#main,QWidget#content,QScrollArea,QWidget#holder { background:@bg; }
-QFrame#sidebar { background:@bg; border-right:1px solid @hairline; }
+QFrame#sidebar { background:@sunken; border-right:1px solid @hairline; }
+QFrame#sidebar QWidget#content { background:transparent; }
 QFrame#details { background:@bg; border-left:1px solid @hairline; }
 QFrame#railDivider { background:@hairline; border:none; }
 QLabel { background:transparent; }
-QLabel#brand { font-size:16px; font-weight:400; }
+QLabel#brand { font-size:16px; font-weight:bold; }
 QLabel#brandSub,QLabel#caption { font-size:12px; color:@text3; }
 QLabel#section { font-size:12px; color:@text3; }
 QLabel#navCount { font-size:12px; color:@text3; }
-QLabel#title { font-size:19px; font-weight:400; }
+QLabel#navCount[signal="true"] { font-weight:bold; color:@signal; background:@signalSoft; border-radius:9px; padding:1px 8px; }
+QLabel#title { font-size:20px; font-weight:bold; }
 QLabel#hint { font-size:13px; color:@text2; }
-QLabel#keycap { font-size:11px; color:@text3; background:@raisedHover; border:none; border-radius:4px; padding:2px 6px; }
-QLabel#detailTitle { font-size:16px; font-weight:400; }
-QLabel#chip { color:@accent; background:@selected; border:none; border-radius:8px; padding:4px 8px; font-size:12px; }
+QLabel#keycap { font-size:12px; color:@text2; background:@raised; border:none; border-radius:6px; padding:2px 6px; }
+QLabel#detailTitle { font-size:16px; font-weight:bold; }
+QLabel#chip { color:@accent; background:@selected; border:none; border-radius:10px; padding:3px 10px; font-size:12px; }
 QLabel#match { color:@accent; font-size:12px; }
 QLabel#warning { color:@warning; font-size:12px; }
-QPushButton { background:@raised; border:1px solid transparent; border-radius:8px; padding:6px 12px; color:@text; }
-QPushButton:hover { background:@raisedHover; }
+QPushButton { background:@card; border:1px solid @hairline; border-radius:8px; padding:7px 14px; color:@text; }
+QPushButton:hover { background:@cardHover; border-color:@hairlineStrong; }
 QPushButton:pressed { background:@pressed; }
 QPushButton:focus { border-color:@focus; }
-QPushButton:disabled { color:@text3; background:@card; }
-QPushButton#primary { background:@accent; color:@onAccent; padding:6px 14px; }
+QPushButton:disabled { color:@text3; background:@raised; border-color:transparent; }
+QPushButton#primary { background:@accent; color:@onAccent; border:1px solid transparent; font-weight:bold; padding:7px 16px; }
 QPushButton#primary:hover { background:@accentHover; }
 QPushButton#primary:pressed { background:@accentPressed; }
 QPushButton#primary:focus { border-color:@text; }
+QPushButton#primary:disabled { background:@raised; color:@text3; }
+QPushButton#signal { background:@signalSolid; color:@onSignal; border:1px solid transparent; font-weight:bold; padding:7px 16px; }
 QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:7px 7px; }
 QPushButton#nav:hover { background:@navHover; color:@text; }
 QPushButton#nav:pressed { background:@pressed; }
-QPushButton#nav:checked { background:transparent; color:@text; }
+QPushButton#nav:checked { background:transparent; color:@text; font-weight:bold; }
 QPushButton#nav:focus { border-color:@focus; }
 QPushButton#nav[empty="true"] { color:@text3; }
 QPushButton#nav[empty="true"]:hover { color:@text2; }
@@ -1400,30 +1414,37 @@ QPushButton#railToggle { background:transparent; border:1px solid transparent; b
 QPushButton#railToggle:hover { background:@raised; }
 QPushButton#railToggle:pressed { background:@pressed; }
 QPushButton#railToggle:focus { border-color:@focus; }
-QPushButton#quiet { background:transparent; color:@text2; padding:6px 8px; }
+QPushButton#quiet { background:transparent; border:1px solid transparent; color:@text2; padding:7px 10px; }
 QPushButton#quiet:hover { color:@text; background:@raised; }
 QPushButton#quiet:pressed { background:@pressed; }
-QPushButton#view { padding:5px 10px; background:transparent; border-radius:6px; color:@text3; }
+QPushButton#quiet:focus { border-color:@focus; }
+QPushButton#view { padding:5px 12px; background:transparent; border:1px solid transparent; border-radius:6px; color:@text2; }
 QPushButton#view:hover { color:@text; background:transparent; }
-QPushButton#view:checked { background:@raisedHover; color:@text; }
-QPushButton#recentQuery { background:@raised; border-radius:8px; padding:4px 8px; font-size:12px; color:@text2; }
+QPushButton#view:checked { background:@card; color:@text; font-weight:bold; }
+QPushButton#recentQuery { background:@raised; border:1px solid transparent; border-radius:8px; padding:4px 10px; font-size:13px; color:@text2; }
 QPushButton#recentQuery:hover { background:@raisedHover; color:@text; }
-QFrame#viewSwitch { background:@card; border:none; border-radius:8px; }
-QLineEdit { background:@raised; border:1px solid transparent; border-radius:8px; padding:7px 10px; selection-background-color:@selection; }
-QLineEdit:hover { background:@raisedHover; }
-QLineEdit:focus { border-color:@focus; background:@raised; }
-QFrame#tip { background:@selected; border:none; border-radius:12px; }
+QFrame#viewSwitch { background:@raised; border:none; border-radius:10px; }
+QLineEdit { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:7px 10px; selection-background-color:@selection; }
+QLineEdit:hover { border-color:@text3; }
+QLineEdit:focus { border-color:@accent; }
+QFrame#tip { background:@selected; border:none; border-radius:14px; }
 QFrame#sourceRow { background:transparent; border:1px solid @hairline; border-radius:8px; }
-QFrame#searchBox { background:@card; border:1px solid @hairline; border-radius:12px; }
-QFrame#searchBox:hover { background:@raised; }
-QFrame#searchBox[focused="true"] { background:@raised; border-color:@focus; }
-QLineEdit#search { border:none; background:transparent; padding:8px 2px; font-size:15px; }
-QComboBox { background:@card; border:1px solid transparent; border-radius:8px; padding:5px 10px; min-height:20px; color:@text2; }
-QComboBox:hover { background:@raised; color:@text; }
-QComboBox:focus { border-color:@focus; }
-QComboBox[active="true"] { background:@selected; color:@accent; }
-QComboBox::drop-down { border:none; width:18px; }
-QComboBox QAbstractItemView { background:@raised; selection-background-color:@raisedHover; border:1px solid @hairlineStrong; padding:4px; outline:none; }
+QFrame#searchBox { background:@card; border:1px solid @hairline; border-radius:10px; }
+QFrame#searchBox:hover { border-color:@hairlineStrong; }
+QFrame#searchBox[focused="true"] { border-color:@accent; }
+QLineEdit#search { border:none; background:transparent; padding:8px 2px; font-size:14px; }
+QComboBox { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:6px 10px; min-height:20px; color:@text; }
+QComboBox:hover { border-color:@text3; }
+QComboBox:focus { border-color:@accent; }
+QComboBox[active="true"] { background:@selected; color:@accent; border-color:@accent; }
+QComboBox::drop-down { border:none; width:22px; subcontrol-position:center right; }
+QComboBox::down-arrow { image:url(@arrow); width:10px; height:10px; }
+QComboBox QAbstractItemView { background:@card; selection-background-color:@selected; selection-color:@text; border:1px solid @hairlineStrong; padding:4px; outline:none; }
+QSpinBox,QDoubleSpinBox,QDateEdit { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:6px 10px; color:@text; selection-background-color:@selection; }
+QSpinBox:focus,QDoubleSpinBox:focus,QDateEdit:focus { border-color:@accent; }
+QSpinBox::up-button,QSpinBox::down-button,QDoubleSpinBox::up-button,QDoubleSpinBox::down-button { width:0; border:none; }
+QDateEdit::drop-down { border:none; width:22px; }
+QDateEdit::down-arrow { image:url(@arrow); width:10px; height:10px; }
 QListView { background:transparent; border:none; outline:none; }
 QListView::item { background:transparent; }
 QTableWidget { background:transparent; border:none; gridline-color:@hairline; color:@text2; selection-background-color:@raisedHover; outline:none; }
@@ -1444,23 +1465,41 @@ QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }
 QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:transparent; }
 QSplitter::handle { background:transparent; }
 QCheckBox { spacing:8px; color:@text2; }
-QCheckBox::indicator { width:14px; height:14px; border:1px solid @hairlineStrong; border-radius:4px; background:transparent; }
-QCheckBox::indicator:hover { border-color:@text3; }
-QCheckBox::indicator:checked { background:@accent; border-color:@accent; }
+QCheckBox::indicator { width:16px; height:16px; border:1px solid @hairlineStrong; border-radius:5px; background:@card; }
+QCheckBox::indicator:hover { border-color:@accent; }
+QCheckBox::indicator:checked { background:@accent; border-color:@accent; image:url(@check); }
 QRadioButton { padding:4px; spacing:8px; }
-QRadioButton::indicator { width:14px; height:14px; border:1px solid @hairlineStrong; border-radius:7px; background:transparent; }
-QRadioButton::indicator:hover { border-color:@text3; }
-QRadioButton::indicator:checked { background:@accent; border:3px solid @bg; }
-QMenu { background:@raised; border:1px solid @hairlineStrong; padding:4px; }
+QRadioButton::indicator { width:16px; height:16px; border:1px solid @hairlineStrong; border-radius:8px; background:@card; }
+QRadioButton::indicator:hover { border-color:@accent; }
+QRadioButton::indicator:checked { background:@accent; border:4px solid @card; }
+QMenu { background:@card; border:1px solid @hairlineStrong; border-radius:8px; padding:4px; }
 QMenu::item { padding:7px 16px; border-radius:6px; }
-QMenu::item:selected { background:@raisedHover; }
+QMenu::item:selected { background:@selected; }
 QMenu::separator { height:1px; background:@hairline; margin:4px 8px; }
-QToolTip { background:@raised; border:1px solid @hairlineStrong; padding:6px 8px; color:@text; }
+QToolTip { background:@card; border:1px solid @hairlineStrong; padding:6px 8px; color:@text; }
 """
+def _glyph_file(name, svg):
+    """A small SVG the stylesheet can point at (a combo box arrow, a check), written once per colour."""
+    import hashlib
+    import tempfile
+    folder = Path(tempfile.gettempdir()) / "roostfile-style"
+    path = folder / f"{name}-{hashlib.sha1(svg.encode()).hexdigest()[:10]}.svg"
+    try:
+        if not path.exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            path.write_text(svg, encoding="utf-8")
+    except OSError:
+        return ""
+    return path.as_posix()
+
+
 def build_style():
     """The stylesheet in the current palette. Rebuilt and reapplied whenever the palette changes."""
     style = _QSS
-    for token, value in (("@fonts", ",".join(f"'{family}'" for family in theme.FONT_FAMILIES)), ("@bg", theme.BG), ("@raisedHover", theme.RAISED_HOVER), ("@raised", theme.RAISED), ("@selected", theme.SELECTED),
+    arrow = _glyph_file("arrow", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" fill="none" stroke="{theme.TEXT_2}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    check = _glyph_file("check", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 8.2l2.6 2.6L12 5.4" fill="none" stroke="{theme.ON_ACCENT}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    for token, value in (("@arrow", arrow), ("@check", check), ("@sunken", theme.SUNKEN), ("@signalSoft", theme.SIGNAL_SOFT), ("@signalSolid", theme.SIGNAL_SOLID),
+                         ("@onSignal", theme.ON_SIGNAL), ("@signal", theme.SIGNAL), ("@fonts", ",".join(f"'{family}'" for family in theme.FONT_FAMILIES)), ("@bg", theme.BG), ("@raisedHover", theme.RAISED_HOVER), ("@raised", theme.RAISED), ("@selected", theme.SELECTED),
                          ("@cardHover", theme.CARD_HOVER), ("@card", theme.CARD), ("@pressed", theme.PRESSED), ("@navHover", theme.NAV_HOVER), ("@focus", theme.FOCUS_RING),
                          ("@accentPressed", theme.ACCENT_PRESSED), ("@accentHover", theme.ACCENT_HOVER), ("@selection", theme.SELECTION),
                          ("@hairlineStrong", theme.HAIRLINE_STRONG), ("@hairline", theme.HAIRLINE), ("@text2", theme.TEXT_2), ("@text3", theme.TEXT_3),
@@ -1876,7 +1915,7 @@ class ArchiveWindow(QMainWindow):
         top.setSpacing(8)
         search_box = QFrame()
         search_box.setObjectName("searchBox")
-        search_box.setFixedHeight(44)
+        search_box.setFixedHeight(40)
         self.search_box = search_box
         search_layout = QHBoxLayout(search_box)
         search_layout.setContentsMargins(14, 0, 10, 0)
@@ -1893,7 +1932,9 @@ class ArchiveWindow(QMainWindow):
         self.search.returnPressed.connect(self.commit_query)
         search_layout.addWidget(self.search, 1)
         search_layout.addWidget(label(native_keys("Ctrl K"), "keycap"), 0, Qt.AlignVCenter)
+        search_box.setMaximumWidth(560)  # The search leads, but need not outshout the page.
         top.addWidget(search_box, 1)
+        top.addStretch()
         self.scan_button = button(t("Update"), self.start_scan, "refresh", "quiet")
         top.addWidget(self.scan_button)
         self.add_button = button(t("Add folder"), self.add_source, "plus")
@@ -2515,8 +2556,15 @@ class ArchiveWindow(QMainWindow):
         counts = {"all": stats["total"], "used": stats["used"], "recent": self.core.count_since(week_ago), "favorites": stats["favorites"]}
         counts.update({place: count for place, _, _, count in collections + types + folders})
         for place, b in self.nav_buttons.items():
-            b.set_count(None if place.startswith("study:") or place == "library" else counts.get(place, 0))
+            count = None if place.startswith("study:") or place == "library" else counts.get(place, 0)
+            b.set_count(None if count == 0 and place in QUIET_WHEN_EMPTY else count)
             b.setChecked(place == self.place)
+        # Fewer rows: "Last 7 days" is the home page's "just came in", and Links shows once there are some.
+        self.nav_buttons["recent"].setVisible(False)
+        with self.core._connect() as db:
+            linked = db.execute("SELECT 1 FROM file_links LIMIT 1").fetchone() is not None
+        self.nav_buttons["links"].setVisible(linked or self.place == "links")
+        self.refresh_nav_badges()
         self.nav_indicator.point_at(self.nav_buttons.get(self.place))
         self.sources_button.set_count(stats["sources"] or None)
         has_sources = bool(stats["sources"])
@@ -3670,6 +3718,21 @@ class ArchiveWindow(QMainWindow):
         card = getattr(self, "pin_card", None)
         if card is not None:
             card.refresh()
+        self.refresh_nav_badges()
+
+    def refresh_nav_badges(self):
+        """A module with a deadline puts the days left at the end of its row, in orange: the most urgent thing shows."""
+        for key in self.enabled_modules():
+            row = self.nav_buttons.get(f"study:{key}")
+            if row is None:
+                continue
+            badge = None
+            try:
+                ask = getattr(importlib.import_module(f"study_{key}"), "nav_badge", None)
+                badge = ask(self.core) if callable(ask) else None
+            except Exception:
+                traceback.print_exc()
+            row.set_badge(t(badge[0], **badge[1]) if badge else None)
 
     def roo_after_midnight(self):
         """A new day can bring a new countdown line, so she asks again just after midnight."""

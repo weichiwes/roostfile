@@ -442,11 +442,14 @@ class PageTests(unittest.TestCase):
         self.assertTrue(page.isVisible())
         self.assertIn("19", page.hero_title.text())
         self.assertEqual(page.counter.text, "19")
-        self.assertEqual(page.caption(), "还有 19 天")
+        # The days are said once, on the big number; the caption says which exam.
+        self.assertEqual(page.caption(), "2027 届 · 初试 12 月 19 日 – 12 月 20 日")
+        self.assertNotIn("19 天", page.hero_title.text() + page.hero_line.text() + page.caption())
+        self.assertEqual(page.hero_line.text(), "第一场 08:30 · 政治")
         page.pinned = datetime(2026, 12, 19, 9, 40)
         page.refresh()
         self.assertIn("政治", page.hero_title.text())
-        self.assertEqual(page.counter.text, "01:50:00")
+        self.assertEqual(page.counter.text, "1:50")  # Hours and minutes: no seconds ticking in an exam.
         self.assertTrue(page.clock.isActive())
         page.pinned = None
         page.refresh()

@@ -2612,12 +2612,12 @@ class ShellTests(unittest.TestCase):
         indicator = self.window.nav_indicator
         self.settle(50)
         self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["all"]))
-        self.window.select_place("recent")
+        self.window.select_place("favorites")
         self.assertEqual(indicator.animation.state(), ui.QVariantAnimation.Running)
-        self.assertNotEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["recent"]))
+        self.assertNotEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["favorites"]))
         self.settle()
-        self.assertEqual(indicator.target, self.window.nav_buttons["recent"])
-        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["recent"]))
+        self.assertEqual(indicator.target, self.window.nav_buttons["favorites"])
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["favorites"]))
         # Folding the section that holds the selected row hides the pill rather than leaving it floating.
         self.window.select_place("type:Documents")
         self.settle()
@@ -2726,9 +2726,9 @@ class ShellTests(unittest.TestCase):
         window.set_section_collapsed("types", True)
         self.assertTrue(window.sections["types"].body.isHidden())
         self.assertEqual(window.sections["types"].animation.state(), ui.QVariantAnimation.Stopped)
-        window.select_place("recent")
+        window.select_place("favorites")
         self.assertEqual(window.nav_indicator.animation.state(), ui.QVariantAnimation.Stopped)
-        self.assertEqual(window.nav_indicator.geometry(), window.nav_indicator.rect_for(window.nav_buttons["recent"]))
+        self.assertEqual(window.nav_indicator.geometry(), window.nav_indicator.rect_for(window.nav_buttons["favorites"]))
         window.select_place("links")
         self.assertEqual(window.pages.findChildren(ui.fun._Snapshot), [])
         window.set_view("list")
@@ -2795,7 +2795,8 @@ class ShellThemeTests(ShellTests):
         self.light()
         self.settle(60)
         pill = self.window.nav_indicator
-        self.assertEqual(pill.grab().toImage().pixelColor(pill.width() // 2, pill.height() // 2).name(), ui.theme.LIGHT["RAISED_HOVER"].lower())
+        # On the sunken light sidebar the selected row is a small card.
+        self.assertEqual(pill.grab().toImage().pixelColor(pill.width() // 2, pill.height() // 2).name(), ui.theme.LIGHT["CARD"].lower())
         toast = ui.fun.toast(self.window.main_area, "x", 2)
         self.settle(300)
         image = toast.grab().toImage()

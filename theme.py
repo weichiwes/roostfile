@@ -1,7 +1,8 @@
 """Design tokens shared by the stylesheet and custom painting, in a dark and a light palette.
 
-One warm neutral at a few strengths; colour belongs to file covers. ACCENT only
-marks what the user selected or matched. See DESIGN.md.
+One warm neutral at a few strengths; colour belongs to file covers. Colour has four
+meanings only: moss ACCENT for what is selected, to be clicked or done; orange SIGNAL
+for "now"; WARNING for heads-up; DANGER for removal. See DESIGN.md.
 
 The tokens are module attributes, and use() swaps them all at once. Code reads
 them as ``theme.BG`` when it paints, never copies them at import, so a switch
@@ -12,41 +13,53 @@ study kit's logic can use the colours too.
 from __future__ import annotations
 
 # Values that do not change with the palette.
-RADIUS = 12  # Cards, panels, the search box.
-RADIUS_SMALL = 8  # Buttons, rows, chips, menus.
+RADIUS = 14  # Cards and panels.
+RADIUS_SMALL = 8  # Buttons, inputs, rows, menus, the search box.
+RADIUS_FULL = 999  # Pills only (a tag, a count); buttons are never pills.
 SPACE = 8  # The spacing unit: gaps and margins are multiples of it.
+SPACE_HALF = 4
+# The type scale: six sizes and one for display numbers. Two weights only, regular and bold,
+# because Microsoft YaHei has no medium and fakes it.
+FONT_CAPTION, FONT_META, FONT_BODY, FONT_TITLE, FONT_PAGE, FONT_HERO, FONT_DISPLAY = 12, 13, 14, 16, 20, 28, 88
 FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"]
 MONO_FAMILIES = ["Cascadia Code", "Consolas", "SF Mono", "Menlo", "Noto Sans Mono"]
 
 # Each palette names every colour token. TEXT_3 keeps at least 4.5:1 on BG, CARD and
 # CARD_HOVER in both; tests/test_theme.py checks the contrast.
 DARK = {
-    "BG": "#0B0C0A",
-    "RAISED": "#171815",
-    "RAISED_HOVER": "#1F201C",
-    "SELECTED": "#1C231D",
-    "HAIRLINE": "#2A2B27",
-    "HAIRLINE_STRONG": "#44453F",
+    "BG": "#141412",
+    "RAISED": "#272723",
+    "RAISED_HOVER": "#31312C",
+    "SELECTED": "#233028",
+    "HAIRLINE": "#2F2F2A",
+    "HAIRLINE_STRONG": "#77766C",
     "TEXT": "#F0EDE5",
-    "TEXT_2": "#A9A7A0",
-    "TEXT_3": "#85837D",
-    "ACCENT": "#C2E0C9",
-    "ON_ACCENT": "#1C2A20",
-    "ACCENT_HOVER": "#D5EBDC",  # The main action under the pointer.
+    "TEXT_2": "#B8B5AC",
+    "TEXT_3": "#9C9A91",
+    "ACCENT": "#A8D5B5",
+    "ON_ACCENT": "#12241A",
+    "ACCENT_HOVER": "#BFE3C9",  # The main action under the pointer.
     "WARNING": "#D9B98A",
     # Cards and surfaces. One card style everywhere: CARD fill, RADIUS corners, a
     # hairline only where two cards would otherwise run together.
-    "CARD": "#141512",
-    "CARD_HOVER": "#1A1B17",
-    "PRESSED": "#10110E",  # Briefly, under a pressed row or button.
-    "NAV_HOVER": "#151613",
-    "FOCUS_RING": "#6B8C73",  # Moss at reduced strength: keyboard focus, the focused search box.
+    "CARD": "#1D1D1A",
+    "CARD_HOVER": "#242420",
+    "PRESSED": "#191916",  # Briefly, under a pressed row or button.
+    "NAV_HOVER": "#1A1A17",
+    "FOCUS_RING": "#7FA98B",  # Moss at reduced strength: keyboard focus, the focused search box.
     "SHADOW": "#000000",  # Painted with SHADOW_ALPHA under lifted cards and pills.
     "SELECTION": "#3E5543",  # Selected text in fields.
-    "ACCENT_PRESSED": "#AFCDB6",  # The main action while pressed.
+    "ACCENT_PRESSED": "#95C4A3",  # The main action while pressed.
     "MARK_BG": "#2F4436",  # Behind a matched word in a preview or table.
     # The study kit's playful layer: stamps, confetti and progress. These belong to
     # moments of progress (a list complete, an exam passed), never to browsing chrome.
+    # New in the 2026-12 redesign (docs/design/ui-redesign-plan.md).
+    "SUNKEN": "#0E0E0C",  # The sidebar: a step below the page, so the content comes first.
+    "SIGNAL": "#F2A65A",  # Orange text for "now": the current stage, the days to go. At most two on a screen.
+    "SIGNAL_SOLID": "#F2A65A",  # The current stage's dot, the button for today's first thing.
+    "ON_SIGNAL": "#2A1705",
+    "SIGNAL_SOFT": "#3A2A18",  # Behind today's first thing, and the days-to-go pill.
+    "DANGER": "#EE7A70",  # Removing something, or something truly expired.
     "FUN_RED": "#E5675E",
     "FUN_GOLD": "#E9C46A",
     "FUN_SKY": "#8EC5E8",
@@ -54,28 +67,34 @@ DARK = {
     "FUN_VIOLET": "#B9A3F0",
 }
 LIGHT = {
-    "BG": "#F6F4EE",  # Warm paper.
-    "RAISED": "#ECE9E1",
-    "RAISED_HOVER": "#E3DFD5",
-    "SELECTED": "#DCE7DE",
-    "HAIRLINE": "#DDD9CF",
-    "HAIRLINE_STRONG": "#BCB7AB",
+    "BG": "#F7F4EC",  # Warm paper.
+    "RAISED": "#EEEAE0",
+    "RAISED_HOVER": "#E5E0D4",
+    "SELECTED": "#DDE9DF",
+    "HAIRLINE": "#E3DED2",
+    "HAIRLINE_STRONG": "#878275",
     "TEXT": "#1C1D19",
     "TEXT_2": "#4A4943",
-    "TEXT_3": "#67665F",
-    "ACCENT": "#3C6A49",  # Moss, deep enough to read as text and to carry white type.
-    "ON_ACCENT": "#F5F9F5",
-    "ACCENT_HOVER": "#32593D",
+    "TEXT_3": "#605F58",
+    "ACCENT": "#2F6B46",  # Moss, deep enough to read as text and to carry white type.
+    "ON_ACCENT": "#FFFFFF",
+    "ACCENT_HOVER": "#285C3C",
     "WARNING": "#7D5513",
     "CARD": "#FFFEFA",
-    "CARD_HOVER": "#F1EEE6",
-    "PRESSED": "#E7E3D9",
-    "NAV_HOVER": "#EDEAE2",
-    "FOCUS_RING": "#5E8A69",
+    "CARD_HOVER": "#F4F1E8",
+    "PRESSED": "#E9E5DA",
+    "NAV_HOVER": "#E9E5DA",
+    "FOCUS_RING": "#4F8A61",
     "SHADOW": "#4A4232",
     "SELECTION": "#BFD6C4",
-    "ACCENT_PRESSED": "#2A4A33",
+    "ACCENT_PRESSED": "#214D32",
     "MARK_BG": "#D2E4D5",
+    "SUNKEN": "#F0ECE2",
+    "SIGNAL": "#A8410C",
+    "SIGNAL_SOLID": "#C2500F",
+    "ON_SIGNAL": "#FFFFFF",
+    "SIGNAL_SOFT": "#FBE8D6",
+    "DANGER": "#B23A31",
     # The same playful hues, deepened so stamps and lines hold up on paper.
     "FUN_RED": "#B23A31",
     "FUN_GOLD": "#86600F",

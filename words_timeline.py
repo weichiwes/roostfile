@@ -288,4 +288,6 @@ WORDS = {
     "No stations yet": "还没有站点",
     "Opens {time}": "每天 {time} 开始",
     "Closes {time}": "截止时间 {time}",
+    "Which exam are you preparing for?": "你在准备哪一场？",
+    "Pick one, and it becomes a line with its usual stations. Dates can be changed, and you can pick several.": "选一个，就画出一条带常见站点的线路。日期都能再改，也可以多选。",
 }

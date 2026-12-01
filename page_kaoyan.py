@@ -40,8 +40,9 @@ def long_date(day):
 
 
 def hms(seconds):
-    seconds = max(0, int(seconds))
-    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+    """Hours and minutes, rounded up: a clock that does not tick seconds at someone in an exam."""
+    minutes = -(-max(0, int(seconds)) // 60)
+    return f"{minutes // 60:d}:{minutes % 60:02d}"
 
 
 def _label(text="", name=""):
@@ -65,22 +66,23 @@ def _button(text, callback=None, name=""):
 def style():
     """The page's stylesheet in the palette in use; rebuilt on every theme switch."""
     return f"""
-QFrame#kyCard {{ background:{theme.CARD}; border:none; border-radius:{theme.RADIUS}px; }}
+QFrame#kyCard {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS}px; }}
 QFrame#kySession {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; }}
 QFrame#kySession[now="true"] {{ background:{theme.SELECTED}; border:1px solid {theme.ACCENT}; }}
-QLabel#kyBig {{ font-size:19px; color:{theme.TEXT}; }}
-QLabel#kyTitle {{ font-size:16px; color:{theme.TEXT}; }}
-QLabel#kyText {{ font-size:13px; color:{theme.TEXT_2}; }}
-QLabel#kyNote {{ font-size:12px; color:{theme.TEXT_3}; }}
+QLabel#kyBig {{ font-size:20px; font-weight:bold; color:{theme.TEXT}; }}
+QLabel#kyTitle {{ font-size:16px; font-weight:bold; color:{theme.TEXT}; }}
+QLabel#kyText {{ font-size:14px; color:{theme.TEXT_2}; }}
+QLabel#kyNote {{ font-size:13px; color:{theme.TEXT_3}; }}
+QLabel#kySignal {{ font-size:13px; font-weight:bold; color:{theme.SIGNAL}; }}
 QLabel#kyAccent {{ font-size:13px; color:{theme.ACCENT}; }}
 QLabel#kyWarn {{ font-size:13px; color:{theme.WARNING}; }}
 QLabel#kyTime {{ font-size:13px; color:{theme.ACCENT}; }}
-QPushButton#kyTab {{ background:transparent; border:none; border-radius:{theme.RADIUS_SMALL}px; padding:6px 12px; color:{theme.TEXT_2}; }}
-QPushButton#kyTab:hover {{ background:{theme.CARD_HOVER}; color:{theme.TEXT}; }}
-QPushButton#kyTab:checked {{ background:{theme.CARD}; color:{theme.TEXT}; }}
+QPushButton#kyTab {{ background:transparent; border:1px solid transparent; border-radius:{theme.RADIUS_SMALL}px; padding:7px 14px; color:{theme.TEXT_2}; }}
+QPushButton#kyTab:hover {{ background:{theme.RAISED}; color:{theme.TEXT}; }}
+QPushButton#kyTab:checked {{ background:{theme.CARD}; border-color:{theme.HAIRLINE}; color:{theme.TEXT}; font-weight:bold; }}
 QPushButton#kyTab:pressed {{ background:{theme.PRESSED}; padding-top:7px; padding-bottom:5px; }}
-QPushButton#kySoft {{ background:{theme.RAISED}; border:none; border-radius:{theme.RADIUS_SMALL}px; padding:6px 12px; color:{theme.TEXT}; }}
-QPushButton#kySoft:hover {{ background:{theme.RAISED_HOVER}; }}
+QPushButton#kySoft {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS_SMALL}px; padding:7px 14px; color:{theme.TEXT}; }}
+QPushButton#kySoft:hover {{ background:{theme.CARD_HOVER}; border-color:{theme.HAIRLINE_STRONG}; }}
 QPushButton#kySoft:pressed {{ background:{theme.PRESSED}; padding-top:7px; padding-bottom:5px; }}
 QPushButton#kySoft:disabled {{ color:{theme.TEXT_3}; }}
 QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
@@ -107,21 +109,23 @@ def _card():
 # ---------------------------------------------------------------- the stage bar
 
 class StageBar(QWidget):
-    """Five stops in a row: done ones ticked, the current one filled, the one being looked at underlined."""
+    """Five stops in a row: done ones ticked in moss, the current one in orange with "now", the one being looked at underlined."""
 
     def __init__(self, page):
         super().__init__(page)
         self.page = page
         self.current = "sprint"
         self.viewing = "sprint"
+        self.hints = {}
         self.hover = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(54)
+        self.setFixedHeight(70)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-    def set_state(self, current, viewing):
+    def set_state(self, current, viewing, hints=None):
         self.current, self.viewing = current, viewing
+        self.hints = hints or {}
         self.update()
 
     def keys(self):
@@ -142,40 +146,47 @@ class StageBar(QWidget):
         keys = self.keys()
         now = keys.index(self.current)
         xs = self.centers()
-        y = 14
-        for index in range(len(xs) - 1):  # The road between the stops: walked in the accent colour.
+        step = self.width() / len(xs)
+        y = 16
+        for index in range(len(xs) - 1):  # The road between the stops: walked in moss.
             p.setPen(QPen(QColor(theme.ACCENT if index < now else theme.HAIRLINE_STRONG), 2))
-            p.drawLine(QPointF(xs[index] + 9, y), QPointF(xs[index + 1] - 9, y))
-        font = p.font()
+            p.drawLine(QPointF(xs[index] + 11, y), QPointF(xs[index + 1] - 11, y))
         for index, (key, title) in enumerate(logic.STAGES):
             x = xs[index]
             if index < now:
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(theme.ACCENT))
-                p.drawEllipse(QPointF(x, y), 7, 7)
-                p.setPen(QPen(QColor(theme.ON_ACCENT), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.drawPolyline([QPointF(x - 3.2, y), QPointF(x - .8, y + 2.4), QPointF(x + 3.4, y - 2.6)])
+                p.drawEllipse(QPointF(x, y), 8, 8)
+                p.setPen(QPen(QColor(theme.ON_ACCENT), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPolyline([QPointF(x - 3.6, y), QPointF(x - 1, y + 2.6), QPointF(x + 3.8, y - 2.8)])
             elif index == now:
+                halo = QColor(theme.SIGNAL_SOLID)
+                halo.setAlphaF(.22)
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(theme.ACCENT))
+                p.setBrush(halo)
+                p.drawEllipse(QPointF(x, y), 14, 14)
+                p.setBrush(QColor(theme.SIGNAL_SOLID))
                 p.drawEllipse(QPointF(x, y), 9, 9)
-                p.setBrush(QColor(theme.ON_ACCENT))
+                p.setBrush(QColor(theme.ON_SIGNAL))
                 p.drawEllipse(QPointF(x, y), 3.5, 3.5)
             else:
                 p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 2))
-                p.setBrush(QColor(theme.BG))
-                p.drawEllipse(QPointF(x, y), 6, 6)
-            font.setPixelSize(13)
-            font.setBold(key == self.viewing)
-            p.setFont(font)
-            color = theme.TEXT if key in (self.viewing, self.current) or index == self.hover else theme.TEXT_3
-            p.setPen(QColor(color))
-            box = QRectF(x - self.width() / len(xs) / 2, y + 14, self.width() / len(xs), 20)
-            p.drawText(box, Qt.AlignHCenter | Qt.AlignTop, t(title))
-            if key == self.viewing:
-                width = QFontMetrics(font).horizontalAdvance(t(title))
+                p.setBrush(QColor(theme.CARD))
+                p.drawEllipse(QPointF(x, y), 8, 8)
+            label = fun.font(theme.FONT_BODY, bold=key in (self.current, self.viewing))
+            p.setFont(label)
+            p.setPen(QColor(theme.TEXT if key in (self.viewing, self.current) or index == self.hover else theme.TEXT_2))
+            p.drawText(QRectF(x - step / 2, y + 16, step, 20), Qt.AlignHCenter | Qt.AlignTop, t(title))
+            hint = self.hints.get(key, "")
+            if hint:
+                p.setFont(fun.font(theme.FONT_CAPTION, bold=index == now))
+                p.setPen(QColor(theme.SIGNAL if index == now else theme.TEXT_3))
+                p.drawText(QRectF(x - step / 2, y + 37, step, 16), Qt.AlignHCenter | Qt.AlignTop,
+                           QFontMetrics(p.font()).elidedText(hint, Qt.ElideRight, int(step) - 8))
+            if key == self.viewing and key != self.current:
+                width = QFontMetrics(label).horizontalAdvance(t(title))
                 p.setPen(QPen(QColor(theme.ACCENT), 2, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(x - width / 2, y + 37), QPointF(x + width / 2, y + 37))
+                p.drawLine(QPointF(x - width / 2, y + 36), QPointF(x + width / 2, y + 36))
         p.end()
 
     def mouseMoveEvent(self, event):
@@ -193,31 +204,44 @@ class StageBar(QWidget):
             self.page.view_stage(self.keys()[self.index_at(event.position().x())])
 
 
-# ---------------------------------------------------------------- the flip counter
+# ---------------------------------------------------------------- the big number
 
-class FlipCounter(QWidget):
-    """Split-flap digits: each changed character folds over to the new one when the page opens."""
+class BigNumber(QWidget):
+    """The days to go as one large figure with its unit beside it. On opening, the figure rises into place.
+
+    Not a split-flap any more: the redesign keeps one flat, calm number (no seconds ticking, no red).
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.text, self.old = "", ""
         self.progress = 1.0
         self.unit = ""
-        self.setMinimumSize(150, 104)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._fit()
+
+    def size_for(self):
+        return theme.FONT_DISPLAY if len(self.text) <= 3 else 56
+
+    def number_font(self):
+        result = fun.font(self.size_for(), bold=True)
+        try:
+            from PySide6.QtGui import QFont
+            result.setFeature(QFont.Tag("tnum"), 1)  # Figures of one width, so a new day does not shift the line.
+        except Exception:
+            pass
+        return result
 
     def set_text(self, text, unit="", flip=False):
         text = str(text)
         if flip and text != self.text and not fun.reduced():
-            self.old = self.text or "".join("0" if ch.isdigit() else ch for ch in text)
-            self.text = text
-            self.progress = 0.0
+            self.old, self.text, self.progress = self.text, text, 0.0
 
             def step(x):
                 self.progress = x
                 self.update()
 
-            fun.tween(self, 900, step, curve=QEasingCurve.Linear)
+            fun.tween(self, 420, step, curve=QEasingCurve.OutCubic)
         else:
             self.text, self.progress = text, 1.0
         self.unit = unit
@@ -225,81 +249,48 @@ class FlipCounter(QWidget):
         self.update()
 
     def _fit(self):
-        width = sum(self._cell(ch) for ch in self.text) + max(0, len(self.text) - 1) * 6 + 4
-        self.setFixedSize(max(110, width), 104)
-
-    @staticmethod
-    def _cell(ch):
-        return 78 if ch == "✓" else 54 if ch.isdigit() else 18
+        if self.text == "✓":
+            self.setFixedSize(96, 96)
+            return
+        number = QFontMetrics(self.number_font()).horizontalAdvance(self.text or "0")
+        unit = QFontMetrics(fun.font(theme.FONT_TITLE, bold=True)).horizontalAdvance(self.unit) + 10 if self.unit else 0
+        self.setFixedSize(max(96, number + unit + 4), max(96, int(self.size_for() * 1.12)))
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
-        old = self.old.rjust(len(self.text))[-len(self.text):] if self.old else self.text
-        x = 2.0
-        for index, ch in enumerate(self.text):
-            width = self._cell(ch)
-            box = QRectF(x, 2, width, 78)
-            if ch == "✓":  # Landed: a big tick on a card in the accent colour.
-                path = QPainterPath()
-                path.addRoundedRect(QRectF(x, 2, 78, 78), 12, 12)
-                p.fillPath(path, QColor(theme.SELECTED))
-                p.setPen(QPen(QColor(theme.ACCENT), 7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                tick = QPainterPath(QPointF(x + 20, 42))
-                tick.lineTo(x + 34, 56)
-                tick.lineTo(x + 58, 26)
-                p.drawPath(tick)
-            elif not ch.isdigit():
-                p.setFont(fun.font(40, bold=True))
-                p.setPen(QColor(theme.TEXT_2))
-                p.drawText(box, Qt.AlignCenter, ch)
-            else:
-                share = max(0.0, min(1.0, (self.progress - index * .12) / .64)) if self.progress < 1 else 1.0
-                self._flap(p, box, old[index] if index < len(old) else ch, ch, share)
-            x += width + 6
+        if self.text == "✓":  # Ashore: a big tick on a soft accent card.
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(4, 4, 88, 88), 16, 16)
+            p.fillPath(path, QColor(theme.SELECTED))
+            p.setPen(QPen(QColor(theme.ACCENT), 8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            tick = QPainterPath(QPointF(26, 50))
+            tick.lineTo(42, 66)
+            tick.lineTo(70, 32)
+            p.drawPath(tick)
+            return
+        big = self.number_font()
+        metrics = QFontMetrics(big)
+        baseline = self.height() - metrics.descent() - 4
+        rise = (1 - self.progress) * 18
+        p.setFont(big)
+        if self.progress < 1 and self.old:
+            color = QColor(theme.TEXT)
+            color.setAlphaF(max(0.0, 1 - self.progress * 2))
+            p.setPen(color)
+            p.drawText(QPointF(0, baseline - self.progress * 18), self.old)
+        color = QColor(theme.TEXT)
+        color.setAlphaF(min(1.0, .15 + self.progress))
+        p.setPen(color)
+        p.drawText(QPointF(0, baseline + rise), self.text)
         if self.unit:
-            p.setFont(fun.font(12))
-            p.setPen(QColor(theme.TEXT_3))
-            p.drawText(QRectF(0, 82, self.width(), 20), Qt.AlignCenter, self.unit)
+            p.setFont(fun.font(theme.FONT_TITLE, bold=True))
+            p.setPen(QColor(theme.TEXT_2))
+            p.drawText(QPointF(metrics.horizontalAdvance(self.text) + 10, baseline), self.unit)
 
-    def _face(self, p, box, ch, half):
-        """One half of a digit card: "top" or "bottom"."""
-        p.save()
-        middle = box.center().y()
-        clip = QRectF(box.left(), box.top(), box.width(), middle - box.top()) if half == "top" else QRectF(box.left(), middle, box.width(), box.bottom() - middle)
-        p.setClipRect(clip)
-        path = QPainterPath()
-        path.addRoundedRect(box, 8, 8)
-        p.fillPath(path, QColor(theme.RAISED))
-        p.setFont(fun.font(52, bold=True))
-        p.setPen(QColor(theme.TEXT))
-        p.drawText(box, Qt.AlignCenter, ch)
-        p.restore()
 
-    def _flap(self, p, box, old, new, share):
-        middle = box.center().y()
-        self._face(p, box, new, "top") if share >= .5 or old == new else self._face(p, box, old, "top")
-        self._face(p, box, old if share < 1 and old != new else new, "bottom")
-        if 0 < share < 1 and old != new:
-            p.save()
-            if share < .5:  # The old top half folds down toward the hinge...
-                scale = 1 - share * 2
-                p.translate(0, middle)
-                p.scale(1, scale)
-                p.translate(0, -middle)
-                self._face(p, box, old, "top")
-            else:  # ...and the new bottom half unfolds from it.
-                scale = (share - .5) * 2
-                p.translate(0, middle)
-                p.scale(1, scale)
-                p.translate(0, -middle)
-                self._face(p, box, new, "bottom")
-            p.restore()
-            if share >= .5:
-                self._face(p, box, new, "top")
-        p.setPen(QPen(QColor(theme.BG if not theme.is_light() else theme.HAIRLINE_STRONG), 1.4))
-        p.drawLine(QPointF(box.left(), middle), QPointF(box.right(), middle))
+FlipCounter = BigNumber  # The old name, for anything that still says it.
 
 
 # ---------------------------------------------------------------- the bag
@@ -584,7 +575,11 @@ class Page(StudyPage):
         outer.setSpacing(8)
         outer.addWidget(self._hero())
         self.stages = StageBar(self)
-        outer.addWidget(self.stages)
+        stage_card = _card()
+        inside = QVBoxLayout(stage_card)
+        inside.setContentsMargins(12, 12, 12, 6)
+        inside.addWidget(self.stages)
+        outer.addWidget(stage_card)
         self.peek = QFrame()
         self.peek.setObjectName("kyPeek")
         peek = QHBoxLayout(self.peek)
@@ -624,7 +619,7 @@ class Page(StudyPage):
         self.tab_group.idClicked.connect(self.show_section)
         self.tabs["todo"].setChecked(True)
         self.clock = QTimer(self)
-        self.clock.setInterval(1000)
+        self.clock.setInterval(15000)  # Minutes are enough; the figure has no seconds.
         self.clock.timeout.connect(self.tick_clock)
 
     # The top card -----------------------------------------------------
@@ -634,14 +629,14 @@ class Page(StudyPage):
         row = QHBoxLayout(card)
         row.setContentsMargins(24, 16, 16, 16)
         row.setSpacing(24)
-        self.counter = FlipCounter()
+        self.counter = BigNumber()
         row.addWidget(self.counter, 0, Qt.AlignVCenter)
         words = QVBoxLayout()
         words.setSpacing(4)
         self.hero_kicker = _label("", "kyNote")
         self.hero_title = _label("", "kyBig")
         self.hero_line = _label("", "kyText")
-        self.hero_note = _label(t("Times and rooms as on your admission ticket."), "kyNote")
+        self.hero_note = _label(t("Times and rooms as on your admission ticket."), "kySignal")
         for widget in (self.hero_kicker, self.hero_title, self.hero_line, self.hero_note):
             widget.setWordWrap(True)
             words.addWidget(widget)
@@ -665,7 +660,8 @@ class Page(StudyPage):
         days = logic.exam_days(self.setup)
         dates = f"{long_date(days[0])} – {month_day(days[-1])}"
         cycle = t(self.setup["cycle"]) if self.setup.get("cycle") else ""
-        self.hero_kicker.setText(" · ".join(part for part in (t("Preliminary exam"), cycle) if part))
+        self.hero_kicker.setText(t("Until the preliminary exam") if where["phase"] in ("before", "eve") else
+                                 " · ".join(part for part in (t("Preliminary exam"), cycle) if part))
         if where["phase"] == "exam" and where["session"]:
             session = where["session"]
             subject = t(session["subject"])
@@ -699,9 +695,9 @@ class Page(StudyPage):
                     self.hero_line.setText(t("The national line usually comes in March; then retests, and transfers open."))
                     self.counter.set_text(str(total) if total is not None else "–", t("total score"), flip)
             else:
-                self.hero_title.setText(t("Tomorrow is the exam. Sleep well.") if where["phase"] == "eve"
-                                        else t("{days} days to the preliminary exam", days=where["days"]))
-                self.hero_line.setText(dates)
+                self.hero_title.setText(t("Tomorrow is the exam. Sleep well.") if where["phase"] == "eve" else dates)
+                first = logic.timetable(self.setup)[0]["sessions"][0]
+                self.hero_line.setText(t("First paper {time} · {subject}", time=first["start"].strftime("%H:%M"), subject=t(first["subject"])))
                 self.counter.set_text(str(max(0, where["days"])), t("days to go"), flip)
                 nxt = next((row for row in logic.todo(self.setup, self.now()) if row["state"] in ("late", "now")), None)
                 if nxt:
@@ -751,10 +747,24 @@ class Page(StudyPage):
         self.viewing = None if key in (None, self.stage_now()) else key
         self.update_stages(pick=True)
 
+    def stage_hints(self, current):
+        """The line under each stop: "now" for the current one, roughly when for the others."""
+        where = logic.phase(self.setup, self.now())
+        days = logic.exam_days(self.setup)
+        out_on, known = logic.scores_day(self.setup)
+        hints = {"exam": t("{start} – {end}", start=month_day(days[0]), end=month_day(days[-1])),
+                 "waiting": month_day(out_on) if known else t("About late February"),
+                 "retest": t("March to April"), "landed": t("Lights up with the offer")}
+        if current == "sprint" and where["days"] > 0:
+            hints["sprint"] = t("Now · {days} days to go", days=where["days"])
+        else:
+            hints[current] = t("Now")
+        return hints
+
     def update_stages(self, pick=False):
         current = self.stage_now()
         shown = self.viewing or current
-        self.stages.set_state(current, shown)
+        self.stages.set_state(current, shown, self.stage_hints(current))
         keys = [key for key, _ in logic.STAGES]
         if self.viewing:
             title = t(dict(logic.STAGES)[shown])
@@ -1503,6 +1513,11 @@ class Page(StudyPage):
 
     def caption(self):
         where = logic.phase(self.setup, self.now())
+        if where["phase"] in ("before", "eve"):  # The days are on the big number; the caption says which exam.
+            days = logic.exam_days(self.setup)
+            cycle = t(self.setup["cycle"]) if self.setup.get("cycle") else ""
+            exam = t("Preliminary {start} – {end}", start=month_day(days[0]), end=month_day(days[-1]))
+            return " · ".join(part for part in (cycle, exam) if part)
         if where["phase"] == "landed":
             return t("Ashore")
         if where["phase"] == "exam":

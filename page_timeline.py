@@ -906,20 +906,20 @@ def style():
     """The page's own stylesheet, in the palette in use. Rebuilt on every theme switch."""
     return f"""
 QFrame#tlSide {{ background:{theme.BG}; border:none; }}
-QFrame#tlCard {{ background:{theme.CARD if theme.is_light() else theme.RAISED}; border:none; border-radius:12px; }}
-QFrame#tlCard:hover {{ background:{theme.CARD_HOVER if theme.is_light() else theme.RAISED_HOVER}; }}
+QFrame#tlCard {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS}px; }}
+QFrame#tlCard:hover {{ background:{theme.CARD_HOVER}; border-color:{theme.HAIRLINE_STRONG}; }}
 QLabel#tlFound {{ font-size:14px; color:{theme.TEXT}; }}
 QLabel#tlFound[past="true"] {{ color:{theme.TEXT_2}; }}
-QLabel#tlEmpty {{ font-size:13px; color:{theme.TEXT_2}; }}
+QLabel#tlEmpty {{ font-size:14px; color:{theme.TEXT_2}; }}
+QLabel#tlHero {{ font-size:28px; font-weight:bold; color:{theme.TEXT}; }}
 QPushButton#tlAdd {{ background:{theme.RAISED if theme.is_light() else theme.BG}; border:none; border-radius:8px; color:{theme.ACCENT}; padding:6px 10px; text-align:left; }}
 QPushButton#tlAdd:hover {{ background:{theme.CARD_HOVER}; }}
 QPushButton#tlAdd:pressed {{ background:{theme.PRESSED}; padding:7px 10px 5px 11px; }}
-QPushButton#tlChip {{ background:{theme.RAISED}; border:none; border-radius:14px; padding:6px 14px; color:{theme.TEXT_2}; }}
-QPushButton#tlChip:hover {{ color:{theme.TEXT}; background:{theme.RAISED_HOVER}; }}
+QPushButton#tlChip {{ background:{theme.CARD}; border:1px solid {theme.HAIRLINE}; border-radius:{theme.RADIUS_SMALL}px; padding:9px 16px; color:{theme.TEXT}; }}
+QPushButton#tlChip:hover {{ border-color:{theme.ACCENT}; background:{theme.SELECTED}; color:{theme.ACCENT}; }}
 QPushButton#tlChip:pressed {{ background:{theme.HAIRLINE}; padding:7px 14px 5px 14px; }}
 QPushButton#quiet:pressed, QPushButton#primary:pressed {{ padding-top:8px; padding-bottom:6px; }}
 QMenu::item:disabled {{ color:{theme.TEXT_3}; font-size:12px; padding-top:0px; }}
-QDateEdit {{ background:{theme.RAISED}; border:1px solid {theme.HAIRLINE}; border-radius:6px; padding:5px 8px; }}
 QListWidget#tlStations {{ border:1px solid {theme.HAIRLINE}; border-radius:8px; padding:4px; }}
 QListWidget#tlStations::item {{ padding:6px 8px; border-radius:5px; color:{theme.TEXT}; }}
 QListWidget#tlStations::item:selected {{ background:{theme.RAISED}; color:{theme.TEXT}; }}
@@ -1520,10 +1520,9 @@ class Page(StudyPage):
         layout = QVBoxLayout(box)
         layout.setContentsMargins(24, 40, 24, 24)
         layout.setSpacing(12)
-        title = _label(t("Draw your route ashore"), "title")
+        title = _label(t("Which exam are you preparing for?"), "tlHero")  # A question, so the next step is obvious.
         layout.addWidget(title)
-        hint = _label(t("Pick the exams and applications you are going for. Each becomes a line with its usual stations; "
-                        "dates found in your files show up on the right."), "tlEmpty")
+        hint = _label(t("Pick one, and it becomes a line with its usual stations. Dates can be changed, and you can pick several."), "tlEmpty")
         hint.setWordWrap(True)
         self.empty_hint = hint  # Sized to the room there is in fit(): a wrapped label cannot work out its own height.
         layout.addWidget(hint)

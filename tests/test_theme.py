@@ -19,12 +19,22 @@ class PaletteTests(unittest.TestCase):
 
     def test_text_and_colour_stay_readable_on_every_surface(self):
         for name, palette in theme.PALETTES.items():
-            for colour in ("TEXT", "TEXT_2", "TEXT_3", "ACCENT", "WARNING", *theme.FUN_KEYS):
-                for surface in ("BG", "CARD", "CARD_HOVER", "RAISED"):
+            for colour in ("TEXT", "TEXT_2", "TEXT_3", "ACCENT", "WARNING", "SIGNAL", "DANGER", *theme.FUN_KEYS):
+                for surface in ("BG", "CARD", "CARD_HOVER", "RAISED", "SUNKEN"):
                     with self.subTest(palette=name, colour=colour, surface=surface):
                         self.assertGreaterEqual(theme.contrast(palette[colour], palette[surface]), 4.5)
             self.assertGreaterEqual(theme.contrast(palette["ON_ACCENT"], palette["ACCENT"]), 4.5)
             self.assertGreaterEqual(theme.contrast(palette["FOCUS_RING"], palette["BG"]), 3.0)  # A control's outline.
+            self.assertGreaterEqual(theme.contrast(palette["ON_SIGNAL"], palette["SIGNAL_SOLID"]), 4.5)
+            self.assertGreaterEqual(theme.contrast(palette["SIGNAL"], palette["SIGNAL_SOFT"]), 4.5)  # The days-left pill.
+            self.assertGreaterEqual(theme.contrast(palette["ACCENT"], palette["SELECTED"]), 4.5)  # A moss chip.
+            for surface in ("BG", "CARD"):  # An input's edge has to be seen to be an input (WCAG 1.4.11).
+                self.assertGreaterEqual(theme.contrast(palette["HAIRLINE_STRONG"], palette[surface]), 3.0)
+            # Surfaces step up from the sidebar to the page to a card; in dark a control steps up once more.
+            order = ("SUNKEN", "BG", "CARD", "RAISED") if name == "dark" else ("SUNKEN", "BG", "CARD")
+            lums = [theme.luminance(palette[key]) for key in order]
+            self.assertEqual(lums, sorted(lums))
+            self.assertEqual(len(set(lums)), len(lums))
 
     def test_switching_swaps_every_token_and_tells_listeners(self):
         heard = []
