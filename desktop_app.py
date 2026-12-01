@@ -2507,10 +2507,11 @@ class ArchiveWindow(QMainWindow):
         detail.addSpacing(2)
         actions = QHBoxLayout()
         actions.setSpacing(6)
-        actions.addWidget(button(t("Open"), lambda: self.open_file(), "external", "primary"))
-        actions.addWidget(button(t("Copy file"), lambda: self.copy_file(), "copy"))
+        open_button = button(t("Open"), lambda: self.open_file(), "external", "primary")
+        copy_button = button(t("Copy file"), lambda: self.copy_file(), "copy")
         self.favorite_button = button(t("Favorite"), self.toggle_favorite, "star")
-        actions.addWidget(self.favorite_button)
+        for widget in (open_button, copy_button, self.favorite_button):
+            actions.addWidget(widget)
         actions.addStretch()
         detail.addLayout(actions)
         self.match_label = label("", "match")
@@ -2552,18 +2553,47 @@ class ArchiveWindow(QMainWindow):
         detail.addWidget(self.path_label)
         bottom_actions = QHBoxLayout()
         bottom_actions.setSpacing(2)
-        bottom_actions.addWidget(button(t("Tags"), self.edit_metadata, "settings", "quiet"))
-        bottom_actions.addWidget(button(t("Show in folder"), self.reveal_file, "folder", "quiet"))
-        bottom_actions.addWidget(button(t("Collections"), self.show_collect_menu, "book", "quiet"))
-        bottom_actions.addWidget(button("", self.copy_path, "copy", "quiet"))
-        bottom_actions.itemAt(3).widget().setToolTip(t("Copy path"))
-        bottom_actions.itemAt(3).widget().setAccessibleName(t("Copy path"))
+        tags_button = button(t("Tags"), self.edit_metadata, "settings", "quiet")
+        reveal_button = button(t("Show in folder"), self.reveal_file, "folder", "quiet")
+        collect_button = button(t("Collections"), self.show_collect_menu, "book", "quiet")
+        copy_path = button("", self.copy_path, "copy", "quiet")
+        copy_path.setToolTip(t("Copy path"))
+        copy_path.setAccessibleName(t("Copy path"))
         self.put_back_button = button(t("Put back"), self.put_back, "back", "quiet")
         self.put_back_button.setToolTip(t("Return this file to the folder it came from"))
         self.put_back_button.hide()
-        bottom_actions.addWidget(self.put_back_button)
+        for widget in (tags_button, reveal_button, collect_button, copy_path, self.put_back_button):
+            bottom_actions.addWidget(widget)
         bottom_actions.addStretch()
         detail.addLayout(bottom_actions)
+        # When the panel is narrow, these say only their icon (the words become the tooltip); Open always keeps its words.
+        self.detail_rows = (((open_button,), (copy_button, self.favorite_button), 6),
+                            ((copy_path,), (tags_button, reveal_button, collect_button, self.put_back_button), 2))
+        self.detail_words = {widget: widget.text() for _, row, _ in self.detail_rows for widget in row}
+        self.detail_tips = {self.put_back_button: self.put_back_button.toolTip()}
+        self.detail_path = ""
+        self.details.installEventFilter(self)
+
+    def set_detail_words(self, widget, text):
+        """Changes a preview button's words, which it shows when there is room."""
+        self.detail_words[widget] = text
+        self.fit_details()
+
+    def fit_details(self):
+        """Fits the preview's buttons and path to its width: words where they fit, otherwise icons with tooltips."""
+        margins = self.details.layout().contentsMargins()
+        room = self.details.width() - margins.left() - margins.right()
+        for keep, row, spacing in self.detail_rows:
+            for widget in row:
+                widget.setText(self.detail_words[widget])
+                widget.setToolTip(self.detail_tips.get(widget, ""))
+            shown = [widget for widget in (*keep, *row) if not widget.isHidden()]
+            wide = sum(widget.sizeHint().width() for widget in shown) + spacing * max(0, len(shown) - 1)
+            if wide > room:
+                for widget in row:
+                    widget.setText("")
+                    widget.setToolTip(self.detail_tips.get(widget) or self.detail_words[widget])
+        self.path_label.setText(self.path_label.fontMetrics().elidedText(self.detail_path, Qt.ElideMiddle, max(60, room)))
 
     def setup_shortcuts(self):
         for shortcut in self.shortcuts:
@@ -2585,6 +2615,9 @@ class ArchiveWindow(QMainWindow):
         """Arrow keys move between the search box and the results."""
         if watched is getattr(self, "fan_page", None) and event.type() == QEvent.Resize:
             self.fit_fan_page()
+            return False
+        if watched is getattr(self, "details", None) and event.type() in (QEvent.Resize, QEvent.Show):
+            self.fit_details()
             return False
         if watched is self.search and event.type() in (QEvent.FocusIn, QEvent.FocusOut):
             focused = event.type() == QEvent.FocusIn
@@ -3150,7 +3183,7 @@ class ArchiveWindow(QMainWindow):
         self.tags_file_id = None
         self.detail_title.setText(row["name"])
         self.detail_meta.setText(f"{kind_text(row)}   {size_text(row['size'])}   {date_text(row['mtime'])}")
-        self.favorite_button.setText(t("Favorited") if row.get("favorite") else t("Favorite"))
+        self.set_detail_words(self.favorite_button, t("Favorited") if row.get("favorite") else t("Favorite"))
         displayed = next((r for r in self.rows if r["id"] == file_id), row)
         source = displayed.get("match_source") if displayed.get("match_terms") else None
         self.match_label.setText(t("Found in {place}", place=t(MATCH_LABELS[source])) if source in MATCH_LABELS else "")
@@ -3175,10 +3208,11 @@ class ArchiveWindow(QMainWindow):
         self.tags_edit.setText(", ".join(row.get("tags", [])))
         self.tags_file_id = file_id
         path_text = row.get("path", "")
-        self.path_label.setText(self.path_label.fontMetrics().elidedText(path_text, Qt.ElideMiddle, 320))
+        self.detail_path = path_text
         self.path_label.setToolTip(as_plain(path_text))
         arriving = self.details.isHidden()
         self.details.show()
+        self.fit_details()  # Put back may have come or gone, and the path is new.
         if arriving:
             fun.slide_in(self.details, 32, theme.MOTION_SLOW)
         if self.splitter.sizes()[1] < 280:

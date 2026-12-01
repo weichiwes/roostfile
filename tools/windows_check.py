@@ -451,7 +451,8 @@ def _():
             "touch_primary_height": touch_primary, "touch_sidebar_row_height": touch_row, "pointer_primary_height": pointer_primary}
 
 
-@step("Kaoyan timetable: a long subject stays readable with the file preview open", ("columns_with_preview", "readable_with_preview", "columns_without_preview", "readable_without_preview"))
+@step("Kaoyan timetable: a long subject stays readable with the file preview open, and the preview's buttons fit",
+      ("columns_with_preview", "readable_with_preview", "columns_without_preview", "readable_without_preview", "preview_buttons_fit", "preview_open_has_words"))
 def _():
     def readable(page):
         combo = page.pickers["course2"]
@@ -469,6 +470,11 @@ def _():
     wait(1.5)
     assert window.details.isVisible(), "the preview closed"
     with_preview = (page.picker_grid.columns, readable(page))
+    margins = window.details.layout().contentsMargins()
+    room = window.details.width() - margins.left() - margins.right()
+    fit = all(sum(w.sizeHint().width() for w in (*keep, *row) if not w.isHidden()) + spacing * (len([w for w in (*keep, *row) if not w.isHidden()]) - 1) <= room
+              and all(w.text() or w.toolTip() for w in row) for keep, row, spacing in window.detail_rows)
+    open_words = bool(window.detail_rows[0][0][0].text())
     window.grab().save(str(LOCAL / "63-timetable-preview-open.png"))
     window.close_details()
     window.resize(1440, 900)
@@ -476,9 +482,10 @@ def _():
     without = (page.picker_grid.columns, readable(page))
     window.grab().save(str(LOCAL / "64-timetable-preview-closed.png"))
     page.select_section("todo")
-    assert with_preview[1] and without[1], (with_preview, without)
+    assert with_preview[1] and without[1] and fit and open_words, (with_preview, without, fit, open_words)
     return {"columns_with_preview": with_preview[0], "readable_with_preview": with_preview[1],
-            "columns_without_preview": without[0], "readable_without_preview": without[1]}
+            "columns_without_preview": without[0], "readable_without_preview": without[1],
+            "preview_buttons_fit": fit, "preview_open_has_words": open_words}
 
 
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))

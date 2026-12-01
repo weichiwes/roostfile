@@ -2805,6 +2805,44 @@ class ShellThemeTests(ShellTests):
         self.assertEqual((probe.sizeHint().height(), row.sizeHint().height()), before)
         probe.deleteLater()
 
+    def test_the_preview_buttons_fit_a_narrow_panel(self):
+        """At the smallest window the preview is 300 wide: its buttons drop their words, never get cut."""
+        window = self.window
+        window.resize(1100, 700)
+        row = window.core.search("", limit=1)[0]
+        window.select_file(row["id"])
+        if row.get("favorite"):
+            window.toggle_favorite()  # "已收藏" is wider; start from the usual "收藏".
+            self.addCleanup(window.core.set_favorite, row["id"], True)
+        self.app.processEvents()
+
+        def check():
+            margins = window.details.layout().contentsMargins()
+            room = window.details.width() - margins.left() - margins.right()
+            for keep, row, spacing in window.detail_rows:
+                shown = [widget for widget in (*keep, *row) if not widget.isHidden()]
+                self.assertLessEqual(sum(w.sizeHint().width() for w in shown) + spacing * (len(shown) - 1), room)
+                for widget in row:
+                    self.assertTrue(widget.text() or widget.toolTip())  # An icon alone still says what it does.
+            self.assertTrue(keep[0].text() for keep, _, _ in window.detail_rows[:1])
+            self.assertLessEqual(window.path_label.fontMetrics().horizontalAdvance(window.path_label.text()), room)
+
+        self.assertTrue(window.details.isVisible())
+        check()
+        self.assertEqual(window.detail_rows[0][0][0].text(), "打开文件")  # Open always keeps its words.
+        window.resize(1600, 900)
+        self.app.processEvents()
+        check()
+        self.assertEqual(window.detail_rows[0][1][0].text(), "复制文件")  # With room, the words come back.
+        window.toggle_favorite()
+        self.app.processEvents()
+        check()
+        self.assertIn("已收藏", (window.favorite_button.text(), window.favorite_button.toolTip()))  # Words or tooltip follow the state.
+        window.toggle_favorite()
+        self.app.processEvents()
+        check()
+        self.assertEqual(window.favorite_button.text(), "收藏")
+
     def test_bigger_buttons_hold_with_a_shorter_line_of_text(self):
         """Segoe UI's line is a few pixels shorter than Linux's fonts; padding alone came to 43 on Windows."""
         self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))
