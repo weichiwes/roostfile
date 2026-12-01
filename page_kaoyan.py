@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QEasingCurve, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QDate, QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -331,6 +331,80 @@ FlipCounter = BigNumber  # The old name, for anything that still says it.
 
 
 REGISTRATION = (10, 10)  # Online registration opens around 10 October; the line starts there.
+
+
+class SubjectEdit(QLineEdit):
+    """A subject box's text. Typed into as usual; when it does not fit and is not being edited,
+    it keeps the start, where the subject code is, and ends in an ellipsis. The full name is the tooltip."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.textChanged.connect(self.setToolTip)
+
+    def overflowing(self):
+        return self.fontMetrics().horizontalAdvance(self.text()) > self.text_room().width()
+
+    def text_room(self):
+        margins = self.textMargins()
+        return self.contentsRect().adjusted(margins.left() + 2, margins.top(), -margins.right() - 2, -margins.bottom())
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.setCursorPosition(0)
+
+    def paintEvent(self, event):
+        if self.hasFocus() or not self.overflowing():
+            super().paintEvent(event)
+            return
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(QColor(theme.TEXT))
+        room = self.text_room()
+        p.drawText(room, Qt.AlignLeft | Qt.AlignVCenter, self.fontMetrics().elidedText(self.text(), Qt.ElideRight, room.width()))
+        p.end()
+
+
+class PickerGrid(QObject):
+    """Lays the four subject boxes in one row when each fits its longest name, otherwise two by two."""
+
+    def __init__(self, card, grid, notes, combos, rest):
+        super().__init__(card)
+        self.card, self.grid, self.notes, self.combos, self.rest = card, grid, notes, combos, rest
+        self.columns = 0
+        card.installEventFilter(self)
+        self.lay(4)
+
+    def needed(self):
+        """The width one row of four takes: the columns share the width evenly, so each must hold the longest name of all,
+        whether listed or typed in."""
+        margins = self.grid.contentsMargins()
+        widest = max(combo.fontMetrics().horizontalAdvance(text) for combo in self.combos
+                     for text in [combo.currentText(), *(combo.itemText(i) for i in range(combo.count()))])
+        return 4 * (widest + 48) + 3 * self.grid.horizontalSpacing() + margins.left() + margins.right()
+
+    def refit(self):
+        self.lay(4 if self.card.width() >= self.needed() else 2)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize:
+            self.refit()
+        return False
+
+    def lay(self, columns):
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for widget in [*self.notes, *self.combos] + [w for w, _ in self.rest]:
+            self.grid.removeWidget(widget)
+        for index, (note, combo) in enumerate(zip(self.notes, self.combos)):
+            row, column = divmod(index, columns)
+            self.grid.addWidget(note, row * 2, column * (4 // columns), 1, 4 // columns)
+            self.grid.addWidget(combo, row * 2 + 1, column * (4 // columns), 1, 4 // columns)
+        last = 2 * ((len(self.combos) + columns - 1) // columns)
+        for widget, (column, span) in self.rest:
+            self.grid.addWidget(widget, last, column, 1, span)
+        for column in range(4):
+            self.grid.setColumnStretch(column, 1)
 
 
 class MarkLine(QWidget):
@@ -1169,25 +1243,29 @@ class Page(StudyPage):
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(8)
         self.pickers = {}
-        for index, (slot, title) in enumerate(logic.SLOTS):
-            grid.addWidget(_label(t(title), "kyNote"), 0, index)
+        notes = []
+        for slot, title in logic.SLOTS:
+            notes.append(_label(t(title), "kyNote"))
             combo = QComboBox()
             combo.setObjectName("kyPick")
             combo.setEditable(True)
+            combo.setLineEdit(SubjectEdit(combo))
             for choice in logic.CHOICES[slot]:
                 combo.addItem(t(choice), choice)
             combo.setInsertPolicy(QComboBox.NoInsert)
+            combo.setMinimumContentsLength(6)
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            combo.view().setMinimumWidth(combo.view().sizeHintForColumn(0) + 24)  # The list shows every name whole.
             combo.activated.connect(lambda _=0, s=slot: self.pick_subject(s))
             combo.lineEdit().editingFinished.connect(lambda s=slot: self.pick_subject(s))
-            grid.addWidget(combo, 1, index)
             self.pickers[slot] = combo
         self.day3 = QCheckBox(t("A third day for a subject longer than three hours"))
         self.day3.toggled.connect(self.toggle_day3)
-        grid.addWidget(self.day3, 2, 0, 1, 2)
         self.day3_subject = QLineEdit()
         self.day3_subject.setPlaceholderText(t("Such as Architectural design (6 hours)"))
         self.day3_subject.editingFinished.connect(self.save_day3)
-        grid.addWidget(self.day3_subject, 2, 2, 1, 2)
+        self.picker_grid = PickerGrid(picks, grid, notes, list(self.pickers.values()), ((self.day3, (0, 2)), (self.day3_subject, (2, 2))))
         column.addWidget(picks)
         self.days_row = QHBoxLayout()
         self.days_row.setSpacing(8)
@@ -1205,6 +1283,8 @@ class Page(StudyPage):
                 combo.setCurrentIndex(index)
             else:
                 combo.setEditText(value)
+            combo.lineEdit().setCursorPosition(0)  # Show where the name starts, the subject code.
+        self.picker_grid.refit()
         self.day3.blockSignals(True)
         self.day3.setChecked(bool(self.setup.get("day3")))
         self.day3.blockSignals(False)

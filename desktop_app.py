@@ -1469,7 +1469,8 @@ QPushButton#primary:pressed { background:@accentPressed; }
 QPushButton#primary:focus { border-color:@text; }
 QPushButton#primary:disabled { background:@raised; color:@text3; }
 QPushButton#signal { background:@signalSolid; color:@onSignal; border:1px solid transparent; font-weight:bold; padding:@padV 16px; }
-QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:@navPadV 7px; }
+QPushButton#button, QPushButton#primary, QPushButton#signal { min-height:@controlInner; }
+QPushButton#nav { text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:@text2; padding:@navPadV 7px; min-height:@navInner; }
 QPushButton#nav:hover { background:@navHover; color:@text; }
 QPushButton#nav:pressed { background:@pressed; }
 QPushButton#nav:checked { background:transparent; color:@text; font-weight:bold; }
@@ -1566,8 +1567,11 @@ def build_style():
     arrow = _glyph_file("arrow", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" fill="none" stroke="{theme.TEXT_2}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>')
     check = _glyph_file("check", f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 8.2l2.6 2.6L12 5.4" fill="none" stroke="{theme.ON_ACCENT}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>')
     # Padding carries the density: 36-high controls and 34-high sidebar rows for a mouse, 44 for a finger.
+    # A minimum height under the padding keeps that true when the font's line is shorter, as Segoe UI's is on Windows.
     grow = (theme.CONTROL_HEIGHT - 36) // 2
-    for token, value in (("@navPadV", f"{7 + (theme.NAV_ROW - 34) // 2}px"), ("@comboPadV", f"{6 + grow}px"), ("@padV", f"{7 + grow}px"),
+    pad, nav_pad = 7 + grow, 7 + (theme.NAV_ROW - 34) // 2
+    for token, value in (("@navPadV", f"{nav_pad}px"), ("@comboPadV", f"{6 + grow}px"), ("@padV", f"{pad}px"),
+                         ("@controlInner", f"{theme.CONTROL_HEIGHT - 2 * pad - 2}px"), ("@navInner", f"{theme.NAV_ROW - 2 * nav_pad - 2}px"),
                          ("@arrow", arrow), ("@check", check), ("@sunken", theme.SUNKEN), ("@signalSoft", theme.SIGNAL_SOFT), ("@signalSolid", theme.SIGNAL_SOLID),
                          ("@onSignal", theme.ON_SIGNAL), ("@signal", theme.SIGNAL), ("@fonts", ",".join(f"'{family}'" for family in theme.FONT_FAMILIES)), ("@bg", theme.BG), ("@raisedHover", theme.RAISED_HOVER), ("@raised", theme.RAISED), ("@selected", theme.SELECTED),
                          ("@cardHover", theme.CARD_HOVER), ("@card", theme.CARD), ("@pressed", theme.PRESSED), ("@navHover", theme.NAV_HOVER), ("@focus", theme.FOCUS_RING),

@@ -397,7 +397,9 @@ def _():
     return {"light_in_style": light, "dark_again_in_style": dark, "pages_shot": shot}
 
 
-@step("redesign: digit font, home hint, bigger buttons for touch, and back", ("figures_font", "countdown_in_figures", "home_hint_shown", "touch_button_height", "pointer_button_height"))
+@step("redesign: digit font, home hint, bigger buttons for touch, and back",
+      ("figures_font", "countdown_in_figures", "home_hint_shown", "touch_button_height", "pointer_button_height",
+       "touch_primary_height", "touch_sidebar_row_height", "pointer_primary_height"))
 def _():
     import fun
     import theme
@@ -417,11 +419,15 @@ def _():
         return heights[len(heights) // 2] if heights else 0
 
     window.grab().save(str(LOCAL / "60-home-hint.png"))
+    probe = ui.button("打开", None, None, "primary")  # A main button, measured as Windows' fonts lay it out.
+    probe.setParent(window.main_area)
+    probe.show()
     had, saved = "density" in window.config, window.config.get("density")
     try:
         window.set_density("touch")
         wait(1)
         touch = button_height()
+        touch_primary, touch_row = probe.sizeHint().height(), window.nav_buttons["all"].sizeHint().height()
         window.grab().save(str(LOCAL / "61-touch-home.png"))
         window.select_place("study:kaoyan")
         wait(1.5)
@@ -436,9 +442,43 @@ def _():
     window.select_place("all")
     wait(1)
     pointer = button_height()
+    pointer_primary = probe.sizeHint().height()
+    probe.deleteLater()
     assert loaded and countdown and touch > pointer, (loaded, countdown, touch, pointer)
+    assert touch_primary >= 44 and touch_row >= 44 and pointer_primary <= 38, (touch_primary, touch_row, pointer_primary)
     return {"figures_font": loaded, "countdown_in_figures": countdown, "home_hint_shown": hint,
-            "touch_button_height": touch, "pointer_button_height": pointer}
+            "touch_button_height": touch, "pointer_button_height": pointer,
+            "touch_primary_height": touch_primary, "touch_sidebar_row_height": touch_row, "pointer_primary_height": pointer_primary}
+
+
+@step("Kaoyan timetable: a long subject stays readable with the file preview open", ("columns_with_preview", "readable_with_preview", "columns_without_preview", "readable_without_preview"))
+def _():
+    def readable(page):
+        combo = page.pickers["course2"]
+        edit = combo.lineEdit()
+        return edit.fontMetrics().horizontalAdvance(combo.currentText()) <= edit.text_room().width() and edit.cursorPosition() == 0
+
+    window.resize(1100, 700)
+    window.select_place("all")
+    wait(1)
+    window.select_file(window.core.search("", limit=1)[0]["id"])
+    wait(1)
+    window.select_place("study:kaoyan")
+    page = window.study_pages["kaoyan"]
+    page.select_section("timetable")
+    wait(1.5)
+    assert window.details.isVisible(), "the preview closed"
+    with_preview = (page.picker_grid.columns, readable(page))
+    window.grab().save(str(LOCAL / "63-timetable-preview-open.png"))
+    window.close_details()
+    window.resize(1440, 900)
+    wait(1.5)
+    without = (page.picker_grid.columns, readable(page))
+    window.grab().save(str(LOCAL / "64-timetable-preview-closed.png"))
+    page.select_section("todo")
+    assert with_preview[1] and without[1], (with_preview, without)
+    return {"columns_with_preview": with_preview[0], "readable_with_preview": with_preview[1],
+            "columns_without_preview": without[0], "readable_without_preview": without[1]}
 
 
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))

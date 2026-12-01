@@ -2805,6 +2805,30 @@ class ShellThemeTests(ShellTests):
         self.assertEqual((probe.sizeHint().height(), row.sizeHint().height()), before)
         probe.deleteLater()
 
+    def test_bigger_buttons_hold_with_a_shorter_line_of_text(self):
+        """Segoe UI's line is a few pixels shorter than Linux's fonts; padding alone came to 43 on Windows."""
+        self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))
+        probes = [ui.button("打开", None, None, name) for name in ("primary", "", "signal")]
+        for probe in probes:
+            probe.setParent(self.window.main_area)
+            probe.setStyleSheet("font-size:10px;")  # A line well under any system font's at 14px.
+            probe.show()
+        row = self.window.nav_buttons["all"]
+        row.setStyleSheet("font-size:10px;")
+        self.addCleanup(row.setStyleSheet, "")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {36})
+        self.assertGreaterEqual(row.sizeHint().height(), 34)
+        self.window.set_density("touch")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {44})
+        self.assertGreaterEqual(row.sizeHint().height(), 44)
+        self.window.set_density("pointer")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {36})
+        for probe in probes:
+            probe.deleteLater()
+
     def test_the_deck_and_its_tiles_take_the_paper(self):
         deck = self.window.deck
         self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.DARK["BG"].lower())

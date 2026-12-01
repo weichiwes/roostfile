@@ -458,6 +458,54 @@ class PageTests(unittest.TestCase):
         for _ in range(rounds):
             self.app.processEvents()
 
+    def test_a_long_subject_keeps_its_start_with_the_preview_open(self):
+        """Seen on Windows: with the file preview open, 业务课二 showed only the end of "408 计算机学科专业基础"."""
+        window, page = self.window, self.page
+        combo = page.pickers["course2"]
+
+        def readable():
+            edit = combo.lineEdit()
+            return edit.fontMetrics().horizontalAdvance(combo.currentText()) <= edit.text_room().width()
+
+        window.select_place("all")
+        self.settle()
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        self.settle()
+        self.assertTrue(window.details.isVisible())
+        window.select_place("study:kaoyan")
+        page.select_section("timetable")
+        self.settle()
+        self.assertTrue(window.details.isVisible())  # The preview stays open beside the page.
+        self.assertEqual(combo.currentText(), "408 计算机学科专业基础")
+        self.assertEqual(page.picker_grid.columns, 2)  # Too narrow for four in a row: two by two, names whole.
+        self.assertTrue(readable())
+        self.assertEqual(combo.lineEdit().cursorPosition(), 0)
+        # Without the preview, on a wide window, the four sit in one row again, still whole.
+        window.close_details()
+        window.resize(1440, 900)
+        self.settle()
+        self.assertEqual(page.picker_grid.columns, 4)
+        self.assertTrue(readable())
+        # A typed name too long for any layout ends in an ellipsis and keeps its code; the full name is the tooltip.
+        window.resize(1100, 700)
+        window.select_place("all")
+        self.settle()
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        window.select_place("study:kaoyan")
+        page.select_section("timetable")
+        self.settle()
+        long_name = "874 建筑设计与城乡规划理论综合（含快题）"
+        combo.setEditText(long_name)
+        page.pick_subject("course2")
+        self.settle()
+        edit = combo.lineEdit()
+        self.assertEqual(combo.currentText(), long_name)
+        self.assertTrue(edit.overflowing())
+        self.assertEqual(edit.toolTip(), long_name)
+        self.assertEqual(edit.cursorPosition(), 0)
+        shown = edit.fontMetrics().elidedText(long_name, self.ui.Qt.ElideRight, edit.text_room().width())
+        self.assertTrue(shown.startswith("874 ") and shown.endswith("…"), shown)
+
     def test_sections_countdown_and_bag(self):
         page = self.page
         self.assertTrue(page.isVisible())
