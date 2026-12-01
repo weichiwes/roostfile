@@ -19,6 +19,10 @@ WORDS = {
     "In your sidebar": "已在侧栏",
     "Open {title}": "打开{title}",
     "Useful any term": "每个学期都用得上",
+    # The header drawings
+    "{days} days": "{days} 天",
+    "days": "天",
+    "files": "份",
     "Removing only hides it from the sidebar. Its data stays.": "移除只是从侧栏隐藏，数据会保留。",
     "{added} of {total} added": "已添加 {added} / {total}",
     "{added} of {total} modules added": "已添加 {added} / {total} 个模块",

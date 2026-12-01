@@ -6,10 +6,13 @@ and offers to add them in one go, and once, to start the matching routes and
 lists from their templates. Adding or removing is instant and can be undone:
 removing only hides a module, its lists, routes and marks stay in the archive.
 
-Each card shows a small painted picture of the module (a metro line, a stamp
-card, a branch graph, a bookshelf, linked apps) that comes alive on hover. Adding
+Each card opens with a line sketch of the module's real page, all drawn the same
+way (a stage line, a stamp card, versions on a line, bars, app tiles with a lock),
+that comes alive on hover. The "I'm preparing for…" answers are small secondary
+buttons; the scenario pills on the cards are tags and cannot be clicked. Adding
 lifts the card and sends a little copy of it flying into the sidebar. Every
-effect goes through fun.py and stops at its last frame with reduced motion.
+effect goes through fun.py, takes its length from theme.MOTION_*, and stops at
+its last frame with reduced motion.
 
 The plain functions at the top (recommendations and template starts) need no
 window, so they can be tested alone.
@@ -225,196 +228,236 @@ def wrapped(text, metrics: QFontMetrics, width, lines=2):
     return out
 
 
-# --- The little pictures. phase runs 0..1 and loops while the card is hovered.
+# --- The header pictures. Every card gets the same kind of drawing: a small line
+# sketch of the module's real page, on the same recessed panel, with the same 2px
+# round-capped stroke and the same roles for colour: moss for what is done or
+# connected, orange for "now", HAIRLINE_STRONG for structure, TEXT_3 for words.
+# phase runs 0..1 and loops while the card is hovered; live is False when still.
 
-def paint_route(p, r, color, phase, live):
-    y = r.center().y() + 8
-    left, right = r.left() + 26, r.right() - 26
-    xs = [lerp(left, right, share) for share in (0, .27, .52, .76, 1)]
-    low, high = r.bottom() - 14, r.top() + 16
-    other = QPainterPath(QPointF(r.left() + 14, low))
-    other.lineTo(QPointF(xs[1] - 4, low))
-    other.quadTo(QPointF(xs[2] - 10, low), QPointF(xs[2], y))
-    other.quadTo(QPointF(xs[2] + 10, high), QPointF(xs[3] + 4, high))
-    other.lineTo(QPointF(r.right() - 14, high))
-    p.setPen(QPen(tint(theme.FUN_VIOLET, .5), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    p.setBrush(Qt.NoBrush)
-    p.drawPath(other)
-    p.setPen(QPen(tint(theme.FUN_VIOLET, .7), 2))
-    p.setBrush(QColor(theme.BG))
-    for spot in (QPointF(lerp(r.left() + 14, xs[1], .5), low), QPointF(lerp(xs[3], r.right() - 14, .55), high)):
-        p.drawEllipse(spot, 3.5, 3.5)
-    p.setPen(QPen(QColor(color), 4, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(left, y), QPointF(right, y))
-    now = 2
-    for index, x in enumerate(xs):
-        center = QPointF(x, y)
-        if index < now:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(color))
-            p.drawEllipse(center, 5.5, 5.5)
-        elif index == now:
-            pulse = (math.sin(phase * math.tau) + 1) / 2 if live else .4
-            p.setPen(Qt.NoPen)
-            p.setBrush(tint(color, .25 * (1 - pulse) + .08))
-            p.drawEllipse(center, 9 + pulse * 5, 9 + pulse * 5)
-            p.setPen(QPen(QColor(color), 2.4))
-            p.setBrush(QColor(theme.BG))
-            p.drawEllipse(center, 6.5, 6.5)
-        else:
-            p.setPen(QPen(QColor(color), 2.2))
-            p.setBrush(QColor(theme.BG))
-            p.drawEllipse(center, 5, 5)
-    # The train runs from the last stop passed to the next one, and round again.
-    travel = phase if live else .55
-    x = lerp(xs[1], xs[now], fun.ease_out_cubic(travel))
-    train = QRectF(x - 13, y - 6, 26, 12)
-    p.setPen(QPen(QColor(theme.BG), 1.5))
-    p.setBrush(QColor(theme.TEXT))
-    p.drawRoundedRect(train, 6, 6)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(color))
-    for offset in (5, 11, 17):
-        p.drawRoundedRect(QRectF(train.left() + offset, train.top() + 3.5, 4, 4), 1, 1)
-    # The countdown to the next stop.
-    pill = QRectF(xs[now] - 60, y - 34, 42, 18)
-    p.setBrush(tint(color, .9))
-    p.drawRoundedRect(pill, 9, 9)
-    p.setPen(QColor(theme.BG))
-    p.setFont(fun.font(11, bold=True))
-    p.drawText(pill, Qt.AlignCenter, f"D-{12 - int(phase * 3) if live else 12}")
+ART_W = 300  # The widest a drawing gets; it stays centred in a wider card.
+ART_PAD_X, ART_PAD_Y = 16, 12  # The same inner padding for every drawing.
+STROKE = 2.0
 
 
-def paint_stamps(p, r, color, phase, live):
-    width = min(r.width() - 48, 232)
-    card = QRectF(r.center().x() - width / 2, r.top() + 12, width, r.height() - 22)
-    p.save()
-    p.translate(card.center())
-    p.rotate(-3)
-    p.translate(-card.center())
-    p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
+def art_pen(color, width=STROKE, dashed=False):
+    pen = QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    if dashed:
+        pen.setStyle(Qt.CustomDashLine)
+        pen.setDashPattern([2, 2.5])
+    return pen
+
+
+def art_rect(panel: QRectF) -> QRectF:
+    """Where a drawing goes inside its panel: padded, and no wider than ART_W."""
+    inner = panel.adjusted(ART_PAD_X, ART_PAD_Y, -ART_PAD_X, -ART_PAD_Y)
+    if inner.width() > ART_W:
+        inner = QRectF(inner.center().x() - ART_W / 2, inner.top(), ART_W, inner.height())
+    return inner
+
+
+def words_line(p, x, y, width, color=None, alpha=.55):
+    """A line of text in a sketch: a short rounded bar."""
+    p.setPen(art_pen(tint(color or theme.TEXT_3, alpha), 4))
+    p.drawLine(QPointF(x + 2, y), QPointF(x + max(2.0, width - 2), y))
+
+
+def mini_card(p, rect: QRectF, radius=6, outline=None):
+    """A card of the real page, shrunk: card fill and a soft outline."""
+    p.setPen(art_pen(outline or tint(theme.HAIRLINE_STRONG, .45)))
     p.setBrush(QColor(theme.CARD))
-    p.drawRoundedRect(card, 8, 8)
+    p.drawRoundedRect(rect, radius, radius)
+
+
+def stop_dot(p, center, kind, pulse=0.0):
+    """A station on a line: "done" (moss), "now" (orange with a halo) or "next" (hollow)."""
+    if kind == "now":
+        p.setPen(Qt.NoPen)
+        p.setBrush(tint(theme.SIGNAL_SOLID, .22 + .12 * (1 - pulse)))
+        halo = 8.5 + 2.5 * pulse
+        p.drawEllipse(center, halo, halo)
+        p.setBrush(QColor(theme.SIGNAL_SOLID))
+        p.drawEllipse(center, 5, 5)
+    elif kind == "done":
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.ACCENT))
+        p.drawEllipse(center, 4.5, 4.5)
+    else:
+        p.setPen(art_pen(theme.HAIRLINE_STRONG))
+        p.setBrush(QColor(theme.CARD))
+        p.drawEllipse(center, 4, 4)
+
+
+def check_mark(p, center: QPointF, size, color, width=STROKE):
+    path = QPainterPath(center + QPointF(-size * .45, 0))
+    path.lineTo(center + QPointF(-size * .1, size * .35))
+    path.lineTo(center + QPointF(size * .5, -size * .35))
+    p.setPen(art_pen(color, width))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+
+
+def big_number(p, r: QRectF, text, unit, size=30) -> float:
+    """A page's big number at the drawing's left, its unit small after it, as on the page. Returns where it ends."""
+    p.setFont(fun.font(size, bold=True))
+    p.setPen(QColor(theme.TEXT))
+    metrics = p.fontMetrics()
+    width = metrics.horizontalAdvance(text)
+    box = QRectF(r.left(), r.top(), width + 4, r.height())
+    p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, text)
+    baseline = r.center().y() + (metrics.ascent() - metrics.descent()) / 2
+    p.setFont(fun.font(12))
+    p.setPen(QColor(theme.TEXT_3))
+    unit_w = p.fontMetrics().horizontalAdvance(unit)
+    p.drawText(QPointF(r.left() + width + 4, baseline), unit)
+    return r.left() + width + 4 + unit_w + 14
+
+
+def _pulse(phase, live):
+    return (math.sin(phase * math.tau) + 1) / 2 if live else 0.0
+
+
+def paint_route(p, r, phase, live):
+    """The route map: a line of stations, moss up to today's orange stop, a dashed second route above."""
+    y = r.top() + 34
+    xs = [lerp(r.left() + 8, r.right() - 8, share) for share in (0, .25, .5, .75, 1)]
+    now = 2
+    # The countdown pill over today's stop, and the second route running off it.
+    p.setFont(fun.font(10, bold=True))
+    label = t("{days} days", days=12)
+    pill_w = p.fontMetrics().horizontalAdvance(label) + 12
+    pill = QRectF(xs[now] - pill_w / 2, y - 31, pill_w, 16)
+    p.setPen(art_pen(theme.HAIRLINE_STRONG, dashed=True))
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(pill.right() + 4, pill.center().y()), QPointF(r.right() - 8, pill.center().y()))
+    for share in (.55, .95):
+        stop_dot(p, QPointF(lerp(pill.right() + 4, r.right() - 8, share), pill.center().y()), "next")
     p.setPen(Qt.NoPen)
-    p.setBrush(mix(theme.BG, color, .07))  # The picture's own ground shows through the punched notches.
-    for x in (card.left(), card.right()):
-        p.drawEllipse(QPointF(x, card.center().y()), 5, 5)
-    columns, rows = 4, 2
-    gap = 7
-    cell_w = (card.width() - 24 - gap * (columns - 1)) / columns
-    cell_h = (card.height() - 20 - gap * (rows - 1)) / rows
-    filled = 5
-    stamping = 5 + int(phase * 3) % 3 if live else -1
-    for index in range(columns * rows):
-        cell = QRectF(card.left() + 12 + (index % columns) * (cell_w + gap), card.top() + 10 + (index // columns) * (cell_h + gap), cell_w, cell_h)
-        if index < filled or index == stamping:
-            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
-            p.setBrush(QColor(theme.RAISED_HOVER))
-            p.drawRoundedRect(cell, 5, 5)
-            local = (phase * 3) % 1 if index == stamping else 1
-            scale = 2 - fun.ease_out_back(min(1, local * 2.2), 2) if index == stamping else 1
-            radius = min(cell_w, cell_h) * .3
-            center = cell.center()
+    p.setBrush(QColor(theme.SIGNAL_SOLID))
+    p.drawRoundedRect(pill, 8, 8)
+    p.setPen(QColor(theme.ON_SIGNAL))
+    p.drawText(pill, Qt.AlignCenter, label)
+    # The line itself.
+    p.setPen(art_pen(theme.HAIRLINE_STRONG))
+    p.drawLine(QPointF(xs[now], y), QPointF(xs[-1], y))
+    p.setPen(art_pen(theme.ACCENT, 3))
+    p.drawLine(QPointF(xs[0], y), QPointF(xs[now], y))
+    for index, x in enumerate(xs):
+        stop_dot(p, QPointF(x, y), "done" if index < now else "now" if index == now else "next", _pulse(phase, live))
+        words_line(p, x - 9, y + 15, 18, theme.SIGNAL if index == now else None, .8 if index == now else .55)
+
+
+def paint_kaoyan(p, r, phase, live):
+    """The sprint page: the big days-to-go number and the five-stage bar, today's stage in orange."""
+    left = big_number(p, r, "18", t("days"), 32)
+    y = r.center().y() - 4
+    xs = [lerp(left + 6, r.right() - 6, share) for share in (0, .25, .5, .75, 1)]
+    p.setPen(art_pen(theme.HAIRLINE_STRONG))
+    p.drawLine(QPointF(xs[0], y), QPointF(xs[-1], y))
+    for index, x in enumerate(xs):
+        stop_dot(p, QPointF(x, y), "now" if index == 0 else "next", _pulse(phase, live))
+        words_line(p, x - 9, y + 16, 18, theme.SIGNAL if index == 0 else None, .8 if index == 0 else .55)
+
+
+def paint_stamps(p, r, phase, live):
+    """The stamp card: a title, stamps collected so far, and the slot still missing one."""
+    width = min(r.width(), 220)
+    card = QRectF(r.center().x() - width / 2, r.top(), width, r.height())
+    mini_card(p, card, 8)
+    words_line(p, card.left() + 10, card.top() + 11, 56)
+    for index in range(4):
+        center = QPointF(card.right() - 12 - (3 - index) * 12, card.top() + 11)
+        if index < 3:
+            p.setPen(art_pen(theme.ACCENT, 1.6))
+            p.setBrush(Qt.NoBrush)
+        else:
+            p.setPen(art_pen(theme.HAIRLINE_STRONG, 1.6, dashed=True))
+            p.setBrush(Qt.NoBrush)
+        p.drawEllipse(center, 4, 4)
+    p.setPen(art_pen(tint(theme.HAIRLINE_STRONG, .6), 1.5, dashed=True))
+    p.drawLine(QPointF(card.left() + 8, card.top() + 21), QPointF(card.right() - 8, card.top() + 21))
+    gap = 6
+    slot_w = (card.width() - 16 - gap * 2) / 3
+    stamping = (phase * 2) % 1 if live else -1.0
+    for index in range(3):
+        slot = QRectF(card.left() + 8 + index * (slot_w + gap), card.top() + 27, slot_w, card.height() - 33)
+        filled = index < 2 or stamping >= 0
+        if index < 2:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.RAISED))
+            p.drawRoundedRect(slot, 4, 4)
+        else:
+            p.setPen(art_pen(theme.HAIRLINE_STRONG, 1.5, dashed=True))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(slot, 4, 4)
+        words_line(p, slot.left() + 6, slot.center().y(), slot_w * .38)
+        if filled:
+            scale = 1.0 if index < 2 else 2 - fun.ease_out_back(min(1.0, stamping * 2.5), 2)
+            if index == 2:
+                p.save()
+                p.setOpacity(p.opacity() * min(1.0, stamping * 5))
+            center = QPointF(slot.right() - 12, slot.center().y())
             p.save()
             p.translate(center)
-            p.rotate(-14 + index * 7)
             p.scale(scale, scale)
-            p.setOpacity(p.opacity() * min(1.0, local * 4))
-            p.setPen(QPen(QColor(color), 1.6))
+            p.setPen(art_pen(theme.ACCENT))
             p.setBrush(Qt.NoBrush)
-            p.drawEllipse(QPointF(0, 0), radius, radius)
-            p.drawEllipse(QPointF(0, 0), radius - 3, radius - 3)
-            p.setPen(QPen(QColor(color), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            check = QPainterPath(QPointF(-radius * .38, 0))
-            check.lineTo(QPointF(-radius * .08, radius * .3))
-            check.lineTo(QPointF(radius * .42, -radius * .3))
-            p.drawPath(check)
+            p.drawEllipse(QPointF(0, 0), 7, 7)
+            check_mark(p, QPointF(0, 0), 7, theme.ACCENT, 1.6)
             p.restore()
-        else:
-            pen = QPen(QColor(theme.HAIRLINE_STRONG), 1, Qt.CustomDashLine)
-            pen.setDashPattern([3, 3])
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(cell, 5, 5)
-    p.restore()
+            if index == 2:
+                p.restore()
 
 
-def paint_branches(p, r, color, phase, live):
-    y = r.center().y() + 12
-    xs = [lerp(r.left() + 30, r.right() - 34, share) for share in (0, .25, .5, .75, 1)]
-    branch_y = r.top() + 22
-    p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(tint(color, .55), 2.4, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(xs[0], y), QPointF(xs[-1], y))
-    fork = QPainterPath(QPointF(xs[1], y))
-    fork.cubicTo(QPointF(xs[1] + 30, y), QPointF(xs[1] + 14, branch_y), QPointF(xs[2], branch_y))
-    fork.lineTo(QPointF(xs[3], branch_y))
-    p.drawPath(fork)
-    nodes = [(QPointF(x, y), f"v{index + 1}") for index, x in enumerate(xs[:-1])]
-    nodes += [(QPointF(xs[2], branch_y), "v2a"), (QPointF(xs[3], branch_y), "v2b")]
-    lit = int(phase * len(nodes)) if live else -1
-    p.setFont(fun.font(10))
-    for index, (center, name) in enumerate(nodes):
-        glow = index == lit
-        p.setPen(QPen(QColor(color), 2))
-        p.setBrush(QColor(color) if glow else QColor(theme.BG))
-        p.drawEllipse(center, 6.5 if glow else 5, 6.5 if glow else 5)
-        p.setPen(QColor(theme.TEXT_2 if glow else theme.TEXT_3))
-        below = center.y() > r.center().y()
-        p.drawText(QRectF(center.x() - 20, center.y() + (8 if below else -22), 40, 14), Qt.AlignCenter, name)
-    # The one that went out: a gold ring and a little flag.
-    final = QPointF(xs[-1], y)
-    p.setPen(QPen(QColor(theme.FUN_GOLD), 2.2))
-    p.setBrush(tint(theme.FUN_GOLD, .25))
-    p.drawEllipse(final, 8, 8)
-    p.setPen(QPen(QColor(theme.FUN_GOLD), 1.6, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(final + QPointF(0, -8), final + QPointF(0, -26))
-    flag = QPainterPath(final + QPointF(0, -26))
-    flag.lineTo(final + QPointF(14, -22))
-    flag.lineTo(final + QPointF(0, -18))
-    flag.closeSubpath()
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(theme.FUN_GOLD))
-    p.drawPath(flag)
+def paint_versions(p, r, phase, live):
+    """The version tree: drafts as cards on a vertical line, newest on top, the next one running off the bottom."""
+    width = min(r.width(), 230)
+    left = r.center().x() - width / 2
+    line_x = left + 6
+    p.setPen(art_pen(theme.ACCENT))
+    p.drawLine(QPointF(line_x, r.top() - ART_PAD_Y), QPointF(line_x, r.bottom() + ART_PAD_Y))
+    p.setFont(fun.font(10, bold=True))
+    for index in range(3):
+        card = QRectF(left + 20, r.top() + index * 30, width - 20, 24)
+        p.save()
+        p.setOpacity(p.opacity() * (1, .85, .7)[index])
+        mini_card(p, card)
+        words_line(p, card.left() + 10, card.center().y(), (86, 70, 78)[index], theme.TEXT_2 if index == 0 else None)
+        if index == 0:
+            tag = QRectF(card.right() - 34, card.center().y() - 6, 26, 12)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.SELECTED))
+            p.drawRoundedRect(tag, 6, 6)
+            words_line(p, tag.left() + 6, tag.center().y(), 14, theme.ACCENT, .9)
+        p.restore()
+        center = QPointF(line_x, card.center().y())
+        if index == 0:
+            glow = _pulse(phase, live)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tint(theme.ACCENT, .18 + .14 * glow))
+            p.drawEllipse(center, 7.5 + 2 * glow, 7.5 + 2 * glow)
+        p.setPen(art_pen(theme.CARD))
+        p.setBrush(QColor(theme.ACCENT))
+        p.drawEllipse(center, 4.5, 4.5)
 
 
-def paint_shelf(p, r, color, phase, live):
-    floor = r.bottom() - 16
-    p.setPen(QPen(tint(theme.TEXT_3, .8), 2, Qt.SolidLine, Qt.RoundCap))
-    p.drawLine(QPointF(r.left() + 22, floor + 1), QPointF(r.right() - 22, floor + 1))
-    palette = (theme.FUN_SKY, theme.FUN_GOLD, theme.FUN_RED, theme.FUN_VIOLET, theme.ACCENT, theme.FUN_PINK)
-    widths = (13, 9, 15, 11, 10, 14, 12, 9, 16, 11, 13, 10, 12, 14)
-    heights = (.62, .78, .7, .86, .58, .74, .9, .66, .8, .7, .6, .84, .72, .76)
-    x = r.left() + 28
-    dusty = 4
-    pulled = 7
-    p.setPen(Qt.NoPen)
-    for index, (w, h) in enumerate(zip(widths, heights)):
-        if x + w > r.right() - 26:
-            break
-        height = (floor - r.top() - 14) * h
-        lift = math.sin(phase * math.pi) * 12 if live and index == pulled else 0
-        book = QRectF(x, floor - height - lift, w, height)
-        if index == dusty:
-            p.setBrush(mix(theme.TEXT_3, theme.BG, .45))
-            p.drawRoundedRect(book, 2, 2)
-            p.setBrush(tint(theme.TEXT_2, .55))
-            for dot in range(5):
-                p.drawEllipse(QPointF(book.left() + 2 + (dot * 7) % (w - 3), book.top() + 3 + (dot * 11) % 16), 1, 1)
-        else:
-            shade = mix(palette[index % len(palette)], theme.BG, .25 + (index % 3) * .12)
-            p.setBrush(shade)
-            p.drawRoundedRect(book, 2, 2)
-            p.setBrush(tint(theme.BG, .35))
-            p.drawRect(QRectF(book.left(), book.top() + 6, w, 2))
-        x += w + 3
-    # A small number in the corner, the way a year-in-review starts.
-    p.setPen(QColor(color))
-    p.setFont(fun.font(20))
-    p.drawText(QRectF(r.right() - 120, r.top() + 8, 96, 26), Qt.AlignRight | Qt.AlignVCenter, "1,284")
+def paint_report(p, r, phase, live):
+    """The year in files: the big count and one-colour bars by kind."""
+    left = big_number(p, r, "31", t("files"), 30)
+    shares = (1.0, .36, .22, .12)
+    gap = r.height() / len(shares)
+    label_w = 18
+    for index, share in enumerate(shares):
+        y = r.top() + gap * (index + .5)
+        words_line(p, left, y, label_w)
+        start, end = left + label_w + 8, r.right() - 4
+        p.setPen(art_pen(theme.HAIRLINE, 6))
+        p.drawLine(QPointF(start, y), QPointF(end, y))
+        breathe = .94 + .06 * math.sin((phase - index * .12) * math.tau) if live else 1.0
+        p.setPen(art_pen(tint(theme.ACCENT, 1.0 if index == 0 else .6), 6))
+        p.drawLine(QPointF(start, y), QPointF(start + max(6.0, (end - start) * share * breathe), y))
 
 
-_APP_GLYPHS = ("chat", "cloud", "calendar", "note", "spark")
+_APP_GLYPHS = ("chat", "cloud", "note", "calendar", "spark")
 
 
 def _app_glyph(p, kind, box: QRectF):
@@ -443,44 +486,53 @@ def _app_glyph(p, kind, box: QRectF):
             p.drawLine(c + vector * s * .35, c + vector * s)
 
 
-def paint_apps(p, r, color, phase, live):
-    hub = QRectF(0, 0, 38, 38)
-    hub.moveCenter(QPointF(r.center().x(), r.center().y() + 4))
-    colors = (theme.ACCENT, theme.FUN_SKY, theme.FUN_RED, theme.FUN_GOLD, theme.FUN_VIOLET)
-    spread = min(r.width() / 2 - 40, 150)
-    spots = [QPointF(r.center().x() + math.cos(math.radians(a)) * spread, r.center().y() + 4 + math.sin(math.radians(a)) * 30)
-             for a in (180, 220, 270, 320, 0)]
-    for index, spot in enumerate(spots):
-        pen = QPen(tint(colors[index], .45), 1.4, Qt.CustomDashLine)
-        pen.setDashPattern([3, 3])
-        p.setPen(pen)
-        p.drawLine(hub.center(), spot)
-        if live:
-            share = (phase + index * .2) % 1
-            dot = hub.center() + (spot - hub.center()) * share
+def draw_lock(p, center: QPointF, color):
+    p.setPen(art_pen(color, 1.6))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(center.x() - 4.5, center.y() - 1, 9, 7), 1.5, 1.5)
+    shackle = QPainterPath(QPointF(center.x() - 2.8, center.y() - 1))
+    shackle.arcTo(QRectF(center.x() - 2.8, center.y() - 6.5, 5.6, 7), 180, -180)
+    p.drawPath(shackle)
+
+
+def paint_apps(p, r, phase, live):
+    """Connected apps: the read-only note with its lock, and a row of app tiles, the first one connected."""
+    count = 5
+    tile, gap = 26.0, 12.0
+    width = min(r.width(), max(tile * count + gap * (count - 1), 200))
+    left = r.center().x() - width / 2
+    note = QRectF(left, r.top(), width, 18)
+    mini_card(p, note, 6)
+    draw_lock(p, QPointF(note.left() + 12, note.center().y()), theme.ACCENT)
+    words_line(p, note.left() + 24, note.center().y(), width * .55)
+    row = tile * count + gap * (count - 1)
+    x = r.center().x() - row / 2
+    joining = int(phase * count * 1.5) % (count + 2) if live else 0
+    for index in range(count):
+        box = QRectF(x + index * (tile + gap), r.bottom() - tile, tile, tile)
+        connected = index == 0 or (live and 0 < index <= joining - 1)
+        if connected:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(colors[index]))
-            p.drawEllipse(dot, 2.6, 2.6)
-    for index, spot in enumerate(spots):
-        box = QRectF(0, 0, 28, 28)
-        box.moveCenter(spot)
-        p.setPen(Qt.NoPen)
-        p.setBrush(mix(colors[index], theme.BG, .72))
-        p.drawRoundedRect(box, 8, 8)
-        p.setPen(QPen(QColor(colors[index]), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        _app_glyph(p, _APP_GLYPHS[index], box)
-    p.setPen(QPen(QColor(color), 1.6))
-    p.setBrush(QColor(theme.RAISED_HOVER))
-    p.drawRoundedRect(hub, 11, 11)
-    p.drawPixmap(QRectF(hub.center().x() - 10, hub.center().y() - 10, 20, 20).toRect(), glyph_pixmap("book", color, 20))
+            p.setBrush(QColor(theme.SELECTED))
+            p.drawRoundedRect(box, 7, 7)
+            p.setPen(art_pen(theme.ACCENT))
+        else:
+            mini_card(p, box, 7)
+            p.setPen(art_pen(theme.TEXT_3, 1.6))
+        if index == 0:
+            check_mark(p, box.center(), 11, theme.ACCENT)
+        else:
+            _app_glyph(p, _APP_GLYPHS[index - 1], box)
 
 
-def paint_any(p, r, color, phase, live, glyph="book"):
-    size = 44
-    p.drawPixmap(QRect(int(r.center().x() - size / 2), int(r.center().y() - size / 2), size, size), glyph_pixmap(glyph, tint(color, .8).name(), size))
+def paint_any(p, r, phase, live, glyph="book"):
+    size = 40
+    p.drawPixmap(QRect(int(r.center().x() - size / 2), int(r.center().y() - size / 2), size, size), glyph_pixmap(glyph, theme.TEXT_3, size, 2))
 
 
-PICTURES = {"timeline": paint_route, "checklist": paint_stamps, "versions": paint_branches, "report": paint_shelf, "connect": paint_apps}
+PICTURES = {"timeline": paint_route, "checklist": paint_stamps, "versions": paint_versions, "report": paint_report,
+            "connect": paint_apps, "kaoyan": paint_kaoyan}
+
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +603,8 @@ class Springy:
     def __init__(self, owner, value=0.0):
         self.owner, self.value, self.animation = owner, value, None
 
-    def go(self, target, ms=160):
+    def go(self, target, ms=None):
+        ms = theme.MOTION_FAST if ms is None else ms
         fun.stop(self.animation)
         self.animation = None
         start = self.value
@@ -564,7 +617,10 @@ class Springy:
 
 
 class ScenarioChip(QWidget):
-    """One answer to "I'm preparing for…": a pill that toggles, with hover and press."""
+    """One answer to "I'm preparing for…": a small secondary button that toggles a filter.
+
+    Square-cornered like every button, so it never looks like the scenario pills on
+    the cards below, which are tags and cannot be clicked."""
 
     toggled = Signal(str, bool)
 
@@ -583,7 +639,8 @@ class ScenarioChip(QWidget):
     def set_big(self, big):
         self.big = big
         metrics = QFontMetrics(fun.font(14 if big else 13))
-        self.setFixedSize(metrics.horizontalAdvance(self.title) + (52 if big else 44), 38 if big else 32)
+        # Room for the check a picked one shows, so picking never changes its size.
+        self.setFixedSize(metrics.horizontalAdvance(self.title) + (50 if big else 44), 36 if big else 30)
         self.update()
 
     def set_checked(self, checked, animate=False):
@@ -591,7 +648,7 @@ class ScenarioChip(QWidget):
             return
         self.checked = checked
         if animate:
-            fun.tween(self, 320, lambda x: (setattr(self, "pop", .86 + .14 * fun.ease_out_back(x, 3)), self.update()))
+            fun.tween(self, theme.MOTION_SLOW, lambda x: (setattr(self, "pop", .9 + .1 * fun.ease_out_back(x, 3)), self.update()))
         self.update()
 
     def flip(self):
@@ -640,39 +697,45 @@ class ScenarioChip(QWidget):
         p.scale(scale, scale)
         p.translate(-box.center())
         hover = self.hover.value
-        radius = box.height() / 2
+        radius = theme.RADIUS_SMALL
         if self.checked:
-            p.setPen(Qt.NoPen)
-            p.setBrush(mix(theme.ACCENT, theme.ACCENT_HOVER, hover) if not self.pressed else QColor(theme.ACCENT_PRESSED))
+            p.setPen(QPen(tint(theme.ACCENT, .75 + .25 * hover), 1))
+            p.setBrush(QColor(theme.SELECTED))
             p.drawRoundedRect(box, radius, radius)
-            ink = QColor(theme.ON_ACCENT)
+            ink = QColor(theme.ACCENT)
         else:
-            p.setPen(QPen(mix(theme.HAIRLINE_STRONG, theme.TEXT_3, hover), 1))
-            p.setBrush(mix(theme.RAISED, theme.RAISED_HOVER, hover) if not self.pressed else QColor(theme.HAIRLINE))
+            p.setPen(QPen(mix(theme.HAIRLINE, theme.HAIRLINE_STRONG, hover), 1))
+            p.setBrush(QColor(theme.PRESSED) if self.pressed else mix(theme.CARD, theme.CARD_HOVER, hover))
             p.drawRoundedRect(box, radius, radius)
             ink = mix(theme.TEXT_2, theme.TEXT, hover)
         if self.hasFocus() and self.focusPolicy() != Qt.NoFocus and self.window().isActiveWindow():
-            p.setPen(QPen(tint(theme.ACCENT, .8), 1.5))
+            p.setPen(QPen(QColor(theme.FOCUS_RING), 1.5))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(box.adjusted(-1, -1, 1, 1), radius + 1, radius + 1)
         p.setFont(fun.font(14 if self.big else 13))
-        p.setPen(ink)
-        text = box.adjusted(14, 0, -14, 0)
         if self.checked:
-            mark = QPainterPath(QPointF(text.left() + 1, box.center().y()))
-            mark.lineTo(QPointF(text.left() + 4.5, box.center().y() + 3.5))
-            mark.lineTo(QPointF(text.left() + 11, box.center().y() - 3.5))
-            p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(mark)
+            width = p.fontMetrics().horizontalAdvance(self.title) + 16
+            left = box.center().x() - width / 2
+            check_mark(p, QPointF(left + 5, box.center().y()), 10, ink, 1.8)
             p.setPen(ink)
-            p.drawText(text.adjusted(16, 0, 0, 0), Qt.AlignCenter, self.title)
+            p.drawText(QRectF(left + 16, box.top(), width, box.height()), Qt.AlignLeft | Qt.AlignVCenter, self.title)
         else:
-            p.drawText(text, Qt.AlignCenter, self.title)
+            p.setPen(ink)
+            p.drawText(box, Qt.AlignCenter, self.title)
 
 
-CARD_H = 260
-CARD_MIN_W = 290
-PICTURE_H = 100
+CARD_H = 226  # Two rows of three fit the first screen at 1280x800.
+CARD_MIN_W = 240
+PICTURE_H = 76
+TAG_H = 20
+
+
+def fly_in_ms():  # Card to sidebar: long enough to follow, well inside a celebration.
+    return min(theme.MOTION_CELEBRATE, round(2.5 * theme.MOTION_SLOW))
+
+
+def fly_out_ms():
+    return round(1.5 * theme.MOTION_SLOW)
 
 
 class ModuleCard(QWidget):
@@ -740,7 +803,7 @@ class ModuleCard(QWidget):
 
     def tile_rect(self):
         box = self.box()
-        return QRectF(box.left() + 16, box.top() + 8 + PICTURE_H + 16, 36, 36)
+        return QRectF(box.left() + 16, box.top() + 8 + PICTURE_H + 12, 32, 32)
 
     def toggle_text(self):
         if not self.enabled:
@@ -748,10 +811,15 @@ class ModuleCard(QWidget):
         return t("Remove") if self.toggle_hover else t("Added")
 
     def toggle_rect(self):
-        metrics = QFontMetrics(fun.font(13))
-        width = max(metrics.horizontalAdvance(text) for text in (t("Add"), t("Added"), t("Remove"))) + 46
+        """Not added: a secondary "+ Add" button. Added: a green "Added ✓" pill, the same width."""
         tile = self.tile_rect()
-        return QRectF(self.box().right() - 16 - width, tile.center().y() - 16, width, 32)
+        if self.enabled:
+            metrics = QFontMetrics(fun.font(12))
+            width = max(metrics.horizontalAdvance(t("Added")) + 14, metrics.horizontalAdvance(t("Remove"))) + 24
+            return QRectF(self.box().right() - 16 - width, tile.center().y() - 12, width, 24)
+        metrics = QFontMetrics(fun.font(13))
+        width = metrics.horizontalAdvance(t("Add")) + 14 + 6 + 24
+        return QRectF(self.box().right() - 16 - width, tile.center().y() - 15, width, 30)
 
     def toggle_center(self):
         return self.toggle_rect().center()
@@ -767,7 +835,7 @@ class ModuleCard(QWidget):
         self.update()
 
         def go():
-            fun.tween(self, 320, lambda x: (setattr(self, "appear", x), self.update()), curve=QEasingCurve.OutCubic)
+            fun.tween(self, theme.MOTION_SLOW, lambda x: (setattr(self, "appear", x), self.update()), curve=QEasingCurve.OutCubic)
 
         QTimer.singleShot(delay_ms, self, go)  # Tied to the card: a card rebuilt away meanwhile is not touched.
 
@@ -777,14 +845,14 @@ class ModuleCard(QWidget):
             self.check_pop = fun.ease_out_back(min(1.0, x * 1.6), 3)
             self.update()
 
-        fun.tween(self, 560, step, lambda: (setattr(self, "lift", 0.0), self.update()))
+        fun.tween(self, 2 * theme.MOTION_SLOW, step, lambda: (setattr(self, "lift", 0.0), self.update()))
 
     def play_remove(self):
         def step(x):
             self.dip = math.sin(x * math.pi)
             self.update()
 
-        fun.tween(self, 340, step, lambda: (setattr(self, "dip", 0.0), self.update()))
+        fun.tween(self, theme.MOTION_SLOW, step, lambda: (setattr(self, "dip", 0.0), self.update()))
 
     # Events -----------------------------------------------------------------
 
@@ -869,73 +937,58 @@ class ModuleCard(QWidget):
             for spread, alpha in ((2, .22), (5, .12), (9, .06)):
                 p.setBrush(shadow(alpha * min(1.0, height / 3)))
                 p.drawRoundedRect(box.adjusted(-spread / 2, spread + height / 2, spread / 2, spread + height / 2), 14, 14)
+        radius = theme.RADIUS
         p.setPen(Qt.NoPen)
         p.setBrush(mix(theme.CARD, theme.CARD_HOVER, hover))
-        p.drawRoundedRect(box, 12, 12)
+        p.drawRoundedRect(box, radius, radius)
         if theme.is_light() and not self.recommended:
             p.setPen(QPen(QColor(theme.HAIRLINE), 1))  # White on paper needs an edge.
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 12, 12)
+            p.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), radius, radius)
         if self.recommended:
             p.setPen(QPen(tint(theme.ACCENT, .75 + .25 * hover), 1.4))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(box.adjusted(.7, .7, -.7, -.7), 12, 12)
+            p.drawRoundedRect(box.adjusted(.7, .7, -.7, -.7), radius, radius)
         if self.hasFocus() and self.window().isActiveWindow():
-            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.setPen(QPen(QColor(theme.FOCUS_RING), 2))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(box.adjusted(-3, -3, 3, 3), 14, 14)
+            p.drawRoundedRect(box.adjusted(-3, -3, 3, 3), radius + 2, radius + 2)
         self._paint_picture(p, hover)
         self._paint_head(p, hover)
         self._paint_body(p)
 
     def _paint_picture(self, p, hover):
+        """The header drawing, on the same recessed panel for every module."""
         area = self.picture_rect()
         clip = QPainterPath()
-        clip.addRoundedRect(area, 9, 9)
+        clip.addRoundedRect(area, 10, 10)
         p.save()
         p.setClipPath(clip)
-        p.fillRect(area, mix(theme.BG, self.color, .06 + .03 * hover))
+        p.fillRect(area, mix(theme.BG, theme.SUNKEN, .35 + .3 * hover))
         live = self.ticker.timer.isActive()
         phase = (self.ticker.seconds * .45) % 1 if live else 0.0
         painter = PICTURES.get(self.key)
+        r = art_rect(area)
         if painter is not None:
-            painter(p, area, self.color, phase, live)
+            painter(p, r, phase, live)
         else:
-            paint_any(p, area, self.color, phase, live, self.info.get("glyph", "book"))
+            paint_any(p, r, phase, live, self.info.get("glyph", "book"))
         p.restore()
-        if self.recommended:
-            p.setFont(fun.font(11))
-            label = t("Recommended")
-            width = p.fontMetrics().horizontalAdvance(label) + 16
-            pill = QRectF(area.right() - width - 8, area.top() + 8, width, 20)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.ACCENT))
-            p.drawRoundedRect(pill, 10, 10)
-            p.setPen(QColor(theme.ON_ACCENT))
-            p.drawText(pill, Qt.AlignCenter, label)
 
     def _paint_head(self, p, hover):
         tile = self.tile_rect()
         p.setPen(Qt.NoPen)
         p.setBrush(tint(self.color, .16 + .06 * hover))
-        p.drawRoundedRect(tile, 10, 10)
-        p.drawPixmap(QRectF(tile.center().x() - 10, tile.center().y() - 10, 20, 20).toRect(),
-                     glyph_pixmap(self.info.get("glyph", "book"), self.color, 20))
+        p.drawRoundedRect(tile, 9, 9)
+        p.drawPixmap(QRectF(tile.center().x() - 9, tile.center().y() - 9, 18, 18).toRect(),
+                     glyph_pixmap(self.info.get("glyph", "book"), self.color, 18))
         toggle = self.toggle_rect()
-        left = tile.right() + 12
-        room = toggle.left() - 10 - left
+        left = tile.right() + 10
+        room = toggle.left() - 8 - left
         p.setFont(fun.font(15))
         p.setPen(QColor(theme.TEXT))
-        if self.enabled:
-            p.drawText(QRectF(left, tile.top() - 1, room, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(self.title, Qt.ElideRight, int(room)))
-            p.setFont(fun.font(12))
-            p.setPen(QColor(theme.ACCENT))
-            p.drawText(QRectF(left, tile.top() + 19, room, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(t("In your sidebar"), Qt.ElideRight, int(room)))
-        else:
-            p.drawText(QRectF(left, tile.top(), room, tile.height()), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(self.title, Qt.ElideRight, int(room)))
+        p.drawText(QRectF(left, tile.top(), room, tile.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(self.title, Qt.ElideRight, int(room)))
         self._paint_toggle(p, toggle)
 
     def _paint_toggle(self, p, toggle):
@@ -943,99 +996,103 @@ class ModuleCard(QWidget):
         if pressed:
             p.save()
             p.translate(toggle.center())
-            p.scale(.94, .94)
+            p.scale(.95, .95)
             p.translate(-toggle.center())
-        radius = toggle.height() / 2
         text = self.toggle_text()
-        if not self.enabled:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.ACCENT_PRESSED) if pressed else QColor(theme.ACCENT_HOVER) if self.toggle_hover else QColor(theme.ACCENT))
-            p.drawRoundedRect(toggle, radius, radius)
-            ink = QColor(theme.ON_ACCENT)
-            mark = "plus"
-        elif self.toggle_hover:
-            p.setPen(QPen(tint(theme.FUN_RED, .7), 1))
-            p.setBrush(tint(theme.FUN_RED, .22 if pressed else .12))
-            p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), radius, radius)
-            ink = QColor(theme.FUN_RED)
-            mark = None
-        else:
-            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), radius, radius)
-            ink = QColor(theme.TEXT_2)
-            mark = "check"
-        p.setFont(fun.font(13))
-        width = p.fontMetrics().horizontalAdvance(text)
-        icon = 14 if mark else 0
-        start = toggle.center().x() - (width + icon + (6 if mark else 0)) / 2
         y = toggle.center().y()
-        if mark == "plus":
-            p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap))
+        if not self.enabled:
+            # A secondary button: card fill, an outline, square-ish corners.
+            p.setPen(QPen(QColor(theme.HAIRLINE_STRONG if self.toggle_hover else theme.HAIRLINE), 1))
+            p.setBrush(QColor(theme.PRESSED if pressed else theme.CARD_HOVER if self.toggle_hover else theme.CARD))
+            p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), theme.RADIUS_SMALL, theme.RADIUS_SMALL)
+            p.setFont(fun.font(13))
+            width = p.fontMetrics().horizontalAdvance(text)
+            start = toggle.center().x() - (width + 14 + 6) / 2
+            p.setPen(art_pen(theme.TEXT_2, 1.6))
             p.drawLine(QPointF(start + 7, y - 5), QPointF(start + 7, y + 5))
             p.drawLine(QPointF(start + 2, y), QPointF(start + 12, y))
-        text_left = start + icon + 6 if mark == "plus" else start
-        p.setPen(ink)
-        p.drawText(QRectF(text_left, toggle.top(), width + 2, toggle.height()), Qt.AlignLeft | Qt.AlignVCenter, text)
-        if mark == "check":
-            # The check sits after the word, as in "Added ✓", and pops when it arrives.
-            p.save()
-            center = QPointF(text_left + width + 10, y)
-            p.translate(center)
-            p.scale(self.check_pop, self.check_pop)
-            path = QPainterPath(QPointF(-4.5, 0))
-            path.lineTo(QPointF(-1.2, 3.4))
-            path.lineTo(QPointF(4.8, -3.6))
-            p.setPen(QPen(QColor(theme.ACCENT), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(path)
-            p.restore()
+            p.setPen(QColor(theme.TEXT))
+            p.drawText(QRectF(start + 20, toggle.top(), width + 2, toggle.height()), Qt.AlignLeft | Qt.AlignVCenter, text)
+        else:
+            radius = toggle.height() / 2
+            p.setFont(fun.font(12))
+            width = p.fontMetrics().horizontalAdvance(text)
+            if self.toggle_hover:
+                # Under the pointer the pill offers the way back out.
+                p.setPen(QPen(tint(theme.DANGER, .7), 1))
+                p.setBrush(tint(theme.DANGER, .2 if pressed else .1))
+                p.drawRoundedRect(toggle.adjusted(.5, .5, -.5, -.5), radius, radius)
+                p.setPen(QColor(theme.DANGER))
+                p.drawText(toggle, Qt.AlignCenter, text)
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.SELECTED))
+                p.drawRoundedRect(toggle, radius, radius)
+                start = toggle.center().x() - (width + 14) / 2
+                p.setPen(QColor(theme.ACCENT))
+                p.drawText(QRectF(start, toggle.top(), width + 2, toggle.height()), Qt.AlignLeft | Qt.AlignVCenter, text)
+                # The check after the word, as in "Added ✓", pops when it arrives.
+                p.save()
+                p.translate(QPointF(start + width + 9, y))
+                p.scale(self.check_pop, self.check_pop)
+                check_mark(p, QPointF(0, 0), 9, theme.ACCENT, 1.7)
+                p.restore()
         if pressed:
             p.restore()
 
     def _paint_body(self, p):
         box = self.box()
         tile = self.tile_rect()
-        text = QRectF(box.left() + 16, tile.bottom() + 12, box.width() - 32, 40)
+        text = QRectF(box.left() + 16, tile.bottom() + 8, box.width() - 32, 38)
         p.setFont(fun.font(13))
         p.setPen(QColor(theme.TEXT_2))
         metrics = p.fontMetrics()
         for index, line in enumerate(wrapped(self.summary, metrics, text.width(), 2)):
-            p.drawText(QRectF(text.left(), text.top() + index * 20, text.width(), 20), Qt.AlignLeft | Qt.AlignVCenter, line)
-        row = QRectF(box.left() + 16, box.bottom() - 16 - 22, box.width() - 32, 22)
+            p.drawText(QRectF(text.left(), text.top() + index * 19, text.width(), 19), Qt.AlignLeft | Qt.AlignVCenter, line)
+        row = QRectF(box.left() + 16, box.bottom() - 12 - TAG_H, box.width() - 32, TAG_H)
         if self.enabled and self.toggle_hover:
             p.setFont(fun.font(12))
             p.setPen(QColor(theme.TEXT_2))
             p.drawText(row, Qt.AlignLeft | Qt.AlignVCenter, p.fontMetrics().elidedText(
                 t("Removing only hides it from the sidebar. Its data stays."), Qt.ElideRight, int(row.width())))
             return
-        scenarios = [key for key in SCENARIO_KEYS if key in self.info.get("scenarios", ())]
         p.setFont(fun.font(12))
+        metrics = p.fontMetrics()
+        if self.recommended:
+            # "Recommended" sits at the end of the tag row: moss words with a spark, not a tag.
+            label = t("Recommended")
+            width = metrics.horizontalAdvance(label) + 18
+            spot = QRectF(row.right() - width, row.top(), width, row.height())
+            p.drawPixmap(QRectF(spot.left(), spot.center().y() - 7, 14, 14).toRect(), glyph_pixmap("sparkle", theme.ACCENT, 14, 2))
+            p.setPen(QColor(theme.ACCENT))
+            p.drawText(spot.adjusted(18, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, label)
+            row.setRight(spot.left() - 8)
+        scenarios = [key for key in SCENARIO_KEYS if key in self.info.get("scenarios", ())]
         if not scenarios:
             p.setPen(QColor(theme.TEXT_3))
             p.drawText(row, Qt.AlignLeft | Qt.AlignVCenter, t("Useful any term"))
             return
         names = dict(study_kit.SCENARIOS)
         x = row.left()
-        metrics = p.fontMetrics()
         for index, key in enumerate(scenarios):
+            # Tags, not buttons: pills with no outline that never react to the pointer.
             label = t(names[key])
             width = metrics.horizontalAdvance(label) + 16
             left = len(scenarios) - index - 1
-            more = f"+{left}"
-            more_width = metrics.horizontalAdvance(more) + 16 if left else 0
+            more_width = metrics.horizontalAdvance(f"+{left}") + 16 if left else 0
             if x + width + (more_width + 6 if left else 0) > row.right():
                 chip = QRectF(x, row.top(), metrics.horizontalAdvance(f"+{left + 1}") + 16, row.height())
-                p.setPen(QPen(QColor(theme.HAIRLINE_STRONG), 1))
-                p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(chip, 11, 11)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.RAISED))
+                p.drawRoundedRect(chip, row.height() / 2, row.height() / 2)
                 p.setPen(QColor(theme.TEXT_3))
                 p.drawText(chip, Qt.AlignCenter, f"+{left + 1}")
                 break
             chip = QRectF(x, row.top(), width, row.height())
             on = key in self.picked
-            p.setPen(QPen(tint(theme.ACCENT, .7), 1) if on else Qt.NoPen)
-            p.setBrush(tint(theme.ACCENT, .14) if on else QColor(theme.HAIRLINE))
-            p.drawRoundedRect(chip.adjusted(.5, .5, -.5, -.5), 11, 11)
+            p.setPen(QPen(tint(theme.ACCENT, .8), 1) if on else Qt.NoPen)
+            p.setBrush(QColor(theme.RAISED))
+            p.drawRoundedRect(chip.adjusted(.5, .5, -.5, -.5) if on else chip, row.height() / 2, row.height() / 2)
             p.setPen(QColor(theme.ACCENT if on else theme.TEXT_2))
             p.drawText(chip, Qt.AlignCenter, label)
             x += width + 6
@@ -1168,7 +1225,7 @@ class UndoBar(QFrame):
         self.show()
         self.raise_()
         self.place(1.0 if fun.reduced() else 0.0)
-        fun.tween(self, 220, self.place)
+        fun.tween(self, theme.MOTION_BASE, self.place)
         self.timer.start(seconds * 1000)
 
     def place(self, x=1.0):
@@ -1198,8 +1255,8 @@ class GroupSection(QWidget):
         self.key, self.glyph = key, glyph
         self.cards = []
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(12)
+        column.setContentsMargins(0, 4, 0, 0)
+        column.setSpacing(8)
         head = QHBoxLayout()
         head.setSpacing(8)
         self.mark = mark = QLabel()
@@ -1279,12 +1336,12 @@ class LibraryPage(QWidget):
         self.body = body
         column = QVBoxLayout(body)
         column.setContentsMargins(0, 8, 20, 96)
-        column.setSpacing(0)
+        column.setSpacing(16)  # Only between what is shown: a hidden row leaves no gap behind.
 
         # The welcome, for someone whose sidebar has no modules yet.
         self.welcome = QWidget()
         welcome = QVBoxLayout(self.welcome)
-        welcome.setContentsMargins(0, 8, 0, 24)
+        welcome.setContentsMargins(0, 8, 0, 8)
         welcome.setSpacing(8)
         self.headline = QLabel(t("Make the sidebar yours"))
         self._style(self.headline, lambda: f"font-size:26px; color:{theme.TEXT};")
@@ -1295,7 +1352,9 @@ class LibraryPage(QWidget):
         welcome.addWidget(self.lede)
         column.addWidget(self.welcome)
 
-        # "I'm preparing for…", and the search box.
+        # "I'm preparing for…", and the search box, with the filters under them.
+        asking = QVBoxLayout()
+        asking.setSpacing(10)
         ask = QHBoxLayout()
         ask.setSpacing(8)
         self.question = QLabel(t("I'm preparing for…"))
@@ -1314,8 +1373,7 @@ class LibraryPage(QWidget):
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self.apply_filter)
         ask.addWidget(self.search)
-        column.addLayout(ask)
-        column.addSpacing(12)
+        asking.addLayout(ask)
 
         chips = QWidget()
         self.chip_flow = FlowLayout(chips, 8)
@@ -1327,26 +1385,26 @@ class LibraryPage(QWidget):
             chip.toggled.connect(self.pick_scenario)
             self.chip_flow.addWidget(chip)
             self.chips[key] = chip
-        column.addWidget(chips)
-        column.addSpacing(16)
+        asking.addWidget(chips)
+        column.addLayout(asking)
 
-        # The one primary action once something is picked.
+        # What to do once something is picked. A secondary button: this page has no solid one.
         self.advice = QWidget()
         advice = QHBoxLayout(self.advice)
         advice.setContentsMargins(0, 0, 0, 0)
         advice.setSpacing(12)
         self.add_all = QPushButton()
-        self.add_all.setObjectName("primary")
+        self.add_all.setObjectName("libraryAdd")
         self.add_all.setCursor(Qt.PointingHandCursor)
-        self._style(self.add_all, lambda: f"QPushButton#primary {{ border-radius:8px; padding:8px 16px; font-size:14px; }}"
-                                          f"QPushButton#primary:pressed {{ background:{theme.ACCENT_PRESSED}; padding-top:9px; padding-bottom:7px; }}")
+        self._style(self.add_all, lambda: f"QPushButton#libraryAdd {{ font-size:14px; padding:7px 14px; border-color:{theme.HAIRLINE_STRONG}; }}"
+                                          f"QPushButton#libraryAdd:hover {{ background:{theme.CARD_HOVER}; }}"
+                                          f"QPushButton#libraryAdd:pressed {{ background:{theme.PRESSED}; }}")
         self.add_all.clicked.connect(self.add_recommended)
         advice.addWidget(self.add_all)
         self.advice_note = QLabel()
         advice.addWidget(self.advice_note)
         advice.addStretch()
         column.addWidget(self.advice)
-        column.addSpacing(16)
 
         # The once-only offer to start the matching templates.
         self.offer = QFrame()
@@ -1371,7 +1429,6 @@ class LibraryPage(QWidget):
         words.addWidget(self.offer_note)
         offer.addLayout(words, 1)
         self.offer_yes = QPushButton(t("Set them up"))
-        self.offer_yes.setObjectName("primary")
         self.offer_yes.setCursor(Qt.PointingHandCursor)
         self.offer_yes.clicked.connect(self.accept_offer)
         offer.addWidget(self.offer_yes, 0, Qt.AlignVCenter)
@@ -1382,7 +1439,6 @@ class LibraryPage(QWidget):
         offer.addWidget(self.offer_no, 0, Qt.AlignVCenter)
         self.offer.hide()
         column.addWidget(self.offer)
-        column.addSpacing(16)
 
         # The groups.
         self.cards = []
@@ -1401,7 +1457,6 @@ class LibraryPage(QWidget):
                 self.cards.append(card)
             self.sections.append(section)
             column.addWidget(section)
-            column.addSpacing(32)
         self.nothing = QLabel()
         self._style(self.nothing, lambda: f"font-size:14px; color:{theme.TEXT_3};")
         self.nothing.hide()
@@ -1425,7 +1480,7 @@ class LibraryPage(QWidget):
         for widget, make in self._styles:
             widget.setStyleSheet(make())
         self.search_icon.setIcon(QIcon(glyph_pixmap("search", theme.TEXT_3, 16)))
-        self.add_all.setIcon(QIcon(glyph_pixmap("plus", theme.ON_ACCENT, 16, 2)))
+        self.add_all.setIcon(QIcon(glyph_pixmap("plus", theme.TEXT_2, 16, 2)))
         self.spark.setPixmap(glyph_pixmap("sparkle", theme.FUN_GOLD, 20))
         self._tone_note(self.note_tone)
         for section in self.sections:
@@ -1505,7 +1560,7 @@ class LibraryPage(QWidget):
         """Recommended cards nod once, so the eye finds them."""
         for index, card in enumerate(card for card in self.cards if card.recommended and card.isVisible()):
             QTimer.singleShot(index * 50, card, lambda c=card: fun.tween(
-                c, 380, lambda x, c=c: (setattr(c, "lift", math.sin(x * math.pi) * .5), c.update()),
+                c, theme.MOTION_SLOW, lambda x, c=c: (setattr(c, "lift", math.sin(x * math.pi) * .5), c.update()),
                 lambda c=c: (setattr(c, "lift", 0.0), c.update())))
 
     # Toggling ----------------------------------------------------------------
@@ -1543,7 +1598,7 @@ class LibraryPage(QWidget):
                 fun.float_text(card, "+1", at=card.toggle_center() - QPointF(0, 14), color=theme.ACCENT, size=18)
                 self._fly(card, inward=True)
 
-        QTimer.singleShot(0, launch)
+        QTimer.singleShot(0, card, launch)
 
     def remove_module(self, key, card=None):
         if key not in self.enabled:
@@ -1601,11 +1656,11 @@ class LibraryPage(QWidget):
         if inward:
             source = self._card_rect(card)
             flyer = Flyer(window, lambda: source, lambda: self._sidebar_rect(card.key), card.key, info.get("glyph", "book"), card.title)
-            flyer.run(720)
+            flyer.run(fly_in_ms())
         else:
             origin = start if start is not None else self._sidebar_rect(card.key)
             flyer = Flyer(window, lambda: origin, lambda: self._card_rect(card), card.key, info.get("glyph", "book"), card.title, inward=False)
-            flyer.run(420)
+            flyer.run(fly_out_ms())
 
     # Scenarios -----------------------------------------------------------------
 
@@ -1686,8 +1741,10 @@ class LibraryPage(QWidget):
     def visible_cards(self):
         return [card for card in self.cards if getattr(card, "_wanted", True)]
 
-    def _columns_for(self, width):
-        return max(1, min(3, (width + 16) // (CARD_MIN_W + 16 + 40)))
+    @staticmethod
+    def _columns_for(width):
+        """Three across from the window's smallest width with the sidebar open (about 800 px here), two below."""
+        return 3 if width >= 3 * CARD_MIN_W + 2 * 16 + 28 else 2 if width >= 2 * CARD_MIN_W + 16 else 1
 
     def eventFilter(self, watched, event):
         if watched is self.scroll.viewport() and event.type() == event.Type.Resize:
