@@ -36,6 +36,12 @@ def demo_copy(target):
     return folder
 
 
+def near(one, other, slack=4):
+    """Two colours within a few steps of each other, as antialiased strokes come out."""
+    channels = lambda value: [int(value.lstrip("#")[index:index + 2], 16) for index in (0, 2, 4)]
+    return bool(one) and all(abs(a - b) <= slack for a, b in zip(channels(one), channels(other)))
+
+
 def by_name(core):
     return {row["name"]: row for row in core.search(limit=500)}
 
@@ -124,10 +130,10 @@ class TemplateTests(ArchiveFixture):
         list_id = logic.create_list(self.core, "job_kit")
         state = logic.get_list(self.core, list_id)
         resume = state["items"][0]["id"]
-        self.assertTrue(logic.assign(self.core, resume, self.files["简历-字节.pdf"]["id"]))
-        self.assertTrue(logic.assign(self.core, resume, self.files["简历_英文.pdf"]["id"]))
-        self.assertFalse(logic.assign(self.core, resume, self.files["简历_英文.pdf"]["id"]), "already there")
-        self.assertFalse(logic.assign(self.core, resume, 999999), "not in the archive")
+        self.assertTrue(logic.assign_item(self.core, resume, self.files["简历-字节.pdf"]["id"]))
+        self.assertTrue(logic.assign_item(self.core, resume, self.files["简历_英文.pdf"]["id"]))
+        self.assertFalse(logic.assign_item(self.core, resume, self.files["简历_英文.pdf"]["id"]), "already there")
+        self.assertFalse(logic.assign_item(self.core, resume, 999999), "not in the archive")
         summary = next(entry for entry in logic.lists(self.core) if entry["id"] == list_id)
         self.assertEqual((summary["done"], summary["total"]), (1, 8))
         logic.delete_list(self.core, list_id)
@@ -480,6 +486,102 @@ class TemplateFileTests(ArchiveFixture):
             self.assertIn(message, WORDS)
 
 
+class OtherAppsTests(ArchiveFixture):
+    """Markdown for note apps, and the plain functions AI tools call."""
+
+    def civil(self):
+        list_id = logic.create_list(self.core, "civil_review", deadline="2026-12-26")
+        state = logic.get_list(self.core, list_id)
+        by_label = {item["label"]: item for item in state["items"]}
+        logic.assign_item(self.core, by_label["ID card, both sides"]["id"], self.files["身份证正面.jpg"]["id"])
+        logic.assign_item(self.core, by_label["CHSI record / online verification report"]["id"], self.files["学信网学历电子注册备案表.pdf"]["id"])
+        logic.assign_item(self.core, by_label["Transcript (stamped)"]["id"], self.files["本科成绩单_盖章.pdf"]["id"])
+        return list_id
+
+    def test_markdown_task_list(self):
+        state = logic.get_list(self.core, self.civil())
+        text = logic.markdown(state, WORDS.get, TODAY)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "# 考公资格复审")
+        self.assertIn("- 截止：2026-12-26（还有 27 天）", lines)
+        self.assertIn("- 进度：已备齐 3 / 8", lines)
+        self.assertIn("- [x] 身份证正反面 — 身份证正面.jpg", lines)
+        self.assertIn("- [x] 学信网备案表/学籍在线验证报告 — 学信网学历电子注册备案表.pdf"
+                      "（要求：确认交材料当天仍在有效期内；有效期至 2026-12-20；截止前会过期）", lines)
+        self.assertIn("- [x] 本科成绩单（盖章） — 本科成绩单\\_盖章.pdf（要求：教务处盖章）", lines)
+        self.assertIn("- [ ] 在读证明 — 还差（要求：一般要近 3 个月内开具）", lines)
+        self.assertIn("- [ ] 准考证 — 还差", lines)
+        self.assertEqual(sum(line.startswith("- [") for line in lines), 8)
+        english = logic.markdown(state, lambda text: text, TODAY)
+        self.assertIn("- Deadline: 2026-12-26 (27 days left)", english)
+        self.assertIn("- [ ] Admission ticket — still missing", english)
+
+    def test_markdown_escaping(self):
+        list_id = logic.create_list(self.core, "blank", title="#1 [重要] *面试* 材料")
+        logic.add_item(self.core, list_id, "1. 简历 | 中英文 <PDF>", note="`最新` 版\n两页以内")
+        state = logic.get_list(self.core, list_id)
+        state["items"][0]["files"] = [{"id": 1, "name": "简历_v2 [final].pdf", "text": ""}]
+        lines = logic.markdown(state, WORDS.get, TODAY).splitlines()
+        self.assertEqual(lines[0], r"# \#1 \[重要\] \*面试\* 材料")
+        self.assertEqual(lines[2], "- 进度：已备齐 0 / 1")
+        self.assertEqual(lines[4], r"- [x] 1\. 简历 \| 中英文 \<PDF\> — 简历\_v2 \[final\].pdf（要求：\`最新\` 版 两页以内）")
+        self.assertNotIn("截止", "\n".join(lines))
+
+    def test_markdown_export_never_overwrites(self):
+        state = logic.get_list(self.core, self.civil())
+        with tempfile.TemporaryDirectory() as folder:
+            first = logic.export_markdown(state, folder, WORDS.get, TODAY)
+            second = logic.export_markdown(state, folder, WORDS.get, TODAY)
+            self.assertEqual((first.name, second.name), ("考公资格复审.md", "考公资格复审 (2).md"))
+            self.assertEqual(first.read_text(encoding="utf-8"), logic.markdown(state, WORDS.get, TODAY))
+
+    def test_status_for_ai_tools(self):
+        list_id = self.civil()
+        found = logic.status(self.core, TODAY, WORDS.get)
+        self.assertEqual(len(found), 1)
+        entry = found[0]
+        self.assertEqual((entry["id"], entry["name"], entry["deadline"], entry["days_left"]), (list_id, "考公资格复审", "2026-12-26", 27))
+        self.assertEqual((entry["ready"], entry["total"]), (3, 8))
+        self.assertEqual(entry["missing"], ["准考证", "证件照", "在读证明", "四六级成绩单", "报名登记表"])
+        self.assertEqual(entry["expiring"], [{"label": "学信网备案表/学籍在线验证报告", "date": "2026-12-20",
+                                              "file": "学信网学历电子注册备案表.pdf",
+                                              "file_id": self.files["学信网学历电子注册备案表.pdf"]["id"], "expired": False}])
+        import json
+        json.dumps(found, ensure_ascii=False)  # Plain data, ready for an MCP reply.
+        self.assertEqual(logic.status(self.core, dt.date(2027, 1, 1), WORDS.get)[0]["expiring"][0]["expired"], True)
+        english = logic.status(self.core, TODAY, lambda text: text)[0]
+        self.assertEqual(english["missing"][0], "Admission ticket")
+
+    def test_assign_by_label_number_or_id(self):
+        list_id = self.civil()
+        photo = self.files["证件照_蓝底.jpg"]["id"]
+        done = logic.assign(self.core, list_id, "证件照", photo, WORDS.get)
+        self.assertEqual((done["label"], done["added"], done["ready"], done["total"]), ("证件照", True, 4, 8))
+        self.assertFalse(logic.assign(self.core, list_id, "ID photo", photo, WORDS.get)["added"], "English label, already there")
+        enrol = self.files["在读证明.pdf"]["id"]
+        self.assertEqual(logic.assign(self.core, list_id, 5, enrol, WORDS.get)["label"], "在读证明", "item number 5")
+        item_id = logic.get_list(self.core, list_id)["items"][6]["id"]
+        self.assertEqual(logic.assign(self.core, list_id, item_id, self.files["大学英语四六级成绩单.pdf"]["id"], WORDS.get)["label"], "四六级成绩单")
+        self.assertEqual(logic.assign(self.core, list_id, "报名登记", self.files["简历终版.pdf"]["id"], WORDS.get)["label"], "报名登记表")
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, 999, "证件照", photo)
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, list_id, "毕业证", photo, WORDS.get)
+        with self.assertRaises(LookupError):
+            logic.assign(self.core, list_id, "证件照", 999999, WORDS.get)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, list_id, "", photo)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, "one", "证件照", photo)
+        with self.assertRaises(ValueError):
+            logic.assign(self.core, list_id, "成绩单", photo, WORDS.get)  # The transcript and the CET report both say it.
+        self.assertEqual(logic.status(self.core, TODAY, WORDS.get)[0]["missing"], ["准考证"])
+
+    def test_markdown_words_have_chinese(self):
+        for text in logic.MARKDOWN_WORDS:
+            self.assertIn(text, WORDS)
+
+
 class ExpiryTests(unittest.TestCase):
     def test_validity_dates_in_many_formats(self):
         cases = {
@@ -646,7 +748,7 @@ class PageTests(unittest.TestCase):
         self.window.show()
         self.app.processEvents()
         self.window.roo_say = MagicMock()
-        self.window.select_place("study:checklist")
+        self.window.open_module("checklist")
         self.page = self.window.study_pages["checklist"]
         self.page.fixed_today = TODAY
         self.app.processEvents()
@@ -699,7 +801,8 @@ class PageTests(unittest.TestCase):
         self.assertTrue(id_cell.stamp_shown, "the stamp stays after it lands")
         self.assertEqual(len(self.live(id_cell, page_checklist.FileChip)), 1)
         self.assertEqual(self.page.card.slots.slots[0], (1, True))
-        self.assertIn("还差 7 份", self.page.card.progress.text())
+        self.assertEqual(self.page.card.progress.text(), "已备齐 1 / 8")
+        self.assertEqual(self.page.card.progress.toolTip(), "还差 7 份")
 
         self.page.set_deadline(dt.date(2026, 12, 26))
         self.assertIn("12 月 26 日截止", self.page.card.deadline.text().replace(" 截止", "截止"))
@@ -710,7 +813,11 @@ class PageTests(unittest.TestCase):
         self.assertEqual(tags[0].level, "warn")
         self.assertIn("比截止日早 6 天", tags[0].text)
         self.assertTrue(self.page.card.warning.isVisible())
-        self.assertIn("学信网备案表", self.page.card.warning.text())
+        hints = self.page.card.hints
+        self.assertEqual(len(hints), 1)
+        self.assertEqual((hints[0].pill.text(), hints[0].level), ("截止前会过期", "warn"))
+        self.assertIn("学信网备案表", hints[0].sentence.text())
+        self.assertIn("交之前记得重新开一份", hints[0].sentence.text())
 
         # Unassigning brings the suggestions back; dismissing hides one.
         chsi = self.cell("CHSI record / online verification report")
@@ -749,8 +856,7 @@ class PageTests(unittest.TestCase):
         self.app.clipboard().clear()  # A clipboard still holding files at exit can crash the offscreen platform.
 
         out = self.base / "handed-in"
-        self.page.card.prefix.setText("张三")
-        written = self.page.export(str(out))
+        written = self.page.export(str(out), prefix="张三")
         self.assertEqual(sorted(path.name for path in written), [
             "张三_01_身份证正反面.jpg", "张三_02_证件照.jpg", "张三_03_学信网备案表-学籍在线验证报告.pdf",
             "张三_04_在读证明.pdf", "张三_05_本科成绩单（盖章）.pdf", "张三_06_四六级成绩单.pdf"])
@@ -901,6 +1007,181 @@ class PageTests(unittest.TestCase):
         with patch.object(self.page, "edit_template"):
             ref = saved(self.page)
         self.assertEqual(logic.get_template(self.window.core, ref)["name"], "某省考 2027 复审 (2)")
+
+    def test_waiting_slots_stand_out_and_done_ones_step_back(self):
+        import theme
+        import page_checklist
+        from PySide6.QtWidgets import QPushButton
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+            else:
+                self.window.config["appearance"] = saved
+            self.window.save_config()
+
+        self.addCleanup(restore)
+        import fun
+        fun.set_reduced(True)  # No fade-in, so the picture is the slot itself.
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        for mode, palette in (("light", theme.LIGHT), ("dark", theme.DARK)):
+            self.window.set_appearance(mode)
+            self.app.processEvents()
+            done, waiting = self.cell("ID card, both sides"), self.cell("Admission ticket")
+            for cell, wanted in ((done, page_checklist.done_fill()), (waiting, page_checklist.todo_fill())):
+                picture = cell.grab().toImage()
+                with self.subTest(mode=mode, filled=bool(cell.item["files"])):
+                    got = picture.pixelColor(picture.width() // 2, picture.height() - 10).name()
+                    self.assertTrue(near(got, wanted), (got, wanted))
+            self.assertEqual(page_checklist.todo_fill(), palette["CARD"] if mode == "light" else palette["RAISED_HOVER"])
+            self.assertEqual(page_checklist.done_fill(), palette["BG"] if mode == "light" else palette["CARD"])
+        # A waiting slot offers a real button to go and find its file.
+        self.assertEqual(self.cell("Admission ticket").find.objectName(), "button")
+        # The whole card has one primary button: copying what is ready.
+        primaries = [button for button in self.page.card.findChildren(QPushButton)
+                     if button.objectName() == "primary" and button.isVisibleTo(self.page.card)]
+        self.assertEqual(primaries, [self.page.card.copy])
+        # The header's progress is one segment per item, not a second row of numbers.
+        self.assertEqual(len(self.page.card.slots.slots), 8)
+        self.assertIsInstance(self.page.card.slots, page_checklist.SegmentBar)
+        self.assertNotIn("01", self.page.card.progress.text())
+
+    def test_a_filled_slot_keeps_open_on_the_chip_and_the_rest_in_its_menu(self):
+        import page_checklist
+        from PySide6.QtWidgets import QPushButton
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        cell = self.cell("ID card, both sides")
+        chip = [chip for chip in self.live(cell, page_checklist.FileChip) if not chip.isHidden()][0]
+        self.assertEqual([button.text() for button in chip.findChildren(QPushButton)], ["打开"])
+        self.window.open_file = MagicMock()
+        chip.open.click()
+        self.window.open_file.assert_called_once_with(cell.item["files"][0]["id"])
+        menu = cell.build_menu()
+        texts = [action.text() for action in menu.actions()]
+        self.assertIn("显示位置", texts)
+        self.assertIn("从这一项移除", texts)
+        file_id = cell.item["files"][0]["id"]
+        self.window.reveal_file = MagicMock()
+        next(action for action in menu.actions() if action.text() == "显示位置").trigger()
+        self.window.reveal_file.assert_called_once_with(file_id)
+        next(action for action in menu.actions() if action.text() == "从这一项移除").trigger()
+        menu.deleteLater()
+        self.assertEqual(self.cell("ID card, both sides").item["files"], [])
+        # With two files in one slot, each gets its own submenu under its name.
+        self.page.use_suggestion(0)
+        cell = self.cell("ID card, both sides")
+        other = next(row for row in self.page.core.search(limit=500) if row["name"] == "证件照_蓝底.jpg")
+        self.page.assign(cell.item["id"], other["id"])
+        menu = self.cell("ID card, both sides").build_menu()
+        self.assertEqual([action.menu().title() for action in menu.actions() if action.menu()], ["身份证正面.jpg", "证件照_蓝底.jpg"])
+        menu.deleteLater()
+
+    def test_the_name_prefix_is_asked_for_when_exporting(self):
+        import page_checklist
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        self.assertFalse(hasattr(self.page.card, "prefix"), "the prefix field lives in the export dialog")
+        out = self.base / "exported"
+
+        def fill():
+            dialog = self.page.export_dialog
+            self.assertEqual(dialog.field.text(), "")
+            dialog.field.setText("李四")
+            self.assertIn("李四_01_身份证正反面.jpg", dialog.example.text())
+            dialog.go.click()
+
+        self.later(fill)
+        with patch.object(page_checklist.QFileDialog, "getExistingDirectory", return_value=str(out)) as chosen:
+            written = self.page.export()
+        chosen.assert_called_once()
+        self.assertEqual([path.name for path in written], ["李四_01_身份证正反面.jpg"])
+        self.assertEqual(self.page.state["prefix"], "李四")
+        self.assertIsNone(self.page.export_dialog)
+
+        def check_and_cancel():
+            self.assertEqual(self.page.export_dialog.field.text(), "李四", "the prefix is remembered for next time")
+            self.page.export_dialog.reject()
+
+        self.later(check_and_cancel)
+        with patch.object(page_checklist.QFileDialog, "getExistingDirectory") as chosen:
+            self.assertIsNone(self.page.export())
+        chosen.assert_not_called()
+
+    def test_markdown_copy_and_export(self):
+        self.page.new_list("civil_review")
+        self.page.set_deadline(dt.date(2026, 12, 26))
+        self.page.use_suggestion(0)
+        text = self.page.copy_markdown()
+        self.assertEqual(self.app.clipboard().text(), text)
+        self.assertTrue(text.startswith("# 考公资格复审\n"))
+        self.assertIn("- [x] 身份证正反面 — 身份证正面.jpg", text)
+        self.app.clipboard().clear()
+        out = self.base / "notes"
+        first = self.page.export_markdown(str(out))
+        second = self.page.export_markdown(str(out))
+        self.assertEqual((first.name, second.name), ("考公资格复审.md", "考公资格复审 (2).md"))
+        self.assertEqual(first.read_text(encoding="utf-8"), text)
+
+    def test_the_page_follows_a_switch_to_light_and_back(self):
+        import theme
+        import page_checklist
+        saved = self.window.config.get("appearance")
+
+        def restore():
+            theme.use("dark")
+            if saved is None:
+                self.window.config.pop("appearance", None)
+            else:
+                self.window.config["appearance"] = saved
+            self.window.save_config()
+
+        self.addCleanup(restore)
+        self.window.set_appearance("dark")
+        self.page.new_list("civil_review")
+        self.page.use_suggestion(0)
+        self.app.processEvents()
+
+        def looks():
+            cell = self.cell("ID card, both sides")
+            chip = [chip for chip in self.live(cell, page_checklist.FileChip) if not chip.isHidden()][0]
+            icon = self.page.card.export.icon().pixmap(16, 16).toImage()
+            inked = [icon.pixelColor(x, y) for x in range(icon.width()) for y in range(icon.height()) if icon.pixelColor(x, y).alpha() > 200]
+            return cell.title.styleSheet(), chip.name.styleSheet(), self.page.card.kicker.styleSheet(), inked[0].name() if inked else ""
+
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.DARK["TEXT"], title)
+        self.assertIn(theme.DARK["TEXT"], name)
+        self.window.set_appearance("light")
+        self.app.processEvents()
+        self.assertTrue(theme.is_light())
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.LIGHT["TEXT"], title, "cell titles must not stay pale on paper")
+        self.assertIn(theme.LIGHT["TEXT"], name)
+        self.assertIn(theme.LIGHT["TEXT_3"], kicker)
+        self.assertTrue(near(ink, theme.LIGHT["TEXT_2"]), ink)
+        self.assertEqual(page_checklist.card_fill(), theme.LIGHT["CARD"])
+        self.assertEqual(page_checklist.ink(40).name().upper(), theme.LIGHT["FUN_RED"].upper())
+        editor = page_checklist.TemplateEditor(self.page, logic.get_template(self.window.core, "civil_review"))
+        self.assertIn(theme.LIGHT["RAISED"], editor.styleSheet())
+        editor.deleteLater()
+        self.window.set_appearance("dark")
+        self.app.processEvents()
+        title, name, kicker, ink = looks()
+        self.assertIn(theme.DARK["TEXT"], title)
+        self.assertTrue(near(ink, theme.DARK["TEXT_2"]), ink)
+
+    def test_light_colours_read_on_paper(self):
+        import theme
+        light = theme.LIGHT
+        for color, ground, least in ((light["WARNING"], light["RAISED"], 4.5), (light["WARNING"], light["CARD"], 4.5),
+                                     (light["TEXT_3"], light["RAISED"], 4.5), (light["FUN_RED"], light["RAISED"], 3),
+                                     (light["FUN_GOLD"], light["CARD"], 3), (light["ACCENT"], light["CARD"], 4.5)):
+            with self.subTest(color=color, ground=ground):
+                self.assertGreaterEqual(theme.contrast(color, ground), least)
 
     def test_lists_live_in_the_rail_and_survive_a_new_window(self):
         first = self.page.new_list("job_kit")

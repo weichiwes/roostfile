@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>上岸线路图 · 空状态</title>
+<link rel="stylesheet" href="roost.css">
+<style>
+.cols { display: grid; grid-template-columns: 1fr 308px; gap: 24px; flex: 1; min-height: 0; padding-bottom: 32px; }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px 32px 24px; border-style: dashed; background: transparent; box-shadow: none; }
+.empty svg.art { width: 520px; height: 112px; margin-bottom: 12px; }
+.empty p { color: var(--text-2); margin: 6px 0 20px; }
+.opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; margin-bottom: 20px; }
+.opt { background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow-1); position: relative; }
+.opt .ln { display: flex; align-items: center; height: 14px; margin-bottom: 8px; color: var(--lc); }
+.opt .ln::before { content: ""; flex: 1; height: 3px; border-radius: 2px; background: currentColor; }
+.opt .ln i { width: 9px; height: 9px; border-radius: 50%; background: var(--card); border: 2.5px solid currentColor; position: absolute; top: 14.5px; }
+.opt b { display: block; }
+.opt.on { border: 2px solid var(--accent); padding: 11px 13px; background: var(--accent-soft); }
+.opt.on .ln i { background: var(--accent-soft); top: 13.5px; }
+.opt .radio { position: absolute; right: 12px; top: 36px; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--hairline-strong); display: grid; place-items: center; }
+.opt.on .radio { border: 0; background: var(--accent); color: var(--on-accent); }
+.opt.on .radio svg { width: 12px; height: 12px; stroke-width: 2.4; }
+.found { font-size: 12px; line-height: 16px; color: var(--accent); font-weight: 700; }
+.acts { display: flex; gap: 8px; align-items: center; }
+.sideP h2 { margin-bottom: 4px; }
+.sideP > .t-cap { margin-bottom: 12px; display: block; }
+.sug { display: flex; gap: 12px; padding: 12px; border-radius: 12px; margin-bottom: 8px; align-items: flex-start; }
+.date { width: 44px; border-radius: 9px; overflow: hidden; text-align: center; background: var(--raised); flex: none; }
+.date small { display: block; font-size: 11px; line-height: 16px; background: var(--signal-solid); color: var(--on-signal); font-weight: 700; }
+.date b { display: block; font-size: 18px; line-height: 28px; }
+.sug .grow { flex: 1; min-width: 0; }
+.sug .src { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sug .acts { margin-top: 8px; }
+</style></head>
+<body data-page="timeline">
+<aside class="side"></aside>
+<main class="main">
+  <div class="top"></div>
+  <div class="page">
+    <div class="head">
+      <h1 class="t-page">上岸线路图</h1>
+      <span class="sub">把每场考试和申请画成一条线，随时看下一站还有几天</span>
+      <span class="sp"></span>
+      <div class="btn ghost sm"><i data-i="file"></i>导入模板</div>
+    </div>
+    <div class="cols">
+      <section class="card empty">
+        <svg class="art" viewBox="0 0 520 112" fill="none" stroke-linecap="round">
+          <path d="M150 78c40 0 40-44 80-44h274" stroke="var(--hairline-strong)" stroke-width="3" stroke-dasharray="2 9" opacity=".7"/>
+          <path d="M16 78H330c36 0 36 22 72 22h102" stroke="var(--accent)" stroke-width="4"/>
+          <g fill="var(--bg)" stroke="var(--accent)" stroke-width="3"><circle cx="40" cy="78" r="6" fill="var(--accent)"/><circle cx="130" cy="78" r="6" fill="var(--accent)"/><circle cx="310" cy="78" r="6"/><circle cx="420" cy="100" r="6"/><circle cx="496" cy="100" r="6"/></g>
+          <g><circle cx="220" cy="78" r="13" fill="var(--signal-soft)"/><circle cx="220" cy="78" r="7" fill="var(--signal-solid)"/></g>
+          <g fill="var(--bg)" stroke="var(--hairline-strong)" stroke-width="2.5" opacity=".8"><circle cx="270" cy="34" r="5"/><circle cx="380" cy="34" r="5"/><circle cx="480" cy="34" r="5"/></g>
+          <rect x="188" y="34" width="64" height="24" rx="12" fill="var(--signal-solid)"/>
+          <text x="220" y="51" text-anchor="middle" font-size="13" font-weight="700" fill="var(--on-signal)" font-family="Noto Sans CJK SC">18 天</text>
+          <g font-size="11" fill="var(--text-3)" font-family="Noto Sans CJK SC" text-anchor="middle"><text x="40" y="100">报名</text><text x="130" y="100">确认</text><text x="220" y="106">初试</text><text x="310" y="100">出分</text></g>
+        </svg>
+        <h2 class="t-hero">你在准备哪一场？</h2>
+        <p>选一个，就画出一条带常见站点的线路。日期都能再改，也可以多选。</p>
+        <div class="opts">
+          <div class="opt on" style="--lc:var(--accent)"><div class="ln"><i style="left:34%"></i><i style="left:62%"></i></div><b>考研</b><span class="found">已从资料里找到初试日期</span><span class="radio"><i data-i="check"></i></span></div>
+          <div class="opt" style="--lc:var(--fun-sky)"><div class="ln"><i style="left:30%"></i><i style="left:70%"></i></div><b>四六级</b><span class="found">已找到笔试日期</span><span class="radio"></span></div>
+          <div class="opt" style="--lc:var(--fun-violet)"><div class="ln"><i style="left:40%"></i><i style="left:66%"></i></div><b>考公 / 考编</b><span class="t-cap">报名 · 笔试 · 面试</span><span class="radio"></span></div>
+          <div class="opt" style="--lc:var(--fun-gold)"><div class="ln"><i style="left:36%"></i><i style="left:58%"></i></div><b>期中期末</b><span class="t-cap">一门课一站</span><span class="radio"></span></div>
+          <div class="opt" style="--lc:var(--fun-pink)"><div class="ln"><i style="left:28%"></i><i style="left:64%"></i></div><b>求职</b><span class="t-cap">网申 · 笔试 · 面试 · offer</span><span class="radio"></span></div>
+          <div class="opt" style="--lc:var(--fun-red)"><div class="ln"><i style="left:38%"></i><i style="left:72%"></i></div><b>毕业论文</b><span class="t-cap">开题 · 初稿 · 查重 · 答辩</span><span class="radio"></span></div>
+        </div>
+        <div class="acts">
+          <div class="btn primary"><i data-i="route"></i>画出考研线路</div>
+          <div class="btn ghost">从一条空白线路开始</div>
+        </div>
+      </section>
+
+      <aside class="sideP">
+        <h2 class="t-title">资料里找到 3 个日期</h2>
+        <span class="t-cap">点“加入”才会放上线路，不会自动改动。</span>
+        <div class="card sug"><div class="date"><small>12 月</small><b>12</b></div>
+          <div class="grow"><b>四六级笔试</b><div class="t-cap src">来自《2026年12月四六级考试报名通知》</div>
+            <div class="acts"><div class="btn secondary sm">加入四六级线</div><div class="btn ghost sm">忽略</div></div></div></div>
+        <div class="card sug"><div class="date"><small>12 月</small><b>19</b></div>
+          <div class="grow"><b>考研初试 · 19 – 20 日</b><div class="t-cap src">来自《北京某大学2027年硕士研究生招生简章》</div>
+            <div class="acts"><div class="btn secondary sm">加入考研线</div><div class="btn ghost sm">忽略</div></div></div></div>
+        <div class="card sug"><div class="date"><small>12 月</small><b>20</b></div>
+          <div class="grow"><b>学信网报告到期</b><div class="t-cap src">来自《学信网学历电子注册备案表》</div>
+            <div class="acts"><div class="btn secondary sm">选一条线加入</div><div class="btn ghost sm">忽略</div></div></div></div>
+      </aside>
+    </div>
+  </div>
+</main>
+<script src="shell.js"></script>
+</body></html>

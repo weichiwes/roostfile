@@ -173,14 +173,23 @@ def _normal(value: Any) -> str:
     return unicodedata.normalize("NFKC", str(value or "")).casefold()
 
 
+# The zone a time without one is read in: None is this computer's own, which is what
+# "today" means to the person using it. Tests set a fixed zone; the system's is never changed.
+CLIENT_ZONE: dt.tzinfo | None = None
+
+
+def _local(naive: dt.datetime) -> dt.datetime:
+    return naive.astimezone() if CLIENT_ZONE is None else naive.replace(tzinfo=CLIENT_ZONE)
+
+
 def _now(value: dt.datetime | dt.date | float | None = None) -> dt.datetime:
     if value is None:
-        return dt.datetime.now().astimezone()
+        return dt.datetime.now(CLIENT_ZONE).astimezone(CLIENT_ZONE)
     if isinstance(value, dt.datetime):
-        return value.astimezone() if value.tzinfo is None else value
+        return _local(value) if value.tzinfo is None else value
     if isinstance(value, dt.date):
-        return dt.datetime.combine(value, dt.time()).astimezone()
-    return dt.datetime.fromtimestamp(float(value)).astimezone()
+        return _local(dt.datetime.combine(value, dt.time()))
+    return dt.datetime.fromtimestamp(float(value), CLIENT_ZONE).astimezone(CLIENT_ZONE)
 
 
 def _calendar_start(current: dt.datetime) -> dt.datetime:

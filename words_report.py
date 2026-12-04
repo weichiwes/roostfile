@@ -89,6 +89,9 @@ WORDS = {
     "Show file names in the picture": "在图片里显示文件名",
     "Off by default: the picture shows numbers and badges only.": "默认不勾选：图片里只有数字和称号。",
     "Save as a long picture": "导出长图",
+    "Save as a long picture…": "导出长图…",
+    "One tall picture of this report, sized for a phone, to share with friends.": "把这份年报存成一张手机尺寸的长图，方便发给朋友。",
+    "Choose a folder and save": "选位置并导出",
     "Choose where to save the picture": "选择长图保存位置",
     "Saved {name} in {folder}": "已保存 {name}，在 {folder}",
     "Picture saved": "已保存",
@@ -120,4 +123,5 @@ WORDS = {
     "{name} is {size}": "「{name}」有 {size}",
     "Calm archivist": "佛系存档人",
     "No hoarding, no all-nighters, no copies": "不囤、不熬夜、不重复",
+    "What kinds of files": "都是些什么文件",
 }

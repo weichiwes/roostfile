@@ -103,6 +103,19 @@ class ArchiveTextTests(Scratch):
         info.filename = "already.pdf"
         self.assertEqual(_zip_name(info), "already.pdf")
 
+    def test_look_alike_radicals_from_pdfs_are_searchable(self):
+        """PDF text often has the radicals ⻚ and ⽂ where 页 and 文 were meant."""
+        from core import _clean_text, _normal
+        self.assertEqual(_clean_text("3.2 \u2eda表与地址变换，此\u2f42件"), "3.2 页表与地址变换，此文件")
+        self.assertEqual(_normal("\u2eda表"), "页表")
+        source = self.root / "pdfs"
+        source.mkdir()
+        (source / "lecture.txt").write_text("多级\u2eda表可以减少内存", encoding="utf-8")
+        core = ArchiveCore(self.root / "data")
+        core.add_source(source)
+        core.scan_all()
+        self.assertEqual(core.search_page("页表")["total"], 1)
+
     def test_damaged_archive_is_an_error_not_a_crash(self):
         path = self.root / "broken.zip"
         path.write_bytes(b"PK\x03\x04 not really")
@@ -234,7 +247,9 @@ class PackageTests(unittest.TestCase):
         import package_windows
         packaged = set(package_windows.APP_FILES + package_windows.STUDY_FILES())
         local = {path.stem for path in ROOT.glob("*.py")}
-        needed, waiting = set(), ["desktop_app", "mcp_server"]
+        from study_kit import PAGES as MODULE_KEYS
+        needed, waiting = set(), ["desktop_app", "mcp_server", *(name for key in MODULE_KEYS for name in (f"page_{key}", f"study_{key}")
+                                                              if (ROOT / f"{name}.py").exists())]
         while waiting:
             name = waiting.pop()
             if name in needed:
@@ -249,6 +264,7 @@ class PackageTests(unittest.TestCase):
         from core import STUDY_MODULES
         from study_kit import PAGES
         needed |= set(STUDY_MODULES) | {f"page_{key}" for key in PAGES} | {f"words_{key}" for key in PAGES}
+        needed = {name for name in needed if (ROOT / f"{name}.py").exists()}  # A module not written yet is not needed.
         self.assertEqual(sorted(f"{name}.py" for name in needed if f"{name}.py" not in packaged), [])
 
 if __name__ == "__main__":
