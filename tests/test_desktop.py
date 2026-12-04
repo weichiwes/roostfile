@@ -2939,6 +2939,29 @@ class ShellThemeTests(ShellTests):
         self.assertEqual(roo.pos(), corner)
         roo.pressed_at = None
 
+    def test_roo_measures_the_buttons_where_the_window_was_put_not_where_its_native_window_was(self):
+        """The Windows check moves a window that is never shown; its native window stays where Windows made it.
+
+        mapToGlobal follows the native window once it has reported back, so on the 4070 the buttons looked
+        hundreds of pixels away from Roo: covered_before was false and every 'clear' passed without her moving.
+        """
+        if ui.QGuiApplication.platformName() != "offscreen":
+            self.skipTest("needs a native window that reports back, then a move that is not shown")
+        window = self.window
+        window.hide()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, False)
+        window.setGeometry(300, 200, 1100, 700)
+        window.show()  # The native window reports its spot, as Windows does when it creates one.
+        self.app.processEvents()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        window.select_place("all")
+        window.setGeometry(0, 0, 1920, 1040)
+        self.app.processEvents()
+        placed = window.geometry().topLeft() + window.deck_open.mapTo(window, QPoint(0, 0))
+        self.assertNotEqual(window.deck_open.mapToGlobal(QPoint(0, 0)), placed)  # The 4070's picture.
+        self.assertEqual(window.on_screen(window.deck_open, window.deck_open.rect()).topLeft(), placed)
+        self.assertIn(ui.QRect(placed, window.deck_open.size()), window.roo_keep_clear())
+
     def test_bigger_buttons_hold_with_a_shorter_line_of_text(self):
         """Segoe UI's line is a few pixels shorter than Linux's fonts; padding alone came to 43 on Windows."""
         self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))

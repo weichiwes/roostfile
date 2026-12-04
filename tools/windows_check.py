@@ -490,7 +490,7 @@ def _():
 
 @step("Roo keeps clear of the home Open button and the preview's actions when the window is maximised, and the preview's icons say their words",
       ("covered_before", "clear_on_home", "clear_with_preview", "clear_after_closing_preview", "back_home_when_narrow",
-       "still_shown", "tooltips_without_focus", "icons_named"))
+       "still_shown", "tooltips_without_focus", "icons_named", "native_spot_elsewhere"))
 def _():
     import assistant as roo_module
     from PySide6.QtCore import QPoint, QRect
@@ -507,16 +507,22 @@ def _():
         window.roo_home = corner
 
         def covered():
+            # From the window's own spot: this window is never shown, so its native window stays where Windows made it,
+            # and mapToGlobal (which follows the native one) put every button elsewhere and nothing ever looked covered.
             widgets = [window.deck_open, window.deck_folder, window.path_label,
                        *(widget for keep, row, _ in window.detail_rows for widget in (*keep, *row))]
-            return any(QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()).intersects(roo.geometry())
+            return any(window.on_screen(widget, widget.rect()).intersects(roo.geometry())
                        for widget in widgets if widget.isVisible())
 
+        roo.pressed_at = QPoint(5, 5)  # Held while the old picture is set up and settles: she does not step aside yet.
         window.close_details()
         window.select_place("all")
         window.setGeometry(area)
-        app.processEvents()
+        wait(1)
         before = covered()
+        elsewhere = window.deck_open.mapToGlobal(QPoint(0, 0)) != window.on_screen(window.deck_open, window.deck_open.rect()).topLeft()
+        roo.pressed_at = None
+        window.roo_soon()
         wait(1)
         on_home = not covered()
         window.select_file(window.core.search("", limit=1)[0]["id"])
@@ -548,7 +554,7 @@ def _():
         (before, on_home, with_preview, after_closing, back_home, shown, tooltips, named)
     return {"covered_before": before, "clear_on_home": on_home, "clear_with_preview": with_preview,
             "clear_after_closing_preview": after_closing, "back_home_when_narrow": back_home, "still_shown": shown,
-            "tooltips_without_focus": tooltips, "icons_named": named}
+            "tooltips_without_focus": tooltips, "icons_named": named, "native_spot_elsewhere": elsewhere}
 
 
 @step("new person: empty sidebar, module library, recommended modules", ("modules_before", "modules_after", "sidebar_rows_after"))

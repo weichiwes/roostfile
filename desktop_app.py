@@ -4154,8 +4154,16 @@ class ArchiveWindow(QMainWindow):
         for widget in dict.fromkeys(widgets):
             shown = widget.visibleRegion().boundingRect() if widget.isVisible() else QRect()
             if not shown.isEmpty():
-                zones.append(QRect(widget.mapToGlobal(shown.topLeft()), shown.size()))
+                zones.append(self.on_screen(widget, shown))
         return zones
+
+    def on_screen(self, widget, rect):
+        """Where a part of this window is, in the coordinates Roo's pos() uses: from the window's own geometry.
+
+        mapToGlobal asks the native window instead, which stays where Windows made it while a window that is
+        never shown (the Windows check) is moved: every button looked a few hundred pixels away from her.
+        """
+        return QRect(self.geometry().topLeft() + widget.mapTo(self, rect.topLeft()), rect.size())
 
     def assistant_area(self, rect):
         screen = QGuiApplication.screenAt(rect.center()) or self.assistant.screen() or QGuiApplication.primaryScreen()
