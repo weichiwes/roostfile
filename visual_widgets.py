@@ -30,7 +30,7 @@ from core import _assert_local_path, _cloud_placeholder
 from i18n import language, t
 from pages import image_reader, render_page
 from search_ux import file_group
-from theme import ACCENT, BG, FONT_FAMILIES, HAIRLINE, MONO_FAMILIES, RAISED, TEXT, TEXT_3
+import theme
 
 
 # Covers are painted at a fixed size and scaled, so resizing never repaints them.
@@ -72,7 +72,7 @@ def kind_text(row):
 
 def _font(size: float, weight=QFont.Weight.Normal, families=None):
     f = QFont()
-    f.setFamilies(families or FONT_FAMILIES)
+    f.setFamilies(families or theme.FONT_FAMILIES)
     f.setPixelSize(round(size))
     f.setWeight(weight)
     return f
@@ -102,7 +102,7 @@ def _file_key(row: dict, width: int, height: int):
         row.get("name"), row.get("ext"),
         row.get("mtime"), row.get("size"), row.get("extraction_status"),
         str(row.get("text", ""))[:500], str(row.get("summary", ""))[:200],
-        language(), width, height,
+        language(), theme.name, width, height,
     )
 
 
@@ -196,12 +196,12 @@ def _draw_code(p, row, w, h):
                Qt.AlignmentFlag.AlignRight)
     text = str(row.get("text") or t(row.get("summary") or ""))
     lines = text.splitlines()[:20]
-    body_font = _font(11, families=MONO_FAMILIES)
+    body_font = _font(11, families=theme.MONO_FAMILIES)
     for i, line in enumerate(lines):
         y = 60 + i * 17
         if y > h - 24:
             break
-        _draw_text(p, QRectF(12, y, 23, 17), str(i + 1), _font(9, families=MONO_FAMILIES), "#668471",
+        _draw_text(p, QRectF(12, y, 23, 17), str(i + 1), _font(9, families=theme.MONO_FAMILIES), "#668471",
                    Qt.AlignmentFlag.AlignRight)
         stripped = line.strip()
         color = "#B9CFC0"
@@ -438,26 +438,28 @@ class FileTile(QGraphicsObject):
         rect = QRectF(-self.WIDTH / 2, -self.HEIGHT / 2, self.WIDTH, self.HEIGHT)
         for spread, alpha in ((13, 3), (10, 5), (7, 7), (4, 10)):
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(0, 0, 0, alpha))
+            shadow = QColor(theme.SHADOW)
+            shadow.setAlpha(alpha if not theme.is_light() else alpha * 2)  # A paper shadow is a warm grey, so it needs a little more.
+            p.setBrush(shadow)
             p.drawRoundedRect(rect.adjusted(-spread, -spread + 7, spread, spread + 10), 14 + spread, 14 + spread)
         path = _round_path(rect, 11)
         p.setClipPath(path)
-        p.fillRect(rect, QColor(RAISED))
+        p.fillRect(rect, QColor(theme.RAISED))
         if self.cover is not None:
             p.drawPixmap(QRectF(rect.left(), rect.top(), rect.width(), rect.height() - self.FOOTER),
                          self.cover, QRectF(self.cover.rect()))
         footer_top = rect.bottom() - self.FOOTER
         title_font = _font(11)
         _draw_text(p, QRectF(rect.left() + 12, footer_top + 9, rect.width() - 24, 17),
-                   _fit_text(self.row.get("name", "File"), title_font, rect.width() - 24), title_font, TEXT)
+                   _fit_text(self.row.get("name", "File"), title_font, rect.width() - 24), title_font, theme.TEXT)
         _draw_text(p, QRectF(rect.left() + 12, footer_top + 29, rect.width() - 24, 14),
-                   kind_text(self.row), _font(9), TEXT_3)
+                   kind_text(self.row), _font(9), theme.TEXT_3)
         if self.row.get("favorite"):
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor(theme.ACCENT))
             p.setPen(Qt.PenStyle.NoPen)
             p.drawEllipse(QPointF(rect.right() - 16, rect.top() + 16), 3.5, 3.5)
         p.setClipping(False)
-        p.setPen(QPen(QColor(ACCENT) if self._selected else QColor(HAIRLINE), 1.4 if self._selected else .8))
+        p.setPen(QPen(QColor(theme.ACCENT) if self._selected else QColor(theme.HAIRLINE), 1.4 if self._selected else .8))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(rect.adjusted(.6, .6, -.6, -.6), 11, 11)
 
@@ -503,8 +505,7 @@ class ArchiveDeck(QGraphicsView):
         self.covers = covers
         self.setScene(QGraphicsScene(self))
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
-        self.setBackgroundBrush(QColor(BG))
-        self.setStyleSheet(f"background: {BG}; border: none;")
+        self.apply_theme()
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -583,6 +584,14 @@ class ArchiveDeck(QGraphicsView):
             self._selected_id = file_id
             self._reposition(True)
 
+    def apply_theme(self):
+        """The background is held by the view, not painted from the palette each time, so a switch redoes it."""
+        self.setBackgroundBrush(QColor(theme.BG))
+        self.setStyleSheet(f"background: {theme.BG}; border: none;")
+        if getattr(self, "_tiles", None):
+            self._reposition(animate=False)  # How far cards fade depends on the page behind them.
+        self.viewport().update()
+
     def set_reduced_motion(self, enabled):
         self._reduced_motion = bool(enabled)
         if enabled:
@@ -655,7 +664,8 @@ class ArchiveDeck(QGraphicsView):
                 angle = 0.
                 y = 17 + min(magnitude, 2) * 3
                 scale = max(.72, 1 - .065 * magnitude) * card_scale
-            opacity = max(.40, 1.0 - magnitude * .13)
+            # Far cards recede only a little: covers stay paper-white at night too, so they still read as files.
+            opacity = max(.62, 1.0 - magnitude * .08) if theme.is_light() else max(.70, 1.0 - magnitude * .06)
             transform = QTransform()
             transform.translate(x, y - 14)
             transform.rotate(angle)
@@ -694,7 +704,7 @@ class ArchiveDeck(QGraphicsView):
             for prop, value in destinations.items():
                 if animate and not self._reduced_motion:
                     animation = QPropertyAnimation(item, prop, group)
-                    animation.setDuration(290)
+                    animation.setDuration(theme.MOTION_SLOW)
                     animation.setStartValue(item.property(prop.decode()))
                     animation.setEndValue(value)
                     animation.setEasingCurve(QEasingCurve.Type.OutCubic)

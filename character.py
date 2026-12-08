@@ -88,6 +88,33 @@ class Puppet:
         self.paintings = {path.stem: image_reader(path).read() for path in sorted(folder.glob("*.png"))}
         self.scaled = {}
         self.pixels = 0
+        self._anchors = {}
+
+    def anchors(self, key):
+        """Where props attach on this painting, found from its own pixels once."""
+        if key not in self._anchors:
+            from roo_props import anchors_for
+            self._anchors[key] = anchors_for(self.paintings[key])
+        return self._anchors[key]
+
+    def lean(self, pose, y):
+        """How far a row of her moves sideways with the sway, in painting pixels: more the higher it is."""
+        return pose.sway * self.height * max(0.0, 1 - y / self.height) ** 1.6
+
+    def rise(self, pose, y):
+        """How far a row moves up with a breath, and down with a nod above her neck."""
+        h = self.height
+        head = smooth((self.neck + .025 * h - y) / (.06 * h))  # All of her head, easing out across her neck.
+        return -pose.breath * h * max(0.0, 1 - y / (.62 * h)) ** 1.2 + pose.nod * h * head
+
+    def place(self, pose, x, y):
+        """Where a point of the painting ends up once the pose bends her, so props move with her."""
+        return QPointF(x + self.lean(pose, y), y + self.rise(pose, y))
+
+    def tilt(self, pose, y):
+        """The angle her body leans at this height, in degrees."""
+        step = 4.0
+        return -math.degrees(math.atan2(self.lean(pose, y + step) - self.lean(pose, y - step), 2 * step))
 
     def prepare(self, pixels):
         """Scales every painting to this many device pixels tall. Moving them after that is cheap."""
@@ -131,15 +158,12 @@ class Puppet:
         p = QPainter(out)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.setCompositionMode(QPainter.CompositionMode_Source)  # The overlap row is replaced, not laid twice.
-        h = self.height
-        neck = self.neck
 
         def lean(y):
-            return pose.sway * h * max(0.0, 1 - y / h) ** 1.6
+            return self.lean(pose, y)
 
         def rise(y):
-            head = smooth((neck + .025 * h - y) / (.06 * h))  # All of her head, easing out across her neck.
-            return -pose.breath * h * max(0.0, 1 - y / (.62 * h)) ** 1.2 + pose.nod * h * head
+            return self.rise(pose, y)
 
         rows = flat.height()
         for row in range(STRIPS):
@@ -155,8 +179,8 @@ class Puppet:
         p.end()
         return out, QRectF(-room / scale, -room / scale, out.width() / scale, out.height() / scale)
 
-    def draw(self, p, height, pose, device_ratio=1.0):
-        """Paints her with her feet at the origin, `height` logical pixels tall."""
+    def draw(self, p, height, pose, device_ratio=1.0, props=(), still=False, bouncing=False, hat_drop=0.0):
+        """Paints her with her feet at the origin, `height` logical pixels tall, and any props over her."""
         self.prepare(round(height * device_ratio))
         p.save()
         p.scale(height / self.height, height / self.height)
@@ -168,7 +192,20 @@ class Puppet:
             p.translate(-self.grip)
         picture, where = self.bent(pose)
         p.drawPixmap(where, picture, QRectF(picture.rect()))
+        if props:
+            self.draw_props(p, pose, props, still, bouncing, hat_drop)
         p.restore()
+
+    def draw_props(self, p, pose, props, still=False, bouncing=False, hat_drop=0.0):
+        """In painting coordinates. Mid-fade between two paintings, the anchors fade across too."""
+        import roo_props
+        key = pose.key if pose.key in self.paintings else "idle"
+        anchors = self.anchors(key)
+        if pose.mix < 1 and pose.before in self.paintings and pose.before != key:
+            old, share = self.anchors(pose.before), smooth(pose.mix)
+            anchors = roo_props.Anchors(*(o + (n - o) * share for o, n in zip(vars(old).values(), vars(anchors).values())))
+        roo_props.paint(p, anchors, props, pose.clock, still, bouncing, lambda x, y: self.place(pose, x, y),
+                        0.0 if still else self.tilt(pose, anchors.forehead), hat_drop)
 
 
 class Rig:

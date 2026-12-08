@@ -19,6 +19,7 @@ A private file archive for your own computer. Add the folders you choose, then f
 - **Hand files to Roo.** A tiny chibi assistant stands on your desktop. Drop files or a folder on her and she reads them, pulling sheets from her folder as she works, then files each one in a collection named for its subject, such as Contract or Invoice. By default she keeps a copy and leaves the original where it is. Settings can have her move files into your library instead, sorted into a folder for each subject. Click her to search, drag her anywhere, or replace her with your own picture.
 - **Files from WeChat and QQ.** The folders where the desktop apps keep files you receive, including ones moved to another drive, are found and offered once. Only those folders are read, never chat history. A download of hundreds of files is one notice, then a count now and then.
 - **Inside zip files.** Names and document text inside a zip, and inside a zip within it, can be searched without unpacking.
+- **Light and dark.** Settings › Appearance offers Match the system, Light and Dark, applied at once without a restart. Matching the system follows it when it changes.
 - **Connect your own tools.** An MCP server lets assistants and workflows search and read your archive, once you allow it in Settings.
 - **Index in place or keep a copy.** Choose per folder, and switch at any time. Folders you add are never moved, renamed or deleted.
 - **See what just arrived.** When a new file lands, a small bar appears at the top of the screen with Copy and Open. It never takes the keyboard, and it stays away during games and presentations.
@@ -37,13 +38,14 @@ A private file archive for your own computer. Add the folders you choose, then f
 - **Start where you left off.** The deck opens on files you recently opened, copied or dragged out, with new arrivals around them.
 - **Interface in English or Simplified Chinese**, from Settings.
 
-## Study kit
+## Modules
 
-The "Study kit" heading in the sidebar holds four pages for students, built around the moments of CET-4/6, finals, the postgraduate entrance exam, civil-service exams, job applications and a thesis. To see them with made-up files, double-click `demo-study.cmd` (or run `python desktop_app.py --demo-study`).
+The pages for exams, applications and a thesis are modules you plug in. A new archive has none in its sidebar, only **Add modules**: in the module library, say what you are preparing for and it suggests the modules that help, and can start the matching routes and checklists; or pick cards by group. Right-click a module to remove it: it is only hidden, and its lists, routes and marks come back with it. Every sidebar section folds, and the whole sidebar collapses to an icon rail (`Ctrl B`). To see them with made-up files, double-click `demo-study.cmd` (or run `python desktop_app.py --demo-study`).
 
 - **Checklists**: gather the documents an application or review wants onto one stamp card. Pick a template, and likely files are suggested from your archive with the reason they matched; nothing is filled until you choose it. Each filled item gets a stamp, and a document with a validity date says whether it runs out before the deadline. Copy every ready file at once for an upload form, or export renamed copies to a folder. Originals are never touched.
 - **Version trees**: recognise the versions of one document across folders, such as thesis drafts including the one your supervisor sent back through WeChat, or a résumé tailored per company, and draw them as a branch graph with how much each version changed. Newer editions of notes and past papers retire the old ones, and identical copies are marked. Compare any two versions paragraph by paragraph. Mark one as submitted, and its checksum is kept so a later change is flagged; the timeline exports as a CSV for an AI-use statement.
 - **Exam routes**: each exam or application becomes a metro line, its registration, payment, exam and review dates the stations, with a countdown to the next one. Labelled dates found in your notices (such as "笔试时间：2027年3月14日") are offered as stations and added only when you choose. The map can be saved as a picture.
+- **Connected apps**: find and add the folders of WeChat, QQ, Baidu Netdisk, Quark, Aliyun Drive, OneDrive, iCloud Drive, Dropbox, Nutstore and Obsidian in one place; read a Zotero library, read-only, so each PDF is known by its title and authors; see how routes go into Outlook, Google, Apple, Feishu or DingTalk calendars and lists into Notion, Obsidian, Feishu Docs or Yuque; and copy ready-made setup for Claude Desktop, Cherry Studio, Chatbox, Cursor, Trae, Cline, VS Code, LM Studio and Codex. Folders are found by the apps' known locations only, and no other app's data is changed.
 - **Year in files**: what a term or year of files adds up to: how many arrived and from where, saves after midnight, the most revised document, how much was ever opened, a duplicates check-up and a few playful titles. It exports as one tall picture, with numbers only unless you choose to include file names.
 
 **Requirements change every year, so everything is editable.**
@@ -92,13 +94,22 @@ Roostfile includes a server for the [Model Context Protocol](https://modelcontex
 
 | Tool | What it does |
 | --- | --- |
-| `search_files` | Finds files by words in names, text and tags |
-| `read_file_text` | Reads a file's text, including words read from images, in parts |
+| `search_files` | Finds files by words in names, text and tags, with a short snippet around each match |
+| `read_file_text` | Reads a file's text, including words read from images: 4,000 characters at a time, or with `query` only the passages that mention those words |
 | `list_collections` | Lists your collections |
 | `list_collection_files` | Lists the files in a collection |
 | `add_to_collection` | Adds files to a collection. Needs **Also let them add files to collections** |
 | `list_linked_files` | Lists the files linked to one file |
 | `link_files` | Links files together. Needs the same switch as `add_to_collection` |
+| `upcoming_deadlines` | Coming dates and exams from Exam routes |
+| `checklist_status` | Each checklist's progress, what is missing and what expires before the deadline |
+| `version_families` | Version families across folders, the newest member and marks |
+| `term_summary` | The numbers from Year in files, without file names |
+| `zotero_lookup` | Which Zotero item an archived PDF belongs to |
+| `assign_to_checklist` | Puts a file in a checklist item. Needs the write switch |
+| `add_route_station` | Adds a station to a route. Needs the write switch |
+
+Everything a tool reads goes into the AI's context, and you pay for that context. So replies are kept small: search shows snippets rather than whole files, and the tools tell the AI to read only the passages it needs.
 
 Under Sources, any folder can be kept from connected tools while staying searchable here, for confidential or private work.
 

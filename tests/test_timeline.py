@@ -2,7 +2,7 @@
 import ast
 import base64
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 import shutil
 import sys
@@ -618,6 +618,120 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((route["name"], route["archived"], route["cycle"], route["stations"][0]["draft"]), ("Old", 0, "", 0))
         self.assertEqual(logic.next_stop([route])[1]["kind"], "written")
 
+    # Calendars, notes and other apps -------------------------------------
+
+    def calendar_routes(self):
+        ids = self.scan({"国考公告.txt": "2027年度中央机关公务员考试公告\n公共科目笔试时间：2026年11月29日\n"})
+        logic.add_route(self.core, "kaoyan")
+        guokao = logic.add_route(self.core, "guokao")
+        written = next(s for s in logic.routes(self.core)[1]["stations"] if s["kind"] == "written")
+        logic.update_station(self.core, written["id"], note="带身份证, 准考证; 2B 铅笔\n别迟到", end_time="11:00",
+                             file_id=ids["国考公告.txt"], sentence="公共科目笔试时间：2026年11月29日")
+        mine = logic.add_route(self.core, "blank", "My very long route name that keeps going and going for the folding test")
+        logic.add_station(self.core, mine, "Results", "scores", "2027-03-11", "2027-03-20", fuzzy="mid")
+        drafted = logic.add_station(self.core, mine, "Interview", "interview", "2027-04-02")
+        logic.update_station(self.core, drafted, draft=1)
+        logic.add_station(self.core, mine, "Sign", "sign")
+        return guokao, mine
+
+    def test_calendar_file_follows_rfc_5545(self):
+        self.calendar_routes()
+        route_list = logic.routes(self.core)
+        moment = datetime(2026, 11, 29, 8, 0, tzinfo=timezone.utc)
+        text, count, skipped = logic.to_ics(route_list, now=moment)
+        # Structure: CRLF everywhere, folded lines at most 75 octets, balanced blocks.
+        self.assertTrue(text.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"))
+        self.assertTrue(text.endswith("END:VCALENDAR\r\n"))
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        physical = text.split("\r\n")[:-1]
+        self.assertTrue(all(len(line.encode("utf-8")) <= 75 for line in physical))
+        self.assertTrue(any(line.startswith(" ") for line in physical))  # The long summary was folded.
+        lines = text.replace("\r\n ", "").split("\r\n")[:-1]
+        for block in ("VCALENDAR", "VEVENT", "VALARM", "VTIMEZONE", "STANDARD"):
+            self.assertEqual(lines.count(f"BEGIN:{block}"), lines.count(f"END:{block}"), block)
+        self.assertEqual(lines.count("BEGIN:VEVENT"), count)
+        self.assertEqual(lines.count("TRIGGER:-P1D"), count)  # One reminder a day before each.
+        # Skipped: to-be-announced stations and parts of a month.
+        tba = sum(1 for route in route_list for s in route["stations"] if not s["date_start"])
+        self.assertEqual(skipped, tba + 1)
+        self.assertEqual(count, sum(1 for route in route_list for s in route["stations"] if s["date_start"]) - 1)
+        events = {}
+        for chunk in "\r\n".join(lines).split("BEGIN:VEVENT\r\n")[1:]:
+            fields = dict(line.split(":", 1) for line in chunk.split("\r\nBEGIN:VALARM")[0].split("\r\n") if ":" in line and not line.startswith(("BEGIN", "END", "ACTION", "TRIGGER")))
+            events[fields["SUMMARY"]] = fields
+        # All-day, timed and multi-day.
+        prelim = events["Postgraduate exam · Preliminary exam"]
+        self.assertEqual((prelim["DTSTART;VALUE=DATE"], prelim["DTEND;VALUE=DATE"]), ("20261219", "20261221"))
+        written = events["National civil service exam · Written exam"]
+        self.assertEqual((written["DTSTART;TZID=Asia/Shanghai"], written["DTEND;TZID=Asia/Shanghai"]), ("20261129T090000", "20261129T110000"))
+        self.assertIn("TZID:Asia/Shanghai", lines)
+        registration = events["Postgraduate exam · Formal registration"]  # A window with hours: an all-day span.
+        self.assertEqual((registration["DTSTART;VALUE=DATE"], registration["DTEND;VALUE=DATE"]), ("20261015", "20261025"))
+        self.assertIn("Opens 9:00", registration["DESCRIPTION"])
+        # Escaped text with the note and the source file's name.
+        self.assertEqual(written["DESCRIPTION"], "带身份证\\, 准考证\\; 2B 铅笔\\n别迟到\\nFrom 国考公告.txt")
+        self.assertIn("My very long route name that keeps going and going for the folding test · Interview (to confirm)", events)
+        self.assertEqual(written["DTSTAMP"], "20261129T080000Z")
+        # UIDs: one per station, the same in every export.
+        uids = [line[4:] for line in lines if line.startswith("UID:")]
+        self.assertEqual(len(uids), len(set(uids)))
+        again, _, _ = logic.to_ics(logic.routes(self.core))
+        self.assertEqual(uids, [line[4:] for line in again.replace("\r\n ", "").split("\r\n") if line.startswith("UID:")])
+        # In the person's language, and to a new file each time.
+        words = {"Postgraduate exam": "考研", "Preliminary exam": "初试"}
+        translated, _, _ = logic.to_ics(route_list, lambda text: words.get(text, text))
+        self.assertIn("SUMMARY:考研 · 初试", translated.replace("\r\n ", ""))
+        folder = Path(self.folder.name) / "calendar"
+        folder.mkdir()
+        first, written_count, _ = logic.export_ics(route_list, folder, "上岸线路图 2026-11-29")
+        second, _, _ = logic.export_ics(route_list, folder, "上岸线路图 2026-11-29")
+        self.assertEqual((first.name, second.name), ("上岸线路图 2026-11-29.ics", "上岸线路图 2026-11-29 (2).ics"))
+        self.assertIn(b"\r\nEND:VCALENDAR\r\n", first.read_bytes())
+        self.assertEqual(written_count, count)
+        self.assertEqual(logic.ics_escape("a\\b,c;d\r\ne"), "a\\\\b\\,c\\;d\\ne")
+        self.assertEqual(logic.ics_fold("X" * 75), "X" * 75)
+        self.assertEqual(logic.ics_fold("X" * 76), "X" * 75 + "\r\n X")
+
+    def test_markdown_for_note_apps(self):
+        self.calendar_routes()
+        text = logic.to_markdown(logic.routes(self.core), DAY)
+        self.assertTrue(text.startswith("# Exam routes · 2026-11-29\n\n## Postgraduate exam · Class of 2027\n"))
+        self.assertIn("## National civil service exam · 2027 recruitment", text)
+        self.assertIn("- [x] 2026-10-09 ~ 10-12 · **Pre-registration** · Passed", text)
+        self.assertIn("- [ ] 2026-12-19 ~ 12-20 · **Preliminary exam** · In 20 days", text)
+        self.assertIn("- [ ] To be announced · **Print admission ticket**", text)
+        self.assertIn("- [ ] 2026-11-29 9:00–11:00 · **Written exam** · Today — 带身份证, 准考证; 2B 铅笔 别迟到; From 国考公告.txt", text)
+        self.assertIn("- [ ] 2027-03 Middle of the month · **Results**", text)
+        self.assertIn("**Interview** · In 124 days · to confirm", text)
+        self.assertIn("- [ ] 2026-11-23 ~ 11-29 · **Print admission ticket** · Under way", text)
+        self.assertNotIn("\r", text)
+        words = {"Exam routes": "上岸线路图", "Passed": "已过", "Postgraduate exam": "考研"}
+        self.assertIn("# 上岸线路图 · 2026-11-29", logic.to_markdown(logic.routes(self.core), DAY, lambda w: words.get(w, w)))
+        path = logic.export_markdown(logic.routes(self.core), Path(self.folder.name), "routes", DAY)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        self.assertEqual(logic.export_markdown([], Path(self.folder.name), "routes", DAY).name, "routes (2).md")
+
+    def test_upcoming_lists_the_next_stops(self):
+        guokao, mine = self.calendar_routes()
+        found = logic.upcoming(self.core, days=30)
+        self.assertEqual([(item["route"], item["station"], item["days_left"]) for item in found],
+                         [("National civil service exam", "Print admission ticket", 0),
+                          ("National civil service exam", "Written exam", 0),
+                          ("Postgraduate exam", "Preliminary exam", 20)])
+        written = found[1]
+        self.assertEqual((written["start"], written["end"], written["time"], written["end_time"], written["done"]),
+                         ("2026-11-29", "2026-11-29", "9:00", "11:00", False))
+        self.assertEqual(len(written["file_ids"]), 1)
+        self.assertEqual(set(written), {"route", "station", "start", "end", "time", "end_time", "days_left", "done", "file_ids",
+                                        "route_id", "station_id", "kind", "cycle", "draft"})
+        self.assertEqual([item["station"] for item in logic.upcoming(self.core, days=10)], ["Print admission ticket", "Written exam"])
+        self.assertEqual(len(logic.upcoming(self.core, on=date(2027, 3, 1), days=40)), 2)  # Results (mid-March) and the drafted interview.
+        logic.set_done(self.core, written["station_id"])
+        self.assertTrue(logic.upcoming(self.core, days=0)[1]["done"])
+        logic.set_archived(self.core, guokao)
+        self.assertEqual([item["station"] for item in logic.upcoming(self.core, days=30)], ["Preliminary exam"])
+        self.assertEqual(logic.upcoming(self.core, on=date(2030, 1, 1)), [])
+
 
 class PageTests(unittest.TestCase):
     """The page in the real window, on a copy of the study demo, with today pinned."""
@@ -672,7 +786,7 @@ class PageTests(unittest.TestCase):
     def test_routes_countdown_suggestions_and_export(self):
         for key in ("kaoyan", "guokao", "shengkao"):
             logic.add_route(self.window.core, key)
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         page = self.page
         self.assertTrue(page.isVisible())
@@ -721,7 +835,7 @@ class PageTests(unittest.TestCase):
     def test_reduced_motion_shows_the_final_frame(self):
         self.fun.set_reduced(True)
         logic.add_route(self.window.core, "kaoyan")
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         self.assertEqual(self.page.countdown.tear, 1.0)
         self.assertEqual(self.page.map.drawn, 1.0)
@@ -733,7 +847,7 @@ class PageTests(unittest.TestCase):
         from PySide6.QtCore import QDate, QMimeData, QPointF, QUrl
         from PySide6.QtGui import QDropEvent
         page = self.page
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         # The station editor covers a part of a month, a range with times, and refuses a bad time.
         dialog = ui_page.StationDialog(page, None, DAY)
@@ -822,7 +936,7 @@ class PageTests(unittest.TestCase):
         import page_timeline as ui_page
         old = logic.add_route(self.window.core, "kaoyan")
         logic.TODAY = date(2027, 6, 1)
-        self.window.select_place("study:timeline")
+        self.window.open_module("timeline")
         self.settle()
         route = self.page.routes[0]
         self.assertTrue(logic.needs_new_cycle(route, date(2027, 6, 1)))
@@ -844,16 +958,187 @@ class PageTests(unittest.TestCase):
         self.assertEqual(saved["name"], "考研 (2)")  # The built-in already reads 考研 in Chinese.
         self.assertTrue(all(not s["start"] for s in saved["stations"]))
 
-    def test_empty_state_offers_presets(self):
+    def test_calendar_and_markdown_exports_from_the_page(self):
+        from PySide6.QtGui import QGuiApplication
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.window.core, key)
+        self.window.open_module("timeline")
+        self.settle()
+        page = self.page
+        menu = page.export_menu()
+        texts = [action.text() for action in menu.actions() if action.text()]
+        self.assertEqual(texts[:2], ["存为图片…", "导出到日历（.ics）…"])
+        self.assertIn("复制为 Markdown", texts)
+        self.assertIn("导出 Markdown…", texts)
+        path, count, skipped = page.export_ics(folder=str(self.scratch))
+        self.assertEqual(path.name, "上岸线路图 2026-11-29.ics")
+        body = path.read_text(encoding="utf-8")
+        self.assertIn("SUMMARY:考研 · 初试", body.replace("\r\n ", ""))
+        self.assertEqual(body.count("BEGIN:VEVENT"), count)
+        self.assertEqual(skipped, sum(1 for r in page.routes for s in r["stations"] if not s["date_start"]))
+        one, single, _ = page.export_ics([page.routes[1]], str(self.scratch))
+        self.assertTrue(one.name.startswith("国考 2026-11-29"))
+        self.assertEqual(single, 4)
+        markdown = page.export_markdown(str(self.scratch))
+        content = markdown.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("# 上岸线路图 · 2026-11-29"))
+        self.assertIn("## 省考", content)
+        self.assertIn("**初试** · 还有 20 天", content)
+        page.copy_markdown()
+        self.assertEqual(QGuiApplication.clipboard().text(), page.markdown())
+
+    def test_light_theme_switches_without_rebuilding(self):
+        import theme
+        import page_timeline as ui_page
+        from PySide6.QtGui import QImage
+        self.addCleanup(theme.use, "dark")
+        theme.use("dark")  # Whatever the saved appearance, start from dark.
+        for key in ("kaoyan", "guokao", "shengkao"):
+            logic.add_route(self.window.core, key)
         self.window.select_place("study:timeline")
+        self.settle()
+        page = self.page
+        page.apply_theme()
+        kaoyan = next(r for r in page.routes if r["preset"] == "kaoyan")
+        self.assertEqual(kaoyan["color"], theme.DARK["FUN_RED"])  # Stored once, in the dark palette's value.
+        dialog = ui_page.TemplateDialog(page, logic.template(self.window.core, "kaoyan"), DAY)
+        dialog.show()
+        self.addCleanup(dialog.reject)
+        dark_sheet = page.styleSheet()
+        self.assertIn(theme.DARK["RAISED"], dark_sheet)
+        ics_before, _, _ = logic.to_ics(page.routes, now=datetime(2026, 11, 29, tzinfo=timezone.utc))
+        markdown_before = page.markdown()
+        theme.use("light")
+        page.apply_theme()
+        self.settle()
+        sheet = page.styleSheet()
+        self.assertIn(theme.LIGHT["CARD"], sheet)
+        self.assertNotIn(theme.DARK["RAISED"], sheet)
+        self.assertNotEqual(sheet, dark_sheet)
+        self.assertIn(theme.LIGHT["CARD"], dialog.styleSheet())  # An open dialog follows on its own.
+        self.assertIn(theme.LIGHT["FUN_RED"].lower(), dialog.swatches[0].styleSheet().lower())
+        self.assertEqual(ui_page.color_of(kaoyan).name().upper(), theme.LIGHT["FUN_RED"].upper())
+        self.assertEqual(ui_page.paper().name().upper(), theme.LIGHT["CARD"].upper())
+        for key in theme.FUN_KEYS + ("ACCENT",):  # Badge text and route-coloured text stay readable on paper.
+            self.assertGreaterEqual(theme.contrast(ui_page.on_color().name(), theme.LIGHT[key]), 4.5, key)
+            self.assertGreaterEqual(theme.contrast(theme.LIGHT["BG"], theme.LIGHT[key]), 4.5, key)
+        picture = page.export_to(self.scratch)
+        self.assertEqual(QImage(str(picture)).pixelColor(4, 4).name().upper(), theme.LIGHT["BG"].upper())
+        # Calendar and note exports do not depend on the palette.
+        self.assertEqual(logic.to_ics(page.routes, now=datetime(2026, 11, 29, tzinfo=timezone.utc))[0], ics_before)
+        self.assertEqual(page.markdown(), markdown_before)
+        theme.use("dark")
+        page.apply_theme()
+        self.assertEqual(page.styleSheet(), dark_sheet)
+        self.assertIn(theme.DARK["RAISED"], dialog.styleSheet())
+        self.assertEqual(ui_page.color_of(kaoyan).name().upper(), theme.DARK["FUN_RED"].upper())
+        for key in theme.FUN_KEYS + ("ACCENT",):
+            self.assertGreaterEqual(theme.contrast(ui_page.on_color().name(), theme.DARK[key]), 4.5, key)
+        dark_picture = page.export_to(self.scratch)
+        self.assertEqual(QImage(str(dark_picture)).pixelColor(4, 4).name().upper(), theme.DARK["BG"].upper())
+
+    def test_empty_state_offers_presets(self):
+        self.window.open_module("timeline")
         self.settle()
         self.assertTrue(self.page.empty.isVisible())
         self.assertFalse(self.page.map.isVisible())
-        self.page.add_route("cet")
+        # The guide reads in full, light or dark, side panel open or folded, wide or narrow.
+        from PySide6.QtWidgets import QPushButton
+        import theme
+        self.addCleanup(theme.use, "dark")
+        for width, palette, side in ((1100, "light", True), (1100, "light", False), (900, "dark", True), (1440, "dark", False)):
+            theme.use(palette)
+            self.page.apply_theme()
+            self.window.resize(width, 700)
+            if self.page.side_open != side:
+                self.page.toggle_side()
+            self.settle()
+            hint = self.page.empty_hint
+            room = self.page.scroll.viewport().width()
+            self.assertGreaterEqual(hint.height(), hint.heightForWidth(hint.width()), (width, palette, side))
+            self.assertLessEqual(hint.mapTo(self.page.scroll.viewport(), hint.rect().topRight()).x(), room, (width, palette, side))
+            for chip in self.page.empty.findChildren(QPushButton):
+                self.assertGreaterEqual(chip.height(), chip.sizeHint().height(), chip.text())
+        # One choice of six is picked; the button that draws it is the page's only solid one.
+        page = self.page
+        import page_timeline as ui_page
+        self.assertTrue(page.found)
+        self.assertEqual([c.key for c in page.choices][:6], [title for title, _, _ in ui_page.CHOICES])
+        self.assertEqual([c.name.full for c in page.choices][:6], ["考研", "四六级", "考公考编", "期中期末", "求职", "毕业论文"])
+        checked = [c for c in page.choices if c.isChecked()]
+        self.assertEqual([c.key for c in checked], ["Postgraduate exam"])  # Its dates were found in the demo's files.
+        self.assertTrue(checked[0].found)
+        self.assertTrue(checked[0].note.full.startswith("已找到"), checked[0].note.full)
+        self.assertEqual(page.draw_button.text(), "画出考研线路")
+        self.assertEqual(self.primaries(), [page.draw_button])
+        self.assertEqual(page.blank_button.objectName(), "quiet")
+        # Empty, there is no countdown art and no export; only a quiet "import" up top.
+        self.assertFalse(page.countdown.isVisible())
+        self.assertFalse(page.more_button.isVisible())
+        self.assertFalse(page.add_button.isVisible())
+        self.assertTrue(page.import_button.isVisible())
+        self.assertEqual(page.import_button.objectName(), "quiet")
+        # Found dates: a heading with the count, one line on what "Add" does, then Add / Dismiss per date.
+        self.assertEqual(page.side_title.text(), f"资料里找到 {len(page.offers)} 个日期")
+        self.assertTrue(page.side_note.isVisible())
+        cards = page.cards.findChildren(ui_page.SuggestionCard)
+        self.assertEqual(len(cards), len(page.offers))
+        cet = next(card for card in cards if card.offer["preset"] == "cet" and card.offer["kind"] == "written")
+        self.assertEqual((cet.add_button.text(), cet.skip_button.text()), ("加入四六级线", "忽略"))
+        self.assertEqual(cet.findChild(ui_page.QLabel, "tlFound").text(), "四六级笔试")
+        for card in cards:
+            self.assertLessEqual(card.minimumSizeHint().width(), page.side_scroll.viewport().width() - 8, card.add_button.text())
+        # Picking another answer moves the tick and the button's words; a refresh keeps the pick.
+        other = next(c for c in page.choices if c.key == "CET-4/6")
+        other.click()
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["CET-4/6"])
+        self.assertEqual(page.draw_button.text(), "画出四六级线路")
+        page.refresh()
+        self.settle()
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["CET-4/6"])
+        page.draw_button.click()
         self.settle()
         self.assertFalse(self.page.empty.isVisible())
         self.assertEqual(self.page.routes[0]["preset"], "cet")
         self.assertEqual(self.page.countdown.value(), 13)
+        # With a route on the map: "Add route" is the one main action; templates and export wait behind "...".
+        self.assertEqual(self.primaries(), [page.add_button])
+        self.assertTrue(page.more_button.isVisible())
+        self.assertFalse(page.import_button.isVisible())
+        texts = [action.text() for action in page.more_menu().actions() if action.text()]
+        for text in ("模板…", "导入模板…", "存为图片…", "导出到日历（.ics）…", "复制为 Markdown"):
+            self.assertIn(text, texts)
+
+    def primaries(self):
+        from PySide6.QtWidgets import QPushButton
+        return [button for button in self.page.findChildren(QPushButton) if button.objectName() == "primary" and button.isVisible()]
+
+    def test_empty_state_blank_route_and_hidden_templates(self):
+        import page_timeline as ui_page
+        core = self.window.core
+        for key in ("guokao", "shengkao", "qimo"):
+            logic.set_hidden(core, key)
+        self.window.open_module("timeline")
+        self.settle()
+        page = self.page
+        keys = [c.key for c in page.choices]
+        self.assertNotIn("Midterms and finals", keys)  # Its only template was hidden.
+        civil = next(c for c in page.choices if c.key == "Civil service and public jobs")
+        self.assertEqual(civil.tpl["builtin"], "xuandiao")  # The group falls back to a template that is still shown.
+        civil.click()
+        self.assertEqual(page.draw_button.text(), "画出选调生线路")
+        # The person's own template is an answer too, after the six.
+        logic.save_template(core, {"id": "", "builtin": "", "preset": "blank", "name": "我的模板", "color": "", "year": "",
+                                   "note": "", "made": "", "stations": [{"name": "开始", "kind": "custom"}]})
+        page.refresh()
+        self.settle()
+        self.assertEqual(page.choices[-1].name.full, "我的模板")
+        self.assertEqual(page.choices[-1].note.full, "1 站")
+        self.assertEqual([c.key for c in page.choices if c.isChecked()], ["Civil service and public jobs"])
+        with patch.object(ui_page.QInputDialog, "getText", return_value=("我的线", True)):
+            page.blank_button.click()
+        self.settle()
+        self.assertEqual([(r["name"], r["stations"]) for r in page.routes], [("我的线", [])])
 
 
 if __name__ == "__main__":

@@ -10,16 +10,27 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import importlib.util
+import traceback
 import mcp_server
 from core import ArchiveCore
-from mcp_server import NOT_ALLOWED, MAX_TEXT, Server, serve
+from mcp_server import NOT_ALLOWED, MAX_TEXT, PASSAGE, READ_TEXT, SNIPPET, Server, serve
+from _vendor import prepare
 
-try:
-    from mcp.client.session import ClientSession
-    from mcp.client.stdio import StdioServerParameters, stdio_client
-except ImportError:
-    ClientSession = None
+# The official client is a development dependency: a copy without it skips that test. A copy that
+# has it but cannot import it (on Windows, pywin32 missing or not on the path) fails, with the error.
+prepare(ROOT)
+HAS_CLIENT = importlib.util.find_spec("mcp") is not None
+CLIENT_IMPORT_ERROR = None
+if HAS_CLIENT:
+    try:
+        from mcp.client.session import ClientSession  # noqa: F401
+        from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: F401
+    except ImportError:
+        CLIENT_IMPORT_ERROR = traceback.format_exc()
 
 
 class Base(unittest.TestCase):
@@ -33,6 +44,9 @@ class Base(unittest.TestCase):
         (source / "租房合同.txt").write_text("房东与租客的约定，押金两个月", encoding="utf-8")
         (source / "周报.txt").write_text("这周做完了首页", encoding="utf-8")
         (source / "长文.txt").write_text("字" * (MAX_TEXT + 10), encoding="utf-8")
+        # A long note whose answer sits deep inside, the case where reading everything wastes context.
+        filler = "今天按计划复习。\n" * 1200
+        (source / "复习笔记.txt").write_text(filler + "英语二作文模板：图表作文先写趋势。" + filler + "作文 结尾要点题。" + filler, encoding="utf-8")
         self.outside = self.root / "没有收录.txt"
         self.outside.write_text("这份没有加入资料库", encoding="utf-8")
         core = ArchiveCore(self.data)
@@ -97,17 +111,69 @@ class ToolTests(Base):
         self.assertFalse(text["more"])
 
     def test_results_are_capped(self):
-        self.assertEqual(len(self.call("search_files", query="", limit=1000)[0]["files"]), 3)
+        self.assertEqual(len(self.call("search_files", query="", limit=1000)[0]["files"]), 4)
         self.assertEqual(len(self.call("search_files", query="", limit=1)[0]["files"]), 1)
 
-    def test_long_text_comes_back_in_parts(self):
+    def test_long_text_comes_back_in_small_parts(self):
         file_id = self.call("search_files", query="长文")[0]["files"][0]["id"]
         first = self.call("read_file_text", file_id=file_id)[0]
-        self.assertEqual(len(first["text"]), MAX_TEXT)
+        self.assertEqual(len(first["text"]), READ_TEXT)
+        self.assertEqual(first["next_offset"], READ_TEXT)
         self.assertTrue(first["more"])
+        most = self.call("read_file_text", file_id=file_id, max_chars=10 ** 9)[0]
+        self.assertEqual(len(most["text"]), MAX_TEXT)
         rest = self.call("read_file_text", file_id=file_id, offset=MAX_TEXT)[0]
         self.assertEqual(len(rest["text"]), 10)
         self.assertFalse(rest["more"])
+        self.assertNotIn("next_offset", rest)
+
+    def test_search_shows_the_matching_words_not_the_whole_file(self):
+        entry = self.call("search_files", query="图表作文")[0]["files"][0]
+        self.assertEqual(entry["name"], "复习笔记.txt")
+        self.assertIn("图表作文", entry["snippet"])
+        self.assertLessEqual(len(entry["snippet"]), SNIPPET + 2)
+        self.assertIn("押金", self.call("search_files", query="合同")[0]["files"][0]["snippet"])
+
+    def test_a_reply_stays_small(self):
+        reply = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                    "params": {"name": "search_files", "arguments": {"query": "复习", "limit": 50}}})
+        text = reply["result"]["content"][0]["text"]
+        self.assertNotIn(": ", text)  # Compact JSON.
+        self.assertLess(len(text), 1000)
+
+    def test_reading_by_query_returns_only_the_passages(self):
+        file_id = self.call("search_files", query="作文")[0]["files"][0]["id"]
+        found = self.call("read_file_text", file_id=file_id, query="作文")[0]
+        self.assertEqual(found["matches"], 3)  # Two close together share a passage.
+        self.assertNotIn("text", found)
+        self.assertEqual(len(found["passages"]), 2)
+        self.assertIn("图表作文先写趋势", found["passages"][0]["text"])
+        self.assertIn("结尾要点题", found["passages"][1]["text"])
+        self.assertLess(sum(len(passage["text"]) for passage in found["passages"]), 4 * PASSAGE + 60)
+        self.assertFalse(found["more"])
+        # Any one of the words is enough.
+        self.assertEqual(self.call("read_file_text", file_id=file_id, query="ＡＢ 趋势")[0]["matches"], 1)
+        # A tight budget leaves the next passage for a second call.
+        first = self.call("read_file_text", file_id=file_id, query="作文", max_chars=PASSAGE * 2 + 20)[0]
+        self.assertEqual(len(first["passages"]), 1)
+        self.assertTrue(first["more"])
+        second = self.call("read_file_text", file_id=file_id, query="作文", offset=first["next_offset"])[0]
+        self.assertIn("结尾要点题", second["passages"][0]["text"])
+        self.assertEqual(self.call("read_file_text", file_id=file_id, query="没有这个词")[0]["passages"], [])
+
+    def test_matches_packed_together_still_come_back_in_parts(self):
+        file_id = self.call("search_files", query="长文")[0]["files"][0]["id"]
+        first = self.call("read_file_text", file_id=file_id, query="字", max_chars=500)[0]
+        self.assertEqual(len(first["passages"]), 1)
+        self.assertLessEqual(len(first["passages"][0]["text"]), 502)
+        self.assertEqual(first["next_offset"], 500)
+
+    def test_the_tools_tell_an_ai_how_to_read_sparingly(self):
+        read = next(tool for tool in mcp_server.TOOLS if tool["name"] == "read_file_text")
+        self.assertIn("query", read["inputSchema"]["properties"])
+        self.assertIn("max_chars", read["inputSchema"]["properties"])
+        self.assertIn("save context", read["description"])
+        self.assertIn("snippet", next(tool for tool in mcp_server.TOOLS if tool["name"] == "search_files")["description"])
 
     def test_only_what_is_in_the_archive_can_be_reached(self):
         self.assertEqual(self.call("search_files", query="没有收录")[0]["total"], 0)
@@ -172,11 +238,15 @@ class ProtocolTests(Base):
 
     def test_every_tool_says_how_to_call_it(self):
         tools = self.exchange({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0]["result"]["tools"]
-        self.assertEqual(len(tools), 7)
+        self.assertEqual(len(tools), len(mcp_server.ALL_TOOLS))
+        self.assertEqual(len({tool["name"] for tool in tools}), len(tools))
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
-        self.assertEqual([tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]], ["link_files", "add_to_collection"])
+        writes = [tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]]
+        self.assertEqual(writes[:2], ["link_files", "add_to_collection"])
+        if mcp_server.EXTENSION:  # The study kit's tools.
+            self.assertEqual(writes[2:], ["assign_to_checklist", "add_route_station"])
 
     def test_it_runs_with_only_the_standard_library(self):
         # -I keeps out site-packages' paths from the environment, as the embedded runtime does.
@@ -197,36 +267,133 @@ class ProtocolTests(Base):
         self.assertEqual(output.stdout.strip(), "PermissionError")
 
 
-@unittest.skipUnless(ClientSession, "The official MCP client is a development dependency.")
+def child_text(raw):
+    """A child's stderr for a failure message: never lost to a decoding error."""
+    return raw.decode("utf-8", errors="backslashreplace")
+
+
+def child_json(stdout, stderr=b""):
+    """The last line a child printed, as JSON. It must be ASCII, so no code page can garble it."""
+    lines = stdout.strip().splitlines()
+    if not lines:
+        raise AssertionError("The client printed nothing. Its stderr:\n" + child_text(stderr))
+    last = lines[-1]
+    if not last.isascii():
+        start = next(i for i, byte in enumerate(last) if byte > 127)
+        raise AssertionError(f"The client's reply is not ASCII at byte {start}: {last[max(0, start - 20):start + 20]!r}. "
+                             "Its stdout followed the console code page instead of UTF-8 with escapes.")
+    return json.loads(last.decode("ascii"))
+
+
+class ChildOutputTests(unittest.TestCase):
+    """The way the official-client test reads its child, on any machine and any console code page."""
+
+    def test_an_isolated_child_sends_chinese_as_ascii_json(self):
+        script = OfficialClientTests.CLIENT.split("import asyncio")[0] + "print(json.dumps({'text': '押金两个月 · 第1套'}))\n"
+        done = subprocess.run([sys.executable, "-I", "-c", script, "", "", "[]", "[]"], capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, child_text(done.stderr))
+        self.assertTrue(done.stdout.isascii(), done.stdout)
+        self.assertEqual(child_json(done.stdout)["text"], "押金两个月 · 第1套")
+
+    def test_a_reply_in_a_console_code_page_is_reported_where_it_breaks(self):
+        garbled = json.dumps({"text": "押金"}, ensure_ascii=False).encode("gbk")
+        with self.assertRaisesRegex(AssertionError, "not ASCII at byte 10"):
+            child_json(b"log line\n" + garbled + b"\n")
+
+    def test_no_reply_shows_what_the_child_said(self):
+        with self.assertRaisesRegex(AssertionError, "(?s)printed nothing.*出错了"):
+            child_json(b"  \n", "出错了".encode("utf-8"))
+
+
+@unittest.skipUnless(HAS_CLIENT, "The official MCP client is a development dependency.")
 class OfficialClientTests(Base):
     """The reference client over a real pipe: what Claude Desktop and others are built on."""
 
+    # The client runs in its own Python. The app blocks every socket for the rest of its process
+    # (offline.py), and asyncio needs a local socket pair, so once another test has imported the
+    # window, a client in this process could not even start its event loop.
+    CLIENT = r"""
+import json, sys
+# -I ignores PYTHONIOENCODING, and a Windows pipe otherwise takes the console code page (GBK on a
+# Chinese system). The parent reads UTF-8, so say so here; the JSON is ASCII-escaped on top of that.
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+# The packaged runtime ignores PYTHONPATH (its ._pth file decides), so the paths come as an argument.
+sys.path[:0] = json.loads(sys.argv[4])
+import os
+if os.name == "nt":
+    try:
+        import pywin32_bootstrap  # pywin32's DLL folder, as its .pth file would add it.
+    except ImportError:
+        pass
+import asyncio
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+async def session(server_file, data, study_tools):
+    server = StdioServerParameters(command=sys.executable, args=[server_file, "--data", data])
+    async with stdio_client(server) as (reading, writing), ClientSession(reading, writing) as client:
+        await client.initialize()
+        tools = await client.list_tools()
+        found = await client.call_tool("search_files", {"query": "押金"})
+        file_id = json.loads(found.content[0].text)["files"][0]["id"]
+        replies = {
+            "text": await client.call_tool("read_file_text", {"file_id": file_id}),
+            "collections": await client.call_tool("list_collections", {}),
+            "files": await client.call_tool("list_collection_files", {"collection": "工作"}),
+            "added": await client.call_tool("add_to_collection", {"collection": "家", "file_ids": [file_id]}),
+            "wrong": await client.call_tool("read_file_text", {"file_id": 99999}),
+        }
+        for name in study_tools:
+            replies[name] = await client.call_tool(name, {})
+        return {"tools": [tool.name for tool in tools.tools],
+                "replies": {key: {"error": bool(reply.is_error), "text": reply.content[0].text} for key, reply in replies.items()}}
+
+print(json.dumps(asyncio.run(session(sys.argv[1], sys.argv[2], json.loads(sys.argv[3])))))
+"""
+
     def test_the_official_client_can_use_every_read_tool(self):
+        if CLIENT_IMPORT_ERROR:
+            self.fail("The official MCP client is here but cannot be imported:\n" + CLIENT_IMPORT_ERROR)
         self.allow(mcp=True, mcp_write=True)
         collection = self.core.create_collection("工作")
         self.core.collect(collection, [row["id"] for row in self.core.search_page("周报")["rows"]])
+        study_tools = ["upcoming_deadlines", "checklist_status", "version_families", "term_summary"] if mcp_server.EXTENSION else []
+        paths = json.dumps([path for path in sys.path if path])
+        # -I: like the packaged runtime, the client gets nothing from the environment but what it is given.
+        # Bytes, not text: the parent decodes them itself, so a wrong encoding is reported, not hidden.
+        done = subprocess.run([sys.executable, "-I", "-c", self.CLIENT, str(Path(mcp_server.__file__)), str(self.data), json.dumps(study_tools), paths],
+                              capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, child_text(done.stderr))
+        result = child_json(done.stdout, done.stderr)
+        replies = result["replies"]
+        self.assertEqual(set(result["tools"]), {tool["name"] for tool in mcp_server.ALL_TOOLS})
+        self.assertIn("押金两个月", json.loads(replies["text"]["text"])["text"])
+        self.assertEqual(json.loads(replies["collections"]["text"])["collections"][0]["name"], "工作")
+        self.assertEqual(json.loads(replies["files"]["text"])["files"][0]["name"], "周报.txt")
+        self.assertEqual(json.loads(replies["added"]["text"])["added"], 1)
+        self.assertTrue(replies["wrong"]["error"])
+        for name in study_tools:  # The study kit's tools answer the reference client too, with JSON it can read.
+            self.assertFalse(replies[name]["error"], replies[name]["text"])
+            json.loads(replies[name]["text"])
 
-        async def session():
-            server = StdioServerParameters(command=sys.executable, args=[str(Path(mcp_server.__file__)), "--data", str(self.data)], env=dict(os.environ))
-            async with stdio_client(server) as (reading, writing), ClientSession(reading, writing) as client:
-                await client.initialize()
-                tools = await client.list_tools()
-                found = await client.call_tool("search_files", {"query": "押金"})
-                file_id = json.loads(found.content[0].text)["files"][0]["id"]
-                text = await client.call_tool("read_file_text", {"file_id": file_id})
-                collections = await client.call_tool("list_collections", {})
-                files = await client.call_tool("list_collection_files", {"collection": "工作"})
-                added = await client.call_tool("add_to_collection", {"collection": "家", "file_ids": [file_id]})
-                wrong = await client.call_tool("read_file_text", {"file_id": 99999})
-                return tools, text, collections, files, added, wrong
 
-        tools, text, collections, files, added, wrong = asyncio.run(session())
-        self.assertEqual({tool.name for tool in tools.tools}, {tool["name"] for tool in mcp_server.TOOLS})
-        self.assertIn("押金两个月", json.loads(text.content[0].text)["text"])
-        self.assertEqual(json.loads(collections.content[0].text)["collections"][0]["name"], "工作")
-        self.assertEqual(json.loads(files.content[0].text)["files"][0]["name"], "周报.txt")
-        self.assertEqual(json.loads(added.content[0].text)["added"], 1)
-        self.assertTrue(wrong.is_error)
+class BundledPathTests(unittest.TestCase):
+    def test_the_folders_pywin32s_pth_file_would_add(self):
+        from _vendor import prepare, search_paths
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for part in ("win32/lib", "pythonwin", "pywin32_system32"):
+                (root / ".vendor" / part).mkdir(parents=True)
+            expected = [str(root / ".vendor"), str(root / ".vendor" / "win32"), str(root / ".vendor" / "win32" / "lib"), str(root / ".vendor" / "pythonwin")]
+            self.assertEqual(search_paths(root), expected)
+            before = list(sys.path)
+            self.addCleanup(lambda: sys.path.__setitem__(slice(None), before))
+            self.assertEqual(prepare(root), expected)
+            self.assertEqual(sys.path[:4], expected)
+            prepare(root)  # A second call adds nothing twice.
+            self.assertEqual(sum(path in expected for path in sys.path), 4)
+            self.assertEqual(search_paths(root / "elsewhere"), [])
 
 
 class RobustnessTests(Base):

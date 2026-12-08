@@ -1,4 +1,5 @@
 """Native Qt integration tests, restricted to the synthetic demo archive."""
+import base64
 import itertools
 import json
 import math
@@ -22,9 +23,18 @@ import character as ui_character
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, QTimer, QUrl
 from PySide6.QtGui import QCloseEvent, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QEnterEvent, QImage, QKeyEvent, QMouseEvent, QPainter, QTextDocument
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QToolTip
 from demo import prepare_demo
 from i18n import set_language, t
 from visual_widgets import _file_key, decode_cover
+
+
+# 32×32, red then blue, 50 ms a frame, looping: made once with Pillow and kept as bytes.
+TWO_FRAME_GIF = (
+    "R0lGODlhIAAgAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABQAAACwAAAAAIAAgAAAINQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzat"
+    "zIsaPHjyBDihxJsqTJkyhTqlzJUmRAACH5BAEFAAEALAAAAAAgACAAgQAA/wAAAAAAAAAAAAg1AAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOK"
+    "HEmypMmTKFOqXMlSZEAAOw=="
+)
 
 
 def pillow():
@@ -33,6 +43,23 @@ def pillow():
     except ImportError:
         return None
     return Image
+
+
+class OwnSettingsWindow(ui.ArchiveWindow):
+    """The demo window with its own settings file, so other test runs sharing the demo cannot change it underneath."""
+
+    settings_file = None
+
+    def load_config(self):
+        if self.settings_file is not None:
+            self.config_file = self.settings_file
+        return super().load_config()
+
+
+def discard(app, window):
+    """Deletes a closed window. Hundreds of them kept alive make every palette switch repolish them all."""
+    window.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 class StayingQuickSearch(ui.QuickSearch):
@@ -110,6 +137,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = scratch.name
         self.window = ui.ArchiveWindow(demo=True, language_override=self.language)
+        self.addCleanup(lambda: discard(self.app, self.window))  # Added first, so it runs after every other cleanup.
         self.window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
         self.window.show()
         self.app.processEvents()
@@ -819,12 +847,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(assistant.picture().toImage().pixelColor(1, 1).name(), "#112233")
 
     def test_an_animated_picture_plays(self):
+        """Qt's own GIF reader plays it, so this runs in the packaged copy too, where Pillow is not installed."""
         assistant = self.assistant()
         path = Path(self.scratch) / "moving.gif"
-        Image = pillow()
-        if Image is None:
-            self.skipTest("Writing a GIF needs Pillow.")
-        Image.new("RGB", (32, 32), "red").save(path, save_all=True, append_images=[Image.new("RGB", (32, 32), "blue")], duration=50, loop=0)
+        path.write_bytes(base64.b64decode(TWO_FRAME_GIF))
         self.window.set_assistant_image(path)
         self.assertIn("idle", assistant.movies)
         self.wait_until(lambda: not assistant.picture().isNull())
@@ -1529,6 +1555,71 @@ class DesktopTests(unittest.TestCase):
         called.assert_not_called()
         self.window.scanning = False
 
+    def arrive(self, name, text):
+        """A file lands in a watched folder: noticed, but not read yet."""
+        source = self.use_library({"old.txt": "already read"})
+        self.window.core.scan_all()
+        self.window.refresh()
+        (source / name).write_text(text, encoding="utf-8")
+        self.window.note_change(str(source), [str(source / name)])
+        self.addCleanup(self.window.change_timer.stop)
+        return source
+
+    def wait_for_scan(self):
+        deadline = time.monotonic() + 10
+        while self.window.scanning and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        for _ in range(3):
+            self.app.processEvents()
+
+    def test_a_search_for_a_file_not_read_yet_says_so_and_reads_it_now(self):
+        self.arrive("刚下载的准考证.txt", "考场 第三考场")
+        self.window.search.setText("准考证")
+        self.window.refresh_results()
+        self.assertIs(self.window.pages.currentWidget(), self.window.empty)
+        self.assertEqual(self.window.empty_title.text(), t("Not read yet"))  # Not "nothing found".
+        self.assertEqual(self.window.empty_hint.text(), t("{count} new files are not read yet. They can be found once they are.", count="1"))
+        self.assertEqual(self.window.empty_action.text(), t("Read now"))
+        self.assertFalse(self.window.empty_action.isHidden())
+        self.window.empty_action.click()
+        self.assertTrue(self.window.scanning)
+        self.assertEqual(self.window.changed_paths, {})
+        self.wait_for_scan()
+        self.assertEqual([row["name"] for row in self.window.rows], ["刚下载的准考证.txt"])  # The search ran again by itself.
+        self.assertIsNot(self.window.pages.currentWidget(), self.window.empty)
+        self.assertTrue(self.window.pending_note.isHidden())
+
+    def test_results_carry_a_quiet_note_while_files_wait(self):
+        self.arrive("新的.txt", "内容")
+        self.window.search.setText("old")
+        self.window.refresh_results()
+        self.assertTrue(self.window.rows)
+        self.assertFalse(self.window.pending_note.isHidden())
+        self.assertIn("1", self.window.pending_note.text())
+
+    def test_nothing_is_said_when_nothing_waits(self):
+        self.use_library({"old.txt": "already read"})
+        self.window.core.scan_all()
+        self.window.search.setText("nowhere to be found")
+        self.window.refresh_results()
+        self.assertEqual(self.window.pending_text(), "")
+        self.assertEqual(self.window.empty_title.text(), t('Nothing found for "{query}"', query="nowhere to be found"))
+        self.window.search.setText("old")
+        self.window.refresh_results()
+        self.assertTrue(self.window.pending_note.isHidden())
+
+    def test_quick_search_notes_files_not_read_yet(self):
+        self.arrive("刚下载的准考证.txt", "考场")
+        quick = self.open_quick()
+        self.type_quick(quick, "准考证")
+        self.assertFalse(quick.pending.isHidden())
+        self.assertEqual(quick.pending.text(), self.window.pending_text())
+        self.assertTrue(quick.hint.text().startswith(t("Not read yet")))
+        self.window.changed_paths = {}
+        self.type_quick(quick, "old")
+        self.assertTrue(quick.pending.isHidden())
+
     def open_quick(self):
         quick = StayingQuickSearch(self.window)
         quick.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
@@ -1749,7 +1840,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(table.isVisible())
         self.assertFalse(self.window.preview_text.isVisible())
         self.assertEqual((table.horizontalHeaderItem(1).text(), table.item(1, 1).text()), ("金额", "300"))
-        self.assertEqual(table.item(1, 0).foreground().color().name().upper(), ui.ACCENT.upper())
+        self.assertEqual(table.item(1, 0).foreground().color().name().upper(), ui.theme.ACCENT.upper())
 
     def test_a_document_goes_back_to_text_after_a_sheet(self):
         self.use_library({"预算.csv": "项目,金额\n物业费,1200\n", "备忘.txt": "内容"})
@@ -1910,6 +2001,27 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.window.section_title.text(), t("Pick up where you left off"))
         self.assertEqual(self.window.deck_focus_label.text(), used["name"])
         self.assertIn(t("Used {date}", date=ui.date_text(time.time())), self.window.deck_focus_meta.text())
+        # The bar under the deck acts on the chosen file.
+        self.assertFalse(self.window.select_bar.isHidden())
+        with patch.object(self.window, "open_file") as opened, patch.object(self.window, "reveal_file") as revealed:
+            self.window.deck_open.click()
+            self.window.deck_folder.click()
+        opened.assert_called_once_with(used["id"])
+        revealed.assert_called_once_with(used["id"])
+        # Files from the past week show as tiles under it, newest first, with where they came from.
+        self.assertEqual([row["id"] for row in self.window.fresh_rows], [row["id"] for row in self.window.rows[:ui.FRESH_TILES]])
+        self.assertEqual(len(self.window.fresh_tiles), ui.FRESH_TILES)
+        with patch.object(self.window, "select_file") as picked:
+            self.window.fresh_tiles[0].click()
+        picked.assert_called_once_with(self.window.fresh_rows[0]["id"])
+        self.window.set_view("grid")
+        self.assertEqual(self.window.fresh_rows, [])  # Only beside the deck.
+        self.window.set_view("fan")
+
+    def test_where_a_new_file_came_from(self):
+        self.assertEqual(ui.arrival_source({"path": "/home/me/Documents/WeChat Files/wxid/FileStorage/File/a.pdf"}), t("From WeChat/QQ"))
+        self.assertEqual(ui.arrival_source({"path": "/home/me/Downloads/a.pdf"}), t("From {folder}", folder="Downloads"))
+        self.assertEqual(ui.arrival_source({"path": ""}), t("New"))
 
     def test_opening_copying_and_revealing_count_as_use(self):
         self.addCleanup(self.app.clipboard().clear)
@@ -1996,18 +2108,45 @@ class DesktopTests(unittest.TestCase):
         self.window.config["words_tip_done"] = True
         self.addCleanup(self.window.config.pop, "words_tip_done", None)
         self.window.config.pop("autostart_asked", None)
+        # The tip for chat apps' folders comes first; this computer's own WeChat must not decide the outcome.
         with patch.object(ui, "AUTOSTART_AVAILABLE", True), patch.object(ui, "autostart_enabled", return_value=False), \
-                patch.object(ui, "set_autostart") as turn_on:
+                patch.object(ui, "chat_folders", return_value=[]), patch.object(ui, "set_autostart") as turn_on:
             self.window.used_total = 0
             self.window.refresh_tip()
+            self.assertIsNone(self.window.next_tip())
             self.assertFalse(self.window.tip.isVisible())
             self.window.used_total = 1
             self.window.refresh_tip()
             self.assertTrue(self.window.tip.isVisible())
+            self.assertEqual(self.window.tip_id, "autostart")
+            turn_on.assert_not_called()  # Only a yes turns it on.
             self.window.accept_tip()
             turn_on.assert_called_once()
             self.assertTrue(turn_on.call_args.args[0])
             self.assertFalse(self.window.tip.isVisible())
+            self.assertTrue(self.window.config.get("autostart_asked"))
+            self.window.refresh_tip()
+            self.assertIsNone(self.window.next_tip())  # Asked once.
+
+    def test_the_tip_for_chat_folders_comes_before_starting_with_windows(self):
+        self.window.hotkey = MagicMock(active=True)
+        self.addCleanup(setattr, self.window, "hotkey", None)
+        self.window.demo = False
+        self.addCleanup(setattr, self.window, "demo", True)
+        for key in ("autostart_asked", "chat_tip_done", "words_tip_done"):
+            self.window.config.pop(key, None)  # The demo's saved state may hold them from an earlier run.
+            self.addCleanup(self.window.config.pop, key, None)
+        self.window.config["words_tip_done"] = True
+        wechat = Path(self.scratch) / "WeChat Files" / "wxid_test" / "FileStorage" / "File"
+        wechat.mkdir(parents=True)
+        with patch.object(ui, "AUTOSTART_AVAILABLE", True), patch.object(ui, "autostart_enabled", return_value=False), \
+                patch.object(ui, "chat_folders", return_value=[{"app": "WeChat", "account": "wxid_test", "path": wechat}]):
+            self.window.used_total = 1
+            self.window.refresh_tip()
+            self.assertEqual(self.window.tip_id, "chat")
+            self.window.dismiss_tip()
+            self.assertTrue(self.window.config.get("chat_tip_done"))
+            self.assertEqual(self.window.tip_id, "autostart")
 
     def test_saying_not_now_to_starting_with_windows_changes_nothing(self):
         self.window.tip_id = "autostart"
@@ -2211,9 +2350,25 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn(t("Copy text"), [action.text() for action in menu.actions()])
 
     def test_photos_are_offered_on_first_run(self):
+        """The usual places, each once. Chat apps are looked for separately, so they are left out here."""
         folder = Path(self.scratch)
-        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(folder)):
+        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(folder)), patch.object(ui, "chat_folders", return_value=[]):
             self.assertEqual(ui.suggested_folders(), [("Documents", str(folder))])
+
+    def test_chat_apps_file_folders_are_offered_after_the_usual_places(self):
+        usual = Path(self.scratch) / "Documents"
+        wechat = Path(self.scratch) / "WeChat Files" / "wxid_test" / "FileStorage" / "File"
+        qq = Path(self.scratch) / "Tencent Files" / "12345" / "FileRecv"
+        for path in (usual, wechat, qq):
+            path.mkdir(parents=True)
+        chats = [{"app": "WeChat", "account": "wxid_test", "path": wechat}, {"app": "QQ", "account": "12345", "path": qq},
+                 {"app": "WeChat", "account": "again", "path": usual}]  # A chat folder that is also a usual place is offered once.
+        with patch.object(ui.QStandardPaths, "writableLocation", return_value=str(usual)), patch.object(ui, "chat_folders", return_value=chats):
+            self.assertEqual(ui.suggested_folders(), [
+                ("Documents", os.path.normpath(str(usual))),
+                ("Files received in WeChat", os.path.normpath(str(wechat))),
+                ("Files received in QQ", os.path.normpath(str(qq))),
+            ])
 
     def test_the_copied_message_clears_itself(self):
         self.window.show_status("copied", 5)
@@ -2368,6 +2523,555 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.window.rows)
         self.assertTrue(all(ord(ch) < 0x2E80 for row in self.window.rows for ch in row["name"]))
         self.assertEqual(self.window.load_config()["language"], "en")
+
+
+class ShellTests(unittest.TestCase):
+    """The window's shell: sections that fold, the icon rail, the sliding pill, toasts and motion."""
+
+    language = "zh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ui.QApplication.instance() or ui.QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(ui.STYLE)
+        prepare_demo(ui.BASE, cls.language)
+
+    def setUp(self):
+        state = ui.BASE / ".demo-data" / "ui-state.json"
+        try:
+            config = json.loads(state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion"):
+            config.pop(key, None)
+        state.write_text(json.dumps(config), encoding="utf-8")
+        self.window = self.open_window()
+        self.addCleanup(lambda: discard(self.app, self.window))  # Runs last.
+        self.addCleanup(self.forget_shell_state)
+
+    def open_window(self):
+        if not getattr(self, "settings", None):
+            folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+            self.addCleanup(folder.cleanup)
+            self.settings = Path(folder.name) / "ui-state.json"
+            self.settings.write_text('{"greeted": true}', encoding="utf-8")
+        window = type("ShellWindow", (OwnSettingsWindow,), {"settings_file": self.settings})(demo=True, language_override=self.language)
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        window.show()
+        self.app.processEvents()
+        return window
+
+    def tearDown(self):
+        self.window.close()
+        self.app.processEvents()
+        set_language("en")
+
+    def forget_shell_state(self):
+        """The demo's settings file is shared, so nothing folded here leaks into other tests."""
+        ui.fun.set_reduced(False)
+        config = self.window.load_config()
+        for key in ("collapsed_sections", "sidebar_rail", "reduced_motion", "modules", "appearance", "density"):
+            config.pop(key, None)
+        self.window.config = config
+        self.window.save_config()
+
+    def settle(self, ms=420):
+        QTest.qWait(ms)
+        self.app.processEvents()
+
+    def test_a_folded_section_hides_its_rows_counts_them_and_is_remembered(self):
+        types = self.window.sections["types"]
+        count = self.window.type_nav.count()
+        self.assertGreater(count, 0)
+        self.assertFalse(types.body.isHidden())
+        self.assertEqual(types.header.caption(), t("Types"))
+        QTest.mouseClick(types.header, ui.Qt.LeftButton)
+        self.assertTrue(types.animation.state() == ui.QVariantAnimation.Running or types.body.isHidden())
+        self.settle()
+        self.assertTrue(types.body.isHidden())
+        self.assertEqual(types.header.turn, 0.0)
+        self.assertEqual(types.header.caption(), f"{t('Types')} \u00b7 {count}")
+        self.assertEqual(self.window.load_config()["collapsed_sections"], ["types"])
+        self.window.close()
+        self.window = self.open_window()
+        self.assertTrue(self.window.sections["types"].collapsed)
+        self.assertTrue(self.window.sections["types"].body.isHidden())
+        self.assertFalse(self.window.sections["folders"].collapsed)
+        QTest.mouseClick(self.window.sections["types"].header, ui.Qt.LeftButton)
+        self.settle()
+        self.assertFalse(self.window.sections["types"].body.isHidden())
+        self.assertEqual(self.window.load_config()["collapsed_sections"], [])
+
+    def test_the_sidebar_folds_to_a_rail_by_button_and_by_ctrl_b(self):
+        window = self.window
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        window.rail_button.click()
+        self.settle()
+        self.assertEqual(window.sidebar.width(), ui.RAIL_WIDTH)
+        self.assertTrue(window.load_config()["sidebar_rail"])
+        row = window.nav_buttons["all"]
+        self.assertEqual(row.text(), "")
+        self.assertIn(t("All files"), row.toolTip())
+        # Modules and the way to the library stay in reach; folders, all one glyph, step aside.
+        for place in ("library", *(f"study:{key}" for key in window.enabled_modules())):
+            self.assertTrue(window.nav_buttons[place].isVisible(), place)
+        self.assertFalse(window.sections["folders"].isVisible())
+        self.assertFalse(window.sections["modules"].header.isVisible())
+        shortcut = next(s for s in window.shortcuts if s.key().toString() == "Ctrl+B")
+        shortcut.activated.emit()
+        self.settle()
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        self.assertEqual(row.text(), t("All files"))
+        self.assertFalse(window.load_config()["sidebar_rail"])
+        window.set_rail(True, animate=False)
+        window.close()
+        self.window = self.open_window()
+        self.assertEqual(self.window.sidebar.width(), ui.RAIL_WIDTH)
+        self.assertTrue(self.window.rail)
+
+    def test_the_pill_slides_to_the_selected_row(self):
+        indicator = self.window.nav_indicator
+        self.settle(50)
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["all"]))
+        self.window.select_place("favorites")
+        self.assertEqual(indicator.animation.state(), ui.QVariantAnimation.Running)
+        self.assertNotEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["favorites"]))
+        self.settle()
+        self.assertEqual(indicator.target, self.window.nav_buttons["favorites"])
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["favorites"]))
+        # Folding the section that holds the selected row hides the pill rather than leaving it floating.
+        self.window.select_place("type:Documents")
+        self.settle()
+        self.window.set_section_collapsed("types", True, animate=False)
+        self.assertTrue(indicator.isHidden())
+        self.window.set_section_collapsed("types", False, animate=False)
+        self.settle(60)  # Once the rows are laid out again.
+        self.assertFalse(indicator.isHidden())
+        self.assertEqual(indicator.geometry(), indicator.rect_for(self.window.nav_buttons["type:Documents"]))
+
+    def test_a_copy_is_confirmed_by_a_toast(self):
+        self.addCleanup(self.app.clipboard().clear)
+        self.window.select_file(self.window.rows[0]["id"])
+        self.assertTrue(self.window.copy_file())
+        toast = self.window.main_area.findChild(ui.fun.Toast, "funToast")
+        self.assertIsNotNone(toast)
+        self.assertTrue(toast.isVisible())
+        self.assertEqual(toast.text, t("Copied \u00b7 paste it into a chat"))
+        self.assertTrue(toast.check)
+        self.assertTrue(toast.timer.isActive())
+        self.settle(300)
+        self.assertGreater(toast.opacity, .95)
+        self.assertLessEqual(toast.geometry().bottom(), self.window.main_area.height())
+        toast.leave()
+        self.settle(400)
+        self.assertFalse(toast.isVisible())
+        # A message that lasts, such as progress, stays a quiet line instead.
+        self.window.show_status("working")
+        self.assertEqual(self.window.status.text(), "working")
+        self.assertFalse(self.window.status.isHidden())
+
+    def test_buttons_squash_when_pressed_and_settle_after(self):
+        button = self.window.add_button
+        QTest.mousePress(button, ui.Qt.LeftButton)
+        self.assertIsInstance(button.graphicsEffect(), ui.fun.Motion)
+        self.settle(150)
+        self.assertLess(button.graphicsEffect().scale, 1.0)
+        QTest.mouseRelease(button, ui.Qt.LeftButton, pos=ui.QPoint(-50, -50))
+        self.settle()
+        self.assertIsNone(button.graphicsEffect())
+
+    def test_a_page_change_dissolves_without_waiting(self):
+        self.window.select_place("links")
+        self.assertIs(self.window.pages.currentWidget(), self.window.links_page)
+        shots = self.window.pages.findChildren(ui.fun._Snapshot)
+        self.assertEqual(len(shots), 1)
+        self.assertTrue(shots[0].testAttribute(ui.Qt.WA_TransparentForMouseEvents))
+        self.settle()
+        self.assertEqual(self.window.pages.findChildren(ui.fun._Snapshot), [])
+
+    def test_search_results_fade_in_one_after_another(self):
+        self.window.set_view("list")
+        reveal = self.window.list.itemDelegate().reveal
+        self.assertFalse(reveal.running)  # Only a new query or place fades in; a change of view does not.
+        self.window.select_place("recent")
+        self.assertTrue(self.window.rows)
+        self.assertTrue(reveal.running)
+        self.assertLess(reveal.alpha(5), reveal.alpha(0) + 1e-9)
+        self.settle(1000)
+        self.assertFalse(reveal.running)
+        self.assertEqual(reveal.alpha(5), 1.0)
+
+    def test_module_pages_keep_still_when_the_sidebar_changes(self):
+        """Adding or removing a module refreshes the sidebar; the page beside it must not jump."""
+        self.window.config.pop("modules", None)
+        self.window.select_place("library")
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.assertTrue(self.window.chip_row.isHidden())
+        self.settle(50)
+        top = self.window.pages.mapTo(self.window, ui.QPoint(0, 0)).y()
+        key = next(iter(self.window.study_classes))
+        self.addCleanup(self.window.config.pop, "modules", None)
+        self.window.set_module_enabled(key, True)
+        self.app.processEvents()
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.assertEqual(self.window.pages.mapTo(self.window, ui.QPoint(0, 0)).y(), top)
+        self.window.select_place(f"study:{key}")
+        self.window.set_module_enabled(key, False)
+        self.assertTrue(self.window.filter_row.isHidden())
+        self.window.select_place("all")
+        self.assertFalse(self.window.filter_row.isHidden())
+
+    def test_connected_tools_show_in_settings_without_a_global_shortcut(self):
+        self.window.hotkey = None
+        shown = []
+
+        def look():
+            dialog = self.app.activeModalWidget()
+            shown.extend(box.text() for box in dialog.findChildren(ui.QCheckBox))
+            dialog.reject()
+
+        ui.QTimer.singleShot(0, look)
+        with patch.object(self.window, "add_connected_tools", wraps=self.window.add_connected_tools) as tools:
+            self.window.show_settings()
+        tools.assert_called_once()
+        self.assertTrue(shown)
+
+    def test_reduced_motion_makes_everything_instant(self):
+        self.addCleanup(self.app.clipboard().clear)  # A file left on the offscreen clipboard crashes Qt at exit.
+        window = self.window
+        window.set_reduced_motion(True)
+        window.set_rail(True)
+        self.assertEqual(window.sidebar.width(), ui.RAIL_WIDTH)
+        window.set_rail(False)
+        self.assertEqual(window.sidebar.width(), ui.SIDEBAR_WIDTH)
+        window.set_section_collapsed("types", True)
+        self.assertTrue(window.sections["types"].body.isHidden())
+        self.assertEqual(window.sections["types"].animation.state(), ui.QVariantAnimation.Stopped)
+        window.select_place("favorites")
+        self.assertEqual(window.nav_indicator.animation.state(), ui.QVariantAnimation.Stopped)
+        self.assertEqual(window.nav_indicator.geometry(), window.nav_indicator.rect_for(window.nav_buttons["favorites"]))
+        window.select_place("links")
+        self.assertEqual(window.pages.findChildren(ui.fun._Snapshot), [])
+        window.set_view("list")
+        window.select_place("all")
+        self.assertTrue(window.rows)
+        self.assertFalse(window.list.itemDelegate().reveal.running)
+        window.select_file(window.rows[0]["id"])
+        self.app.processEvents()
+        self.assertIsNone(window.details.graphicsEffect())
+        window.copy_file()
+        toast = window.main_area.findChild(ui.fun.Toast, "funToast")
+        self.assertEqual((toast.opacity, toast.rise), (1.0, 0.0))
+        toast.leave()
+        self.assertFalse(toast.isVisible())
+        QTest.mousePress(window.add_button, ui.Qt.LeftButton)
+        self.assertIsNone(window.add_button.graphicsEffect())
+        QTest.mouseRelease(window.add_button, ui.Qt.LeftButton, pos=ui.QPoint(-50, -50))
+
+
+class ShellThemeTests(ShellTests):
+    """The shell in the light palette, switched while it runs, and back to dark unchanged."""
+
+    # Only these run here; the inherited shell tests already ran in ShellTests.
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.back_to_dark)
+
+    def back_to_dark(self):
+        ui.theme.use("dark")
+        self.app.setStyleSheet(ui.build_style())
+
+    def light(self):
+        self.window.set_appearance("light")
+        self.app.processEvents()
+        self.assertEqual(ui.theme.name, "light")
+
+    def test_bigger_buttons_for_a_finger(self):
+        self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))
+        probe = ui.button("打开", None, None, "primary")
+        probe.setParent(self.window.main_area)
+        probe.show()
+        self.app.processEvents()
+        row = self.window.nav_buttons["all"]
+        before = (probe.sizeHint().height(), row.sizeHint().height())
+        self.assertLessEqual(before[0], 38)
+        self.window.set_density("touch")
+        self.app.processEvents()
+        self.assertEqual(self.window.config["density"], "touch")
+        self.assertGreaterEqual(probe.sizeHint().height(), 44)
+        self.assertGreaterEqual(row.sizeHint().height(), 44)
+        self.window.set_density("pointer")
+        self.app.processEvents()
+        self.assertEqual((probe.sizeHint().height(), row.sizeHint().height()), before)
+        probe.deleteLater()
+
+    def test_the_preview_buttons_fit_a_narrow_panel(self):
+        """At the smallest window the preview is 300 wide: its buttons drop their words, never get cut."""
+        window = self.window
+        window.resize(1100, 700)
+        row = window.core.search("", limit=1)[0]
+        window.select_file(row["id"])
+        if row.get("favorite"):
+            window.toggle_favorite()  # "已收藏" is wider; start from the usual "收藏".
+            self.addCleanup(window.core.set_favorite, row["id"], True)
+        self.app.processEvents()
+
+        def check():
+            margins = window.details.layout().contentsMargins()
+            room = window.details.width() - margins.left() - margins.right()
+            for keep, row, spacing in window.detail_rows:
+                shown = [widget for widget in (*keep, *row) if not widget.isHidden()]
+                self.assertLessEqual(sum(w.sizeHint().width() for w in shown) + spacing * (len(shown) - 1), room)
+                for widget in row:
+                    self.assertTrue(widget.text() or widget.toolTip())  # An icon alone still says what it does.
+            self.assertTrue(keep[0].text() for keep, _, _ in window.detail_rows[:1])
+            self.assertLessEqual(window.path_label.fontMetrics().horizontalAdvance(window.path_label.text()), room)
+
+        self.assertTrue(window.details.isVisible())
+        check()
+        self.assertEqual(window.detail_rows[0][0][0].text(), "打开文件")  # Open always keeps its words.
+        window.resize(1600, 900)
+        self.app.processEvents()
+        check()
+        self.assertEqual(window.detail_rows[0][1][0].text(), "复制文件")  # With room, the words come back.
+        window.toggle_favorite()
+        self.app.processEvents()
+        check()
+        self.assertIn("已收藏", (window.favorite_button.text(), window.favorite_button.toolTip()))  # Words or tooltip follow the state.
+        window.toggle_favorite()
+        self.app.processEvents()
+        check()
+        self.assertEqual(window.favorite_button.text(), "收藏")
+
+    def settle_until(self, done, seconds=5):
+        limit = time.monotonic() + seconds
+        while not done() and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(.01)
+        return done()
+
+    def test_icon_only_preview_buttons_say_their_words_while_another_window_is_active(self):
+        """On Windows Roo, the island or another program can be the active window while the pointer is here.
+
+        The buttons still lit up under the pointer, but Qt shows tooltips only in the active window,
+        so an icon-only button never said what it does.
+        """
+        if ui.QGuiApplication.platformName() != "offscreen":
+            self.skipTest("moves the pointer over a real window")
+        window = self.window
+        window.hide()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, False)  # The pointer only reaches a window that is shown.
+        window.resize(1100, 700)
+        window.show()
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        other = ui.QWidget()
+        self.addCleanup(other.close)
+        other.setGeometry(1400, 0, 200, 200)
+        other.show()
+        other.activateWindow()
+        self.assertTrue(self.settle_until(lambda: other.isActiveWindow() and not window.isActiveWindow()))
+        icons = [widget for _, row, _ in window.detail_rows for widget in row if not widget.isHidden() and not widget.text()]
+        self.assertGreaterEqual(len(icons), 3)  # 复制文件, 收藏, 标签, 显示位置, 收藏集 at 300 wide.
+        self.addCleanup(QToolTip.hideText)
+        for widget in icons:
+            QTest.mouseMove(widget, widget.rect().center())
+            self.assertTrue(self.settle_until(QToolTip.isVisible), widget.toolTip())
+            self.assertEqual(QToolTip.text(), widget.toolTip())
+            self.assertEqual(widget.accessibleName(), widget.toolTip())
+            QToolTip.hideText()
+            QTest.mouseMove(window.main_area, QPoint(5, 5))
+            self.settle_until(lambda: not QToolTip.isVisible(), 1)
+
+    def test_roo_steps_aside_from_the_open_buttons_and_comes_back(self):
+        """Maximised, her corner of the screen is the window's corner: the home Open button and the preview's actions."""
+        window = self.window
+        area = ui.QRect(0, 0, 1920, 1040)  # A 1080p screen above the taskbar.
+        window.assistant_area = lambda rect: area
+        sizing = patch("assistant.side_for", return_value=135)  # Her medium size on that screen.
+        sizing.start()
+        self.addCleanup(sizing.stop)
+        roo = ui.Assistant(Path(self.settings).parent / "assistant")
+        roo.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        self.addCleanup(roo.close)
+        window.assistant = roo
+        self.addCleanup(setattr, window, "assistant", None)
+        window.reduced_motion = True  # She jumps instead of gliding, so each spot can be checked at once.
+        self.addCleanup(setattr, window, "reduced_motion", False)
+        corner = QPoint(area.right() - roo.width() - 24, area.bottom() - roo.height() - 24)  # Where place_assistant puts her.
+        roo.move(corner)
+        roo.show()
+        window.roo_home = corner
+        window.select_place("all")
+        window.setGeometry(area)
+        self.app.processEvents()
+
+        def keys():
+            widgets = [window.deck_open, window.deck_folder, window.path_label,
+                       *(widget for keep, row, _ in window.detail_rows for widget in (*keep, *row))]
+            return [widget for widget in widgets if widget.isVisible()]
+
+        def covered():
+            return [widget.text() or widget.toolTip() for widget in keys()
+                    if ui.QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()).intersects(roo.geometry())]
+
+        self.assertTrue(window.deck_open.isVisible())
+        self.assertIn("打开文件", covered())  # The report: her corner sits on the home Open button.
+        self.assertTrue(self.settle_until(lambda: not covered()))  # Resizing the window was enough to send her aside.
+        self.assertTrue(area.contains(roo.geometry()))
+        self.assertTrue(roo.isVisible())
+        window.select_file(window.core.search("", limit=1)[0]["id"])
+        self.assertTrue(window.details.isVisible())
+        self.assertTrue(self.settle_until(lambda: not covered()), covered())  # The preview's rows and path too.
+        self.assertTrue(area.contains(roo.geometry()))
+        window.close_details()
+        self.assertTrue(self.settle_until(lambda: not covered()), covered())
+        window.setGeometry(200, 100, 1100, 700)  # Nothing near her corner now: she goes back to it.
+        self.assertTrue(self.settle_until(lambda: roo.pos() == corner), roo.pos())
+        window.setGeometry(area)
+        self.assertTrue(self.settle_until(lambda: not covered() and roo.pos() != corner))
+        window.hide()  # In the tray: her own spot again.
+        self.assertTrue(self.settle_until(lambda: roo.pos() == corner), roo.pos())
+        window.show()
+        roo.pressed_at = QPoint(5, 5)  # Held: she is not pulled out of the hand.
+        window.setGeometry(area)
+        self.settle_until(lambda: False, .4)
+        self.assertEqual(roo.pos(), corner)
+        roo.pressed_at = None
+
+    def test_roo_measures_the_buttons_where_the_window_was_put_not_where_its_native_window_was(self):
+        """The Windows check moves a window that is never shown; its native window stays where Windows made it.
+
+        mapToGlobal follows the native window once it has reported back, so on the 4070 the buttons looked
+        hundreds of pixels away from Roo: covered_before was false and every 'clear' passed without her moving.
+        """
+        if ui.QGuiApplication.platformName() != "offscreen":
+            self.skipTest("needs a native window that reports back, then a move that is not shown")
+        window = self.window
+        window.hide()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, False)
+        window.setGeometry(300, 200, 1100, 700)
+        window.show()  # The native window reports its spot, as Windows does when it creates one.
+        self.app.processEvents()
+        window.setAttribute(ui.Qt.WA_DontShowOnScreen, True)
+        window.select_place("all")
+        window.setGeometry(0, 0, 1920, 1040)
+        self.app.processEvents()
+        placed = window.geometry().topLeft() + window.deck_open.mapTo(window, QPoint(0, 0))
+        self.assertNotEqual(window.deck_open.mapToGlobal(QPoint(0, 0)), placed)  # The 4070's picture.
+        self.assertEqual(window.on_screen(window.deck_open, window.deck_open.rect()).topLeft(), placed)
+        self.assertIn(ui.QRect(placed, window.deck_open.size()), window.roo_keep_clear())
+
+    def test_bigger_buttons_hold_with_a_shorter_line_of_text(self):
+        """Segoe UI's line is a few pixels shorter than Linux's fonts; padding alone came to 43 on Windows."""
+        self.addCleanup(lambda: (ui.theme.set_density("pointer"), self.app.setStyleSheet(ui.build_style())))
+        probes = [ui.button("打开", None, None, name) for name in ("primary", "", "signal")]
+        for probe in probes:
+            probe.setParent(self.window.main_area)
+            probe.setStyleSheet("font-size:10px;")  # A line well under any system font's at 14px.
+            probe.show()
+        row = self.window.nav_buttons["all"]
+        row.setStyleSheet("font-size:10px;")
+        self.addCleanup(row.setStyleSheet, "")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {36})
+        self.assertGreaterEqual(row.sizeHint().height(), 34)
+        self.window.set_density("touch")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {44})
+        self.assertGreaterEqual(row.sizeHint().height(), 44)
+        self.window.set_density("pointer")
+        self.app.processEvents()
+        self.assertEqual({probe.sizeHint().height() for probe in probes}, {36})
+        for probe in probes:
+            probe.deleteLater()
+
+    def test_the_deck_and_its_tiles_take_the_paper(self):
+        deck = self.window.deck
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.DARK["BG"].lower())
+        self.light()
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.LIGHT["BG"].lower())
+        self.assertIn(ui.theme.LIGHT["BG"], deck.styleSheet())
+        self.window.set_appearance("dark")
+        self.assertEqual(deck.backgroundBrush().color().name(), ui.theme.DARK["BG"].lower())
+
+    def test_marked_words_in_the_preview_are_marked_again(self):
+        self.window.search.setText("认知负荷")
+        self.window.refresh_results()
+        self.window.select_file(self.window.rows[0]["id"])
+        marks = lambda: {s.format.background().color().name() for s in self.window.preview_text.extraSelections()}
+        self.assertEqual(marks(), {ui.theme.DARK["MARK_BG"].lower()})
+        self.light()
+        self.assertEqual(marks(), {ui.theme.LIGHT["MARK_BG"].lower()})
+
+    def test_roos_words_follow_the_palette(self):
+        bubble = ui.Bubble() if hasattr(ui, "Bubble") else __import__("assistant").Bubble()
+        self.addCleanup(bubble.deleteLater)
+        self.assertIn(ui.theme.DARK["TEXT"], bubble.text.styleSheet())
+        self.light()
+        bubble.apply_theme()
+        self.assertIn(ui.theme.LIGHT["TEXT"], bubble.text.styleSheet())
+
+    def test_the_pill_and_the_toast_are_painted_in_the_light_palette(self):
+        self.light()
+        self.settle(60)
+        pill = self.window.nav_indicator
+        # On the sunken light sidebar the selected row is a small card.
+        self.assertEqual(pill.grab().toImage().pixelColor(pill.width() // 2, pill.height() // 2).name(), ui.theme.LIGHT["CARD"].lower())
+        toast = ui.fun.toast(self.window.main_area, "x", 2)
+        self.settle(300)
+        image = toast.grab().toImage()
+        middle = image.pixelColor(image.width() - 20, image.height() // 2)
+        self.assertEqual(middle.name(), ui.theme.LIGHT["RAISED_HOVER"].lower())
+
+    def test_appearance_switches_while_settings_is_open(self):
+        seen = {}
+
+        def choose():
+            # This window's own Settings, not whatever another test left modal.
+            dialog = self.window.appearance_buttons["light"].window()
+            try:
+                self.window.appearance_buttons["light"].click()
+                self.app.processEvents()
+                seen["theme"] = ui.theme.name
+                seen["checked"] = self.window.appearance_buttons["light"].isChecked()
+                seen["style"] = ui.theme.LIGHT["BG"] in self.app.styleSheet()
+                seen["open"] = dialog.isVisible()
+            finally:
+                dialog.reject()
+
+        ui.QTimer.singleShot(0, choose)
+        self.window.show_settings()
+        self.assertEqual(seen, {"theme": "light", "checked": True, "style": True, "open": True})
+        self.assertEqual(self.window.config["appearance"], "light")
+        self.assertEqual(self.window.load_config().get("appearance"), "light")
+
+    def test_dark_again_looks_exactly_like_dark(self):
+        self.window.set_reduced_motion(True)  # Nothing mid-flight in either picture.
+        self.window.set_view("grid")
+        self.window.select_file(self.window.rows[0]["id"])
+        self.settle(100)
+        before = self.window.grab().toImage()
+        self.light()
+        self.settle(100)
+        lit = self.window.grab().toImage()
+        self.window.set_appearance("dark")
+        self.settle(100)
+        after = self.window.grab().toImage()
+        self.assertNotEqual(lit, before)
+        self.assertEqual(after, before)
+
+    # The inherited shell tests stay with ShellTests.
+    test_a_folded_section_hides_its_rows_counts_them_and_is_remembered = None
+    test_the_sidebar_folds_to_a_rail_by_button_and_by_ctrl_b = None
+    test_the_pill_slides_to_the_selected_row = None
+    test_a_copy_is_confirmed_by_a_toast = None
+    test_buttons_squash_when_pressed_and_settle_after = None
+    test_a_page_change_dissolves_without_waiting = None
+    test_search_results_fade_in_one_after_another = None
+    test_module_pages_keep_still_when_the_sidebar_changes = None
+    test_connected_tools_show_in_settings_without_a_global_shortcut = None
+    test_reduced_motion_makes_everything_instant = None
 
 
 class EnglishDefaultTests(unittest.TestCase):

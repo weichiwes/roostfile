@@ -21,6 +21,7 @@ import hashlib
 import heapq
 import os
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -30,18 +31,32 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core import VERSIONED_EXTS
-from theme import FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+import theme
 
-# Thresholds were tuned on the study demo (study_demo.py) and on the cases below:
-# 简历终版 / 简历终版(2) / 简历-字节 belong together, 简历_英文 does not (different
-# text), and two different 六级 papers that share their section headings do not.
+# Grouping is conservative, because a wrong merge hides a file inside someone else's
+# family. Which digits in a name matter is explicit:
+#   - Version markers do not: (1), v2, 终稿, 最新, 导师改3, 第2稿, and editions 2026版 / 第2版 /
+#     2nd edition. They come off the name (strong_base) and two names that differ only
+#     there are the same name.
+#   - Every other number does: 第1套 / 第2套, 2023年12月 / 2024年6月, 第3章, 作业1, Q1,
+#     Lab 3, a date such as 0927. Names that differ only in those are different
+#     documents unless the text is nearly identical (NEAR_SIM).
+# Pairs and the bar each must clear (similarity is Jaccard on 3-character shingles):
+#   same bytes ............................................. always (一模一样)
+#   same name, same folder ................................. SAME_FOLDER_SIM, or either has no text
+#   same name, different folders ........................... CROSS_FOLDER_SIM (作业.docx in two courses stays apart)
+#   same name once a -公司 / _岗位 tag is off (no digits) .... LOOSE_SIM in one folder, else CROSS_FOLDER_SIM
+#   names that differ only in numbers that matter .......... NEAR_SIM
+#   unrelated names ........................................ TEXT_SIM
 SHINGLE = 3
 SKETCH = 256  # Bottom-k sketch size: exact Jaccard below this many shingles, an estimate above.
 MIN_TEXT = 20  # Fewer characters than this and the text says nothing about kinship.
 TEXT_ONLY_MIN = 40
-STRONG_SIM = .10  # Same name once version tails are off, in different folders.
-LOOSE_SIM = .20  # Same name once a -公司 / _岗位 tag is off too.
-TEXT_SIM = .70  # Different names, text alone.
+SAME_FOLDER_SIM = .15
+CROSS_FOLDER_SIM = .60
+LOOSE_SIM = .25
+NEAR_SIM = .90
+TEXT_SIM = .80
 BOILERPLATE_BASES = 4  # A line found in this many unrelated documents is a header or footer, not content.
 MAX_TEXT = 20_000  # The opening 20,000 characters say enough about kinship.
 MAX_HASH_BYTES = 512 * 1024 * 1024
@@ -65,17 +80,21 @@ _WORDS_LATIN = (
     r"copy(?:\s*\d+)?|edited|revised|updated?|backup|bak|改|"
     r"(?:advisor|supervisor|teacher|prof|tutor)?\s*(?:edits?|comments?|review(?:ed)?|changes|feedback)"
 )
-_EDITION_TEXT = rf"(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版|\d{{8}}|\d{{4}}[-.]\d{{1,2}}[-.]\d{{1,2}}"
+_EDITION_TEXT = rf"(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版|\d+(?:st|nd|rd|th)\s+edition"
+# Only version markers come off the end. A trailing number on its own (Lab 3, 作业 2, 0927)
+# is part of the name, never a version.
 _TAIL = re.compile(
     rf"(?:{_SEP}[(（\[【]\s*\d+\s*[)）\]】]"
     rf"|{_SEP}(?:{_WORDS_CN})"
     rf"|{_HARD_SEP}(?:{_WORDS_LATIN})"
-    rf"|{_SEP}(?:{_EDITION_TEXT})"
-    rf"|{_HARD_SEP}\d{{1,2}})$", re.IGNORECASE)
+    # 论文v2: after a Chinese character a v-number needs no separator, since no word runs on.
+    r"|(?<=[\u3400-\u9fff])v\d+(?:\.\d+)*"
+    rf"|{_SEP}(?:{_EDITION_TEXT}))$", re.IGNORECASE)
 _EDITION_ANYWHERE = re.compile(rf"{_SEP}(?:(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版)", re.IGNORECASE)
 # A year on its own in a name, as in 2027国考职位表, but not the start of a date such as 2023年12月.
 _BARE_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)(?!\s*[年\-./]\s*\d{1,2}\s*[月\-./])")
-_LOOSE_TAG = re.compile(r"[\s_\-–—]+[^\s_\-–—]{1,8}$")
+_LOOSE_TAG = re.compile(r"[\s_\-–—]+[^\s_\-–—\d]{1,8}$")  # A tag with a digit in it is not a tag: Lab_3.
+_NUMBER = re.compile(rf"\d+|(?<=第)[一二三四五六七八九十百]+")
 _FINAL = re.compile(r"终稿|终版|定稿|最终|终极|final", re.IGNORECASE)
 _UNNAMED = ("新建", "未命名", "untitled", "document", "文档", "工作簿", "微信图片", "img", "scan")
 _STRIP = " _-.–—·、,，+()（）"
@@ -117,10 +136,14 @@ def strong_base(name: str) -> str:
         if shorter == base or not shorter:
             break
         base = shorter
-    base = _EDITION_ANYWHERE.sub("", base)
-    base = _BARE_YEAR.sub("", base).strip(_STRIP)
+    base = _EDITION_ANYWHERE.sub("", base).strip(_STRIP)
     base = re.sub(r"\s{2,}", " ", base)
     return base or stem
+
+
+def number_skeleton(key: str) -> str:
+    """A name key with its numbers blanked: 第1套 and 第2套 share one, so they differ only in numbers."""
+    return _NUMBER.sub("#", key)
 
 
 def loose_base(name: str) -> str:
@@ -305,6 +328,7 @@ class Version:
     copies: int = 1  # Identical copies in the archive, this one included.
     copy_of: int | None = None  # The earliest identical copy, when this is a repeat.
     final: bool = False  # 终稿 / final in the name.
+    why: tuple | None = None  # (kind, similarity) from reason(): why it hangs from its parent.
     lane: int = 0
     row: int = 0
 
@@ -415,27 +439,66 @@ def _folder(relative_path: str) -> str:
     return folder
 
 
-def group(core, rows=None, texts=None):
+def relation(names_one, names_other) -> str:
+    """How two names relate, from the keys made by _name_keys: the first that holds of
+    "same_name" (equal once version markers are off), "tag" (equal once a -公司 tag is off),
+    "digits" (differ only in numbers that matter) and "text" (unrelated)."""
+    strong, loose, skeleton = names_one
+    if strong and strong == names_other[0]:
+        return "same_name"
+    if loose and loose == names_other[1]:
+        return "tag"
+    if skeleton and skeleton == names_other[2]:
+        return "digits"
+    return "text"
+
+
+def bar(kind, same_folder, both_have_text):
+    """The similarity a pair must reach to be one document, or None when it never can."""
+    if kind == "same_name":
+        if same_folder:
+            return SAME_FOLDER_SIM if both_have_text else 0.0
+        return CROSS_FOLDER_SIM if both_have_text else None
+    if not both_have_text:
+        return None  # Without text a near name proves nothing.
+    if kind == "tag":
+        return LOOSE_SIM if same_folder else CROSS_FOLDER_SIM
+    if kind == "digits":
+        return NEAR_SIM
+    return TEXT_SIM
+
+
+def _name_keys(name):
+    strong = name_key(strong_base(name))
+    return strong, name_key(loose_base(name)), number_skeleton(strong) if strong else ""
+
+
+def group(core, rows=None, texts=None, overrides=None):
     """Families of two or more versions, as lists of file ids, with the evidence used.
 
-    Returns (families, info) where info holds per-file text features for building trees.
+    overrides is {file id: (action, anchor)} from the person: "split" keeps a file out
+    of every family, "join" puts it in the family of anchor. Either way its automatic
+    links are ignored. Returns (families, info); info holds what build_family needs.
     """
     rows = _rows(core) if rows is None else rows
+    overrides = overrides or {}
     ids = [row["id"] for row in rows]
     texts = core.bodies(ids) if texts is None else texts
     by_id = {row["id"]: row for row in rows}
-    strong = {row["id"]: name_key(strong_base(row["name"])) for row in rows}
-    loose = {row["id"]: name_key(loose_base(row["name"])) for row in rows}
+    names = {row["id"]: _name_keys(row["name"]) for row in rows}
+    loose = {file_id: keys[1] for file_id, keys in names.items()}
     boiler = _boilerplate(texts, loose)
     cleaned = {file_id: clean_text(texts.get(file_id, ""), boiler) for file_id in ids}
     sketches = {file_id: sketch(shingles(cleaned[file_id])) for file_id in ids}
     has_text = {file_id: len(cleaned[file_id]) >= MIN_TEXT for file_id in ids}
     union = _Union(ids)
+    automatic = [file_id for file_id in ids if file_id not in overrides]
 
     identities = _identities(rows, texts)
     by_identity = defaultdict(list)
-    for file_id, identity in identities.items():
-        by_identity[identity].append(file_id)
+    for file_id in automatic:
+        if file_id in identities:
+            by_identity[identities[file_id]].append(file_id)
     for same in by_identity.values():
         for other in same[1:]:
             union.join(same[0], other)
@@ -446,29 +509,27 @@ def group(core, rows=None, texts=None):
     def same_folder(one, other):
         return _folder(by_id[one]["relative_path"]) == _folder(by_id[other]["relative_path"])
 
-    for keys, rule in ((strong, "strong"), (loose, "loose")):
+    def consider(one, other):
+        if union.find(one) == union.find(other):
+            return
+        need = bar(relation(names[one], names[other]), same_folder(one, other), has_text[one] and has_text[other])
+        if need is not None and (need <= 0 or similar(one, other) >= need):
+            union.join(one, other)
+
+    for position in range(3):  # Strong name, loose name, then the name with its numbers blanked.
         buckets = defaultdict(list)
-        for file_id in ids:
-            if keys[file_id]:
-                buckets[keys[file_id]].append(file_id)
+        for file_id in automatic:
+            if names[file_id][position]:
+                buckets[names[file_id][position]].append(file_id)
         for members in buckets.values():
-            if len(members) < 2 or len(members) > 400:
-                continue
-            for index, one in enumerate(members):
-                for other in members[index + 1:]:
-                    if union.find(one) == union.find(other):
-                        continue
-                    both = has_text[one] and has_text[other]
-                    if rule == "strong" and strong[one] == strong[other]:
-                        ok = same_folder(one, other) or not both or similar(one, other) >= STRONG_SIM
-                    else:
-                        ok = similar(one, other) >= LOOSE_SIM if both else same_folder(one, other)
-                    if ok:
-                        union.join(one, other)
+            if 2 <= len(members) <= 400:
+                for index, one in enumerate(members):
+                    for other in members[index + 1:]:
+                        consider(one, other)
 
     # Text alone, for versions saved under unrelated names. Candidates share a rare sketch value.
     postings = defaultdict(list)
-    for file_id in ids:
+    for file_id in automatic:
         if len(cleaned[file_id]) >= TEXT_ONLY_MIN:
             for value in sketches[file_id][0]:
                 postings[value].append(file_id)
@@ -479,15 +540,39 @@ def group(core, rows=None, texts=None):
                 for other in members[index + 1:]:
                     shared[(one, other)] += 1
     for (one, other), count in shared.items():
-        if count >= 3 and union.find(one) != union.find(other) and similar(one, other) >= TEXT_SIM:
-            union.join(one, other)
+        if count >= 3:
+            consider(one, other)
+
+    for file_id, (action, anchor) in overrides.items():
+        if action == "join" and file_id in by_id and anchor in by_id:
+            union.join(file_id, anchor)
 
     clusters = defaultdict(list)
     for file_id in ids:
         clusters[union.find(file_id)].append(file_id)
     families = [members for members in clusters.values() if len(members) > 1]
-    info = {"sketches": sketches, "identities": identities, "texts": texts, "rows": by_id}
+    info = {"sketches": sketches, "identities": identities, "texts": texts, "rows": by_id, "names": names,
+            "has_text": has_text, "overrides": overrides}
     return families, info
+
+
+def reason(one, other, info):
+    """Why one sits in its family, against the version it hangs from: (kind, similarity).
+
+    kind is "identical", "same_name", "version_marker" (same name but for version markers),
+    "tag", "digits", "text" or "manual".
+    """
+    similarity = sketch_similarity(info["sketches"][one], info["sketches"][other])
+    identities = info["identities"]
+    if one in identities and identities.get(one) == identities.get(other):
+        return "identical", 1.0
+    if info["overrides"].get(one, ("",))[0] == "join":
+        return "manual", similarity
+    kind = relation(info["names"][one], info["names"][other])
+    if kind == "same_name":
+        stems = [_nfkc(os.path.splitext(info["rows"][file_id]["name"])[0]).casefold() for file_id in (one, other)]
+        kind = "same_name" if stems[0] == stems[1] else "version_marker"
+    return kind, similarity
 
 
 def _title(members, by_id):
@@ -522,6 +607,7 @@ def build_family(members, info) -> Family:
         earlier_twin = next((other for other in elders if same and identities.get(other.id) == same), None)
         if earlier_twin is not None:
             version.parent, version.copy_of, version.similarity, version.changed = earlier_twin.id, earlier_twin.id, 1.0, 0
+            version.why = ("identical", 1.0)
             continue
         # Most similar text first, then the closer name, then the later save.
         def score(other):
@@ -531,6 +617,9 @@ def build_family(members, info) -> Family:
         version.parent = parent.id
         version.similarity = alike(version.id, parent.id)
         version.changed = changed_chars(texts.get(parent.id, ""), texts.get(version.id, ""))
+        version.why = reason(version.id, parent.id, info)
+    if versions and info["overrides"].get(versions[0].id, ("",))[0] == "join":
+        versions[0].why = ("manual", 0.0)
     _mark_editions(versions)
     family = Family(key=f"f{min(members)}", title=_title(members, by_id), versions=versions)
     layout(family)
@@ -597,13 +686,14 @@ _cache_lock = threading.Lock()
 def families(core, use_cache=True) -> list:
     """Every family of two or more versions, most versions first. Cached until a document changes."""
     key = str(core.db_path)
-    stamp = signature(core)
+    chosen = overrides(core)
+    stamp = (signature(core), tuple(sorted(chosen.items())))
     with _cache_lock:
         cached = _cache.get(key)
     if use_cache and cached and cached[0] == stamp:
         return cached[1]
     rows = _rows(core)
-    clusters, info = group(core, rows)
+    clusters, info = group(core, rows, overrides=chosen)
     found = [build_family(members, info) for members in clusters]
     found.sort(key=lambda family: (-len(family.versions), -family.newest, family.title))
     with _cache_lock:
@@ -647,6 +737,13 @@ def ensure_schema(core):
                 path TEXT NOT NULL DEFAULT ''
             )""")
         db.execute("""
+            CREATE TABLE IF NOT EXISTS study_versions_overrides (
+                file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                action TEXT NOT NULL,
+                anchor INTEGER REFERENCES files(id) ON DELETE CASCADE,
+                at REAL NOT NULL
+            )""")
+        db.execute("""
             CREATE TABLE IF NOT EXISTS study_versions_names (
                 name TEXT PRIMARY KEY,
                 used_at REAL NOT NULL
@@ -688,6 +785,52 @@ def mark(core, file_id, label, family_ids=(), now=None) -> dict:
     return record
 
 
+# Corrections -------------------------------------------------------------
+
+def overrides(core) -> dict:
+    """{file id: (action, anchor)}: what the person said about a file's family. Survives rescans."""
+    try:
+        with core._connect() as db:
+            return {row["file_id"]: (row["action"], row["anchor"]) for row in db.execute(
+                "SELECT file_id,action,anchor FROM study_versions_overrides")}
+    except sqlite3.OperationalError:  # Not created yet: nothing was ever corrected.
+        return {}
+
+
+def _override(core, file_id, action, anchor=None, now=None):
+    ensure_schema(core)
+    with core._write_lock, core._connect() as db:
+        db.execute("INSERT OR REPLACE INTO study_versions_overrides(file_id,action,anchor,at) VALUES(?,?,?,?)",
+                   (int(file_id), action, None if anchor is None else int(anchor), time.time() if now is None else now))
+
+
+def split(core, file_id, now=None):
+    """「不是同一份」: the file leaves its family and is never grouped automatically again."""
+    _override(core, file_id, "split", None, now)
+
+
+def join(core, file_id, anchor_id, now=None):
+    """「和这一族是同一份」: the file joins the family that anchor_id is in, whatever its name or text."""
+    if int(file_id) == int(anchor_id):
+        raise ValueError("A file cannot join itself.")
+    _override(core, file_id, "join", anchor_id, now)
+
+
+def clear_override(core, file_id):
+    """Back to automatic grouping for this file."""
+    ensure_schema(core)
+    with core._write_lock, core._connect() as db:
+        db.execute("DELETE FROM study_versions_overrides WHERE file_id=?", (int(file_id),))
+
+
+def file_id_for_path(core, path):
+    """The archive's id for a file on disk, as dropped from Explorer or Finder, or None."""
+    key = os.path.normcase(os.path.abspath(str(path)))
+    with core._connect() as db:
+        row = db.execute("SELECT id FROM files WHERE path_key=? AND missing=0", (key,)).fetchone()
+    return row["id"] if row else None
+
+
 def clean_mark_name(name) -> str:
     """A name someone typed for a mark: trimmed, single spaces, at most MAX_MARK_NAME characters."""
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(name or ""))).strip()[:MAX_MARK_NAME].strip()
@@ -713,14 +856,15 @@ def mark_text(label, names=None) -> str:
 
 # Built-in marks keep their colour; a named one gets one from the playful set, the same
 # every time and on every computer, because it comes from the name itself.
-MARK_COLORS = {"review": FUN_RED, "submitted": FUN_GOLD, "current": FUN_SKY}
-CUSTOM_COLORS = (FUN_GOLD, FUN_SKY, FUN_PINK, FUN_VIOLET)
+MARK_COLORS = {"review": theme.DARK["FUN_RED"], "submitted": theme.DARK["FUN_GOLD"], "current": theme.DARK["FUN_SKY"]}
+CUSTOM_COLORS = (theme.DARK["FUN_GOLD"], theme.DARK["FUN_SKY"], theme.DARK["FUN_PINK"], theme.DARK["FUN_VIOLET"])
 
 
 def mark_color(label) -> str:
+    """In the current palette, so a mark reads on dark and on light alike."""
     if label in MARK_COLORS:
-        return MARK_COLORS[label]
-    return CUSTOM_COLORS[zlib.crc32(mark_text(label).casefold().encode("utf-8")) % len(CUSTOM_COLORS)]
+        return theme.fun(MARK_COLORS[label])
+    return theme.fun(CUSTOM_COLORS[zlib.crc32(mark_text(label).casefold().encode("utf-8")) % len(CUSTOM_COLORS)])
 
 
 def _remember(db, name, now):

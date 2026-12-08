@@ -6,39 +6,55 @@ The goal is to help one person find their own files from a small clue. Browsing 
 
 **The files are the interface.** Interface chrome stays neutral so covers and images carry the colour. Nothing decorative competes with them.
 
-**Colour means something.** The moss accent marks only what the user selected or matched, plus the one main action on screen. If everything is highlighted, nothing is.
+**Colour means something, and only four things.** Moss (`ACCENT`) marks what the user selected or matched, what is done, and the one main action on screen. Orange (`SIGNAL`) marks "now": the current stage, the days to go, today's first thing, at most twice on a screen. `WARNING` is a heads-up and `DANGER` is removal or something truly expired. Everything else is neutral. If everything is highlighted, nothing is.
 
-**One neutral, a few strengths.** Text is a single warm off-white at three strengths, not a set of unrelated greys. Depth comes from hairlines rather than shadows or heavy fills.
+**One neutral, a few strengths.** Text is a single warm off-white at three strengths, not a set of unrelated greys. Depth comes from four surfaces you can tell apart (sunken sidebar, page, card, control) and hairlines. Shadows are kept for things that float over the page: the deck's cards, a menu, a dialog, Roo's bubble.
 
-**Hierarchy comes from size and strength, not weight.** Headings are regular weight. Bold type is the first thing that makes a dark interface look like a template.
+**Hierarchy comes from size and weight, in a short scale.** Page and card titles are bold, body text is regular, and nothing else gets a weight of its own. Chinese at a regular weight cannot separate a title from body text by size alone. Two weights only, because Microsoft YaHei has no medium and fakes it.
+
+**One main action per screen.** Buttons come in three kinds: primary (solid moss, at most one on a screen), secondary (card with a hairline) and ghost (text that gains a fill on hover). The one exception is orange for today's first thing, and a screen that has it has no moss button. An empty state is a question and a button that starts the task, never a paragraph.
 
 **Give the space to content.** No breadcrumbs that do not navigate, no page title that repeats the sidebar, and no boxes around boxes. Search sits at the top; everything below it serves the result.
 
 **Show the shape of what is coming.** Empty slots appear as dashed outlines of the deck rather than a blank page.
 
-**Motion serves browsing.** The deck moves between fan and row over about 290 ms, cards lift on hover and neighbours make room. Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
+**Motion serves browsing.** Three speeds, as tokens in `theme.py`: `MOTION_FAST` (120 ms) for hover, press and a tick; `MOTION_BASE` (180 ms) for a page fading in or a pill sliding; `MOTION_SLOW` (280 ms) for the deck moving between fan and row, a panel opening, or the stage bar moving on a stop. Celebrations stay under `MOTION_CELEBRATE` (1.6 s). Pages use the tokens, not their own numbers. Position and size may overshoot a little; colour and opacity never do. Cards lift on hover and neighbours make room, buttons give under a press, results fade in one after another, and confirmations rise from the bottom as a small pill.
+
+**A finger as well as a mouse.** Settings has "Bigger buttons for a touch screen": the density tokens grow controls from 36 to 44 px and sidebar rows from 34 to 44. Anything that appears on hover also has a way in that needs no hover (a visible button or the … menu). Search, filters, preview and opening are never delayed by animation, and Reduce motion turns it off.
+
+**Only what this person uses.** Exam, application and thesis pages are modules, and a new archive has none. People add them from a library grouped by what they are doing, and removing one only hides it. The sidebar's sections fold, and the sidebar folds to an icon rail, so a person who uses three things sees three things.
 
 **No claims in the interface.** Do not add copy such as "fully offline", "your data stays on this device" or "no account needed". These are true technical constraints, and they belong in the README.
 
 ## Tokens
 
-Defined in `theme.py`.
+Defined in `theme.py`, in two palettes with the same names: dark (below) and light. Light is warm paper (`#F7F4EC`) with ink text (`#1C1D19`), white-ish cards and a deeper moss (`#2F6B46`) that carries white type; the playful colours are deepened so stamps read as ink on paper. Every text colour, the accent, the signal and the playful colours keep 4.5:1 on every surface in both, which `tests/test_theme.py` checks.
+
+**Light and dark are the same design, not an inversion.** Settings › Appearance offers Match the system, Light and Dark, and a change applies at once: nothing is rebuilt, so the page, the selection and the scroll position stay. Code reads `theme.X` when it paints and never copies a colour at import; whatever caches a colour (a stylesheet, a rendered icon, a page's own styles) redoes it when the palette changes. File covers keep their own look in both, because they show the file. A colour that was saved, such as a route's, is stored as its dark value and painted through `theme.fun()`, so it reads in either palette.
+
+The dark values (the 2026-12 redesign; see [docs/design/ui-redesign-plan.md](docs/design/ui-redesign-plan.md)):
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `BG` | `#0B0C0A` | Page, sidebar, details |
-| `RAISED` | `#171815` | Search box, hover |
-| `RAISED_HOVER` | `#1F201C` | Pressed, selected navigation |
-| `HAIRLINE` | `#2A2B27` | Borders and separators |
+| `SUNKEN` | `#0E0E0C` | The sidebar, a step below the page |
+| `BG` | `#141412` | Page and details |
+| `CARD` / `CARD_HOVER` | `#1D1D1A` / `#242420` | Cards, the search box, secondary buttons |
+| `RAISED` / `RAISED_HOVER` | `#272723` / `#31312C` | Controls inside cards, the selected sidebar row |
+| `HAIRLINE` | `#2F2F2A` | Card edges and separators |
+| `HAIRLINE_STRONG` | `#77766C` | Input and checkbox edges, at least 3:1 |
 | `TEXT` | `#F0EDE5` | Names and titles |
-| `TEXT_2` | `#A9A7A0` | Body and controls |
-| `TEXT_3` | `#85837D` | Metadata, at least 4.5:1 on `BG` |
-| `ACCENT` | `#C2E0C9` | Selection, matches, the main action |
-| `WARNING` | `#D9B98A` | A file that is not where it was |
+| `TEXT_2` | `#B8B5AC` | Body and controls |
+| `TEXT_3` | `#9C9A91` | Metadata, at least 4.5:1 on every surface |
+| `ACCENT` | `#A8D5B5` | Selection, matches, done, the main action |
+| `SIGNAL` / `SIGNAL_SOFT` | `#F2A65A` / `#3A2A18` | "Now": the current stage, the days to go |
+| `WARNING` | `#D9B98A` | A file that is not where it was, something due soon |
+| `DANGER` | `#EE7A70` | Removing, or truly expired |
+| `FOCUS_RING` | `#7FA98B` | Keyboard focus |
+| `RADIUS` / `RADIUS_SMALL` / `SPACE` | 14 / 8 / 8 px | Cards; buttons, inputs and rows; the spacing unit |
 
-Type sizes are 12, 13, 14, 16 and 19 px. Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. No remote fonts or images are loaded.
+Type sizes are 12 (captions, counts), 13 (secondary text), 14 (body, buttons, the sidebar), 16 bold (card titles), 20 bold (the page title), 28 bold (the question of an empty state), and one display figure of 88 with tabular digits (a countdown). Fonts are the system's: Segoe UI with Microsoft YaHei on Windows, and San Francisco with PingFang on macOS. The one exception is the big bold numbers (the countdown, the report's figures, the share card), which use "Roostfile Figures", the digits of Inter Display Bold bundled in `assets/fonts` at about 5 KB, so a countdown looks the same on every computer. Get them through `fun.figures(size)`; everything that is not a digit falls through to the system fonts. No remote fonts or images are loaded.
 
-Gutters between tiles are 10 px. Controls use a 6 px radius, covers 9 px and the search box 10 px.
+Controls are 36 px tall. The search box is 40 px tall and at most 560 px wide. Pills (a tag, a count, the days left at the end of a sidebar row) are fully rounded; buttons never are.
 
 ## Finding a file
 
@@ -72,13 +88,15 @@ Links answer a different question: which files belong to the same piece of work.
 
 Roo's pastimes run on a timer alone. She never watches what someone is doing, so "keeping them company" can never turn into collecting anything, and she stops the moment she is touched. Being picked up is drawn as a hand on her collar rather than a window following a pointer, because a small thing that reacts to being held is what makes her feel present.
 
+She never covers what a person came to press. Her corner of the screen is the window's corner once it is maximised, so whenever the window moves, resizes, changes page or opens or closes the preview, she checks the main buttons, the home deck's actions and the preview's actions and path. If she covers any of them, she glides the shortest way to the nearest clear spot on her screen, up past a row before sideways. When they are gone she goes back to her own spot, the corner or wherever she was last put down. She is never hidden to make room, and never moved while she is held or celebrating.
+
 Roo exists because handing something over is easier than filing it. She is the one thing that stays on screen, so she earns that by being small, never taking the keyboard, and leaving during games and presentations. Dropping a file on her is the only place the app groups by subject, and that does not break the rule against guessed categories: the person asked, the answer comes straight back in words, the name is a word from the file, and a wrong result is one file in a list rather than a label on everything. She stays the size of an icon, so the art is a chibi: a big face and few shapes still read at 72 pixels. She is a layered illustration, and a handful of parameters move the layers, so her moods blend instead of swapping pictures. A person's own picture gets the same hops and bounces, so a chosen image never feels like a downgrade.
 
 Connected tools are off by default and split into reading and changing, because the person giving access should see exactly what they are giving. The warning that a tool may send text online sits beside the switch, and it stays there: this is the one place in the interface that states a data boundary, because here it is a risk rather than a claim.
 
 ## The study kit
 
-Students are the first people the archive is shaped around (see [docs/users.md](docs/users.md)). Their year runs on deadlines: 四六级, finals, 考研, 考公, 秋招 and a thesis, with two peaks from September to December and from February to May. The study kit is a set of pages under one sidebar heading, each answering one of their moments: a list of documents to hand in, which version is which, what is due next, and what a term of files adds up to.
+Students are the first people the archive is shaped around (see [docs/users.md](docs/users.md)). Their year runs on deadlines: 四六级, finals, 考研, 考公, 秋招 and a thesis, with two peaks from September to December and from February to May. The study kit is a set of modules, each a page under My modules in the sidebar and each answering one of their moments: a list of documents to hand in, which version is which, what is due next, and what a term of files adds up to.
 
 **This is the one loud part of the interface.** The archive stays quiet, because it is a tool reached for in the middle of something else. The study kit is somewhere people come to on purpose, often under pressure, and the moments it marks are small wins: the last certificate found, a station passed, a thesis version sealed. Those moments get stamps, confetti, numbers that count up and lines that draw themselves, in the playful colours `FUN_*` in `theme.py`. The chrome around them stays the same dark neutral, so the celebration has something to stand out against.
 

@@ -18,14 +18,15 @@ No Qt here, so the logic can be tested alone and reused on other platforms.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import re
 import time
 import unicodedata
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from theme import ACCENT, FUN_GOLD, FUN_PINK, FUN_RED, FUN_SKY, FUN_VIOLET
+import theme
 
 TODAY = None  # Tests pin "today" here so nothing depends on the real date.
 
@@ -36,7 +37,8 @@ def today() -> date:
 
 # ---------------------------------------------------------------- built-in templates (data)
 
-COLORS = (FUN_RED, FUN_SKY, FUN_GOLD, FUN_VIOLET, FUN_PINK, ACCENT)
+# Stored as the dark palette's values; pages paint them through theme.fun(), so either palette reads.
+COLORS = (theme.DARK["FUN_RED"], theme.DARK["FUN_SKY"], theme.DARK["FUN_GOLD"], theme.DARK["FUN_VIOLET"], theme.DARK["FUN_PINK"], theme.DARK["ACCENT"])
 FUZZY_PARTS = ("early", "mid", "late")
 
 KIND_NAMES = {
@@ -65,14 +67,14 @@ def _st(kind, name, start="", end="", time="", note="", hint="", fuzzy="", end_t
 # each template says which cycle they belong to. Everything here can be edited by the
 # person, stored as their own override, and restored.
 BUILTINS = {
-    "cet": {"name": "CET-4/6", "color": FUN_VIOLET, "year": "Second half of 2026",
+    "cet": {"name": "CET-4/6", "color": theme.DARK["FUN_VIOLET"], "year": "Second half of 2026",
             "note": "Dates from the 2026 second-half CET notice", "stations": [
         _st("reg", "Registration", hint="Usually mid-September, at your own school"),
         _st("oral", "Speaking test", "2026-11-21", "2026-11-22", note="CET-4 on Nov 21, CET-6 on Nov 22"),
         _st("written", "Written exam", "2026-12-12"),
         _st("scores", "Scores out"),
     ]},
-    "kaoyan": {"name": "Postgraduate exam", "color": FUN_RED, "year": "Class of 2027",
+    "kaoyan": {"name": "Postgraduate exam", "color": theme.DARK["FUN_RED"], "year": "Class of 2027",
                "note": "Dates from the Ministry of Education notice of Sep 24, 2026", "stations": [
         _st("prereg", "Pre-registration", "2026-10-09", "2026-10-12"),
         _st("reg", "Formal registration", "2026-10-15", "2026-10-24", "9:00", "Every day 9:00 to 22:00", end_time="22:00"),
@@ -83,7 +85,7 @@ BUILTINS = {
         _st("retest", "Second round"),
         _st("adjust", "Adjustment", hint="Last cycle the adjustment system opened on Apr 8"),
     ]},
-    "guokao": {"name": "National civil service exam", "color": FUN_SKY, "year": "2027 recruitment",
+    "guokao": {"name": "National civil service exam", "color": theme.DARK["FUN_SKY"], "year": "2027 recruitment",
                "note": "Dates from the national notice of Oct 13, 2026", "stations": [
         _st("reg", "Registration", "2026-10-14", "2026-10-24"),
         _st("payment", "Payment", "2026-11-01", "2026-11-06"),
@@ -95,7 +97,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical and background check"),
     ]},
-    "shengkao": {"name": "Provincial civil service exam", "color": FUN_GOLD, "year": "", "note": "", "stations": [
+    "shengkao": {"name": "Provincial civil service exam", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -105,7 +107,7 @@ BUILTINS = {
         _st("review", "Qualification review"),
         _st("interview", "Interview"),
     ]},
-    "xuandiao": {"name": "Xuandiao graduates", "color": FUN_PINK, "year": "", "note": "", "stations": [
+    "xuandiao": {"name": "Xuandiao graduates", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Provinces open in batches from September to March"),
         _st("reg", "Registration"),
         _st("review", "Qualification review"),
@@ -114,7 +116,7 @@ BUILTINS = {
         _st("assess", "Assessment"),
         _st("publicity", "Public notice period"),
     ]},
-    "shiye": {"name": "Public institutions", "color": ACCENT, "year": "", "note": "", "stations": [
+    "shiye": {"name": "Public institutions", "color": theme.DARK["FUN_SKY"], "year": "", "note": "", "stations": [
         _st("notice", "Notice published", hint="Joint exams are held about twice a year"),
         _st("reg", "Registration"),
         _st("payment", "Payment"),
@@ -123,7 +125,7 @@ BUILTINS = {
         _st("interview", "Interview"),
         _st("medical", "Medical check"),
     ]},
-    "zhaopin": {"name": "Campus recruiting", "color": FUN_SKY, "year": "", "note": "", "stations": [
+    "zhaopin": {"name": "Campus recruiting", "color": theme.DARK["FUN_PINK"], "year": "", "note": "", "stations": [
         _st("apply", "Online application"),
         _st("test", "Online test"),
         _st("interview1", "First interview"),
@@ -133,7 +135,7 @@ BUILTINS = {
         _st("reply", "Reply to offer"),
         _st("sign", "Sign agreement"),
     ]},
-    "lunwen": {"name": "Thesis", "color": FUN_VIOLET, "year": "", "note": "", "stations": [
+    "lunwen": {"name": "Thesis", "color": theme.DARK["ACCENT"], "year": "", "note": "", "stations": [
         _st("proposal", "Proposal"),
         _st("midterm", "Midterm check"),
         _st("check", "Similarity check"),
@@ -141,7 +143,7 @@ BUILTINS = {
         _st("defense", "Defense"),
         _st("degree", "Degree application"),
     ]},
-    "qimo": {"name": "Finals", "color": FUN_GOLD, "year": "", "note": "", "stations": [
+    "qimo": {"name": "Finals", "color": theme.DARK["FUN_GOLD"], "year": "", "note": "", "stations": [
         _st("review_week", "Review week"),
         _st("first_exam", "First exam"),
         _st("last_exam", "Last exam"),
@@ -1369,3 +1371,232 @@ def cheer_due(core, route_list, on=None):
 
 def mark_cheered(core, on=None):
     set_meta(core, "cheered", (on or today()).isoformat())
+
+
+# ---------------------------------------------------------------- what is coming, for other apps
+
+def upcoming(core, on=None, days=60):
+    """Dated stations from today to `days` ahead (and any under way), soonest first.
+
+    Each is a dict: route, station, start, end, time, end_time, days_left, done, file_ids,
+    plus route_id, station_id, kind, cycle and draft. Names and cycles are in the
+    interface language. Used by the MCP tools, so the name and keys stay as they are.
+    Archived routes are left out.
+    """
+    from i18n import t  # Pure Python; built-in names are stored as English source text.
+    on = on or today()
+    last = on + timedelta(days=max(0, int(days)))
+    found = []
+    for position, route in enumerate(annotate(routes(core), on)):
+        for station in route["stations"]:
+            start, end = _day(station["date_start"]), _day(station["date_end"] or station["date_start"])
+            if start is None or end < on or start > last:
+                continue
+            found.append({
+                "route": t(route["name"]), "station": t(station["name"]), "start": station["date_start"],
+                "end": station["date_end"] or station["date_start"], "time": station["time"], "end_time": station["end_time"],
+                "days_left": max(0, (start - on).days), "done": bool(station["done"]),
+                "file_ids": [source["file_id"] for source in station["sources"]],
+                "route_id": route["id"], "station_id": station["id"], "kind": station["kind"], "cycle": t(route["cycle"]) if route.get("cycle") else "",
+                "draft": bool(station.get("draft")), "_order": (station["date_start"], _clock_key(station["time"]), position, station["seq"]),
+            })
+    found.sort(key=lambda item: item["_order"])
+    for item in found:
+        del item["_order"]
+    return found
+
+
+def _clock_key(value):
+    hour, _, minute = (value or "99:99").partition(":")
+    return int(hour or 99), int(minute or 99)
+
+
+# ---------------------------------------------------------------- calendar files (RFC 5545)
+
+ICS_TZ = "Asia/Shanghai"
+_VTIMEZONE = ["BEGIN:VTIMEZONE", f"TZID:{ICS_TZ}", "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0800",
+              "TZOFFSETTO:+0800", "TZNAME:CST", "END:STANDARD", "END:VTIMEZONE"]
+
+
+def ics_escape(text):
+    """TEXT values: backslash, semicolon, comma and line breaks escaped."""
+    text = str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    return re.sub(r"\r\n|\r|\n", "\\\\n", text)
+
+
+def ics_fold(line):
+    """Lines longer than 75 octets go on in continuation lines that start with a space, never inside a character."""
+    out, current, size = [], "", 0
+    limit = 75
+    for char in line:
+        width = len(char.encode("utf-8"))
+        if size + width > limit:
+            out.append(current)
+            current, size, limit = " ", 1, 75
+        current += char
+        size += width
+    out.append(current)
+    return "\r\n".join(out)
+
+
+def station_uid(route, station):
+    """The same station gets the same UID in every export, so a calendar updates it instead of adding a copy."""
+    seed = f"{route['id']}:{route.get('created_at', 0)}:{station['id']}:{station.get('created_at', 0)}"
+    return f"{hashlib.sha1(seed.encode()).hexdigest()[:20]}@roostfile.timeline"
+
+
+def _stamp(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _local(day, clock):
+    hour, minute = (int(part) for part in clock.split(":"))
+    return datetime(day.year, day.month, day.day, hour, minute)
+
+
+def ics_events(route_list, translate=lambda text: text):
+    """(events, skipped): a dict per exportable station, and how many had no exact date (TBA or 上旬/中旬/下旬)."""
+    events, skipped = [], 0
+    for route in route_list:
+        for station in route["stations"]:
+            start = _day(station["date_start"])
+            if start is None or station.get("fuzzy"):
+                skipped += 1
+                continue
+            end = _day(station["date_end"] or station["date_start"])
+            summary = f"{translate(route['name'])} \u00b7 {translate(station['name'])}"
+            if station.get("draft"):
+                summary += f" ({translate('to confirm')})"
+            lines = [translate(station["note"])] if station.get("note") else []
+            if station.get("hint"):
+                lines.append(translate(station["hint"]))
+            if end != start and station.get("time"):  # A window over several days: an all-day span, with its hours here.
+                lines.append(translate("Opens {time}").format(time=station["time"]))
+                if station.get("end_time"):
+                    lines.append(translate("Closes {time}").format(time=station["end_time"]))
+            lines += [translate("From {file}").format(file=source["name"]) for source in station.get("sources", [])]
+            events.append({"uid": station_uid(route, station), "summary": summary, "description": "\n".join(lines),
+                           "start": start, "end": end, "time": station.get("time", "") if end == start else "",
+                           "end_time": station.get("end_time", "") if end == start else "",
+                           "done": bool(station.get("done"))})
+    return events, skipped
+
+
+def to_ics(route_list, translate=lambda text: text, name="Exam routes", now=None):
+    """The routes as one iCalendar file. Returns (text, events written, stations skipped)."""
+    now = now or datetime.now(timezone.utc)
+    events, skipped = ics_events(route_list, translate)
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Roostfile//Exam routes//ZH", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+             f"X-WR-CALNAME:{ics_escape(name)}", f"X-WR-TIMEZONE:{ICS_TZ}"]
+    if any(event["time"] for event in events):
+        lines += _VTIMEZONE
+    sequence = int(now.timestamp() // 60)  # Later exports win when a calendar compares them.
+    for event in events:
+        lines += ["BEGIN:VEVENT", f"UID:{event['uid']}", f"DTSTAMP:{_stamp(now)}", f"LAST-MODIFIED:{_stamp(now)}", f"SEQUENCE:{sequence}"]
+        start, end = event["start"], event["end"]
+        if event["time"]:
+            begins = _local(start, event["time"])
+            finishes = _local(end, event["end_time"]) if event["end_time"] else begins + timedelta(hours=1)
+            if finishes <= begins:
+                finishes = begins + timedelta(hours=1)
+            lines += [f"DTSTART;TZID={ICS_TZ}:{begins:%Y%m%dT%H%M%S}", f"DTEND;TZID={ICS_TZ}:{finishes:%Y%m%dT%H%M%S}"]
+        else:
+            lines += [f"DTSTART;VALUE=DATE:{start:%Y%m%d}", f"DTEND;VALUE=DATE:{end + timedelta(days=1):%Y%m%d}", "TRANSP:TRANSPARENT"]
+        lines.append(f"SUMMARY:{ics_escape(event['summary'])}")
+        if event["description"]:
+            lines.append(f"DESCRIPTION:{ics_escape(event['description'])}")
+        lines += ["STATUS:CONFIRMED", "BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{ics_escape(event['summary'])}",
+                  "TRIGGER:-P1D", "END:VALARM", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return "".join(ics_fold(line) + "\r\n" for line in lines), len(events), skipped
+
+
+def free_path(folder, base, suffix):
+    """folder/base.suffix, or "base (2).suffix" and so on; an existing file is never reused."""
+    base = safe_filename(base)
+    path = Path(folder) / f"{base}{suffix}"
+    number = 2
+    while path.exists():
+        path = Path(folder) / f"{base} ({number}){suffix}"
+        number += 1
+    return path
+
+
+def export_ics(route_list, folder, base, translate=lambda text: text, name="Exam routes"):
+    """Writes a new .ics file. Returns (path, events written, stations skipped)."""
+    text, count, skipped = to_ics(route_list, translate, name)
+    path = free_path(folder, base, ".ics")
+    with open(path, "x", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    return path, count, skipped
+
+
+# ---------------------------------------------------------------- Markdown, for note apps
+
+def _md_date(station, translate):
+    start, end = station["date_start"], station["date_end"] or station["date_start"]
+    if not start:
+        return translate("To be announced")
+    if station.get("fuzzy") in FUZZY_PARTS:
+        part = {"early": "Early in the month", "mid": "Middle of the month", "late": "Late in the month"}[station["fuzzy"]]
+        return f"{start[:7]} {translate(part)}"
+    text = start + (f" {station['time']}" if station.get("time") else "")
+    if end != start:
+        text += f" ~ {end[5:] if end[:4] == start[:4] else end}"
+    if station.get("end_time"):
+        text += f" {station['end_time']}" if end != start else f"\u2013{station['end_time']}"
+    return text
+
+
+def _md_state(station, on, translate):
+    state = station.get("state") or station_state(station, on)
+    if state == "done":
+        return translate("Arrived")
+    if state == "past":
+        return translate("Passed")
+    if state == "tbd":
+        return ""
+    start, end = _day(station["date_start"]), _day(station["date_end"] or station["date_start"])
+    if state == "now":
+        return translate("Today") if start == on else translate("Under way")
+    days = (start - on).days
+    return translate("Tomorrow") if days == 1 else translate("In {days} days").format(days=days)
+
+
+def _md_text(text):
+    return re.sub(r"([\\`*_\[\]<>|#])", r"\\\1", str(text)).replace("\n", " ")
+
+
+def to_markdown(route_list, on=None, translate=lambda text: text, title="Exam routes"):
+    """The whole map as Markdown: a heading per route and a task bullet per station, for Notion, Obsidian, Feishu or Yuque."""
+    on = on or today()
+    route_list = annotate(route_list, on)
+    out = [f"# {_md_text(translate(title))} \u00b7 {on.isoformat()}", ""]
+    for route in route_list:
+        heading = translate(route["name"]) + (f" \u00b7 {translate(route['cycle'])}" if route.get("cycle") else "")
+        out += [f"## {_md_text(heading)}", ""]
+        if not route["stations"]:
+            out.append(f"- {translate('No stations yet')}")
+        for station in route["stations"]:
+            box = "x" if station["state"] in PASSED else " "
+            parts = [_md_date(station, translate), f"**{_md_text(translate(station['name']))}**"]
+            state = _md_state(station, on, translate)
+            if state:
+                parts.append(state)
+            if station.get("draft"):
+                parts.append(translate("to confirm"))
+            line = f"- [{box}] " + " \u00b7 ".join(parts)
+            extras = [_md_text(translate(text)) for text in (station.get("note"), station.get("hint")) if text]
+            extras += [_md_text(translate("From {file}").format(file=source["name"])) for source in station.get("sources", [])]
+            if extras:
+                line += " \u2014 " + "; ".join(extras)
+            out.append(line)
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def export_markdown(route_list, folder, base, on=None, translate=lambda text: text, title="Exam routes"):
+    path = free_path(folder, base, ".md")
+    with open(path, "x", encoding="utf-8") as handle:
+        handle.write(to_markdown(route_list, on, translate, title))
+    return path

@@ -12,7 +12,7 @@ import zipfile
 
 BASE = Path(__file__).resolve().parent
 APP_FILES = (
-    "desktop_app.py", "visual_widgets.py", "search_ux.py", "core.py", "background.py", "pages.py", "ocr.py", "assistant.py", "character.py", "link_board.py", "mcp_server.py", "chat_inbox.py",
+    "desktop_app.py", "visual_widgets.py", "search_ux.py", "core.py", "background.py", "pages.py", "ocr.py", "assistant.py", "character.py", "roo_props.py", "link_board.py", "mcp_server.py", "chat_inbox.py",
     "i18n.py", "theme.py", "demo.py", "offline.py", "launch.ps1", "start.cmd", "demo.cmd", "demo-study.cmd", "README.md", "README.zh-CN.md",
     "LICENSE", "THIRD_PARTY_NOTICES.md",
 )
@@ -21,7 +21,7 @@ APP_FILES = (
 def STUDY_FILES():
     """The study kit: its pages, their logic and their wording, however many there are."""
     names = ["fun.py", "study_kit.py"]
-    for pattern in ("study_*.py", "page_*.py", "words_*.py"):
+    for pattern in ("study_*.py", "page_*.py", "words_*.py", "module_*.py", "mcp_study.py"):
         names += sorted(path.name for path in BASE.glob(pattern) if path.name not in names)
     return tuple(names)
 
