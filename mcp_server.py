@@ -18,7 +18,7 @@ from offline import enforce_offline
 from core import ArchiveCore, _normal, data_location, query_terms
 
 NAME = "roostfile"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
