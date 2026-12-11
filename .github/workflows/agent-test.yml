@@ -5,9 +5,9 @@ name: AI agents
 # file names in the JSON, and connect answered by clicking Allow in the real window (through UI Automation).
 on:
   push:
-    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
+    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'mcp_study.py', 'core.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
   pull_request:
-    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
+    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'mcp_study.py', 'core.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
   workflow_dispatch:
 
 permissions:
@@ -44,15 +44,19 @@ jobs:
       - name: Unit tests
         run: |
           $env:QT_QPA_PLATFORM = 'offscreen'
-          python -m unittest -v tests.test_agent tests.test_agent_window 2>&1 | Tee-Object -Variable out | Out-Host
-          if ($LASTEXITCODE) {
-            $tail = (($out | Select-Object -Last 40) -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+          # Through cmd: Windows PowerShell turns a program's stderr (where unittest reports) into errors that stop the step.
+          cmd /c "python -m unittest -v tests.test_agent tests.test_agent_window tests.test_agent_more > unit.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content unit.log -Encoding UTF8 | Out-Host
+          if ($code) {
+            $tail = ((Get-Content unit.log -Encoding UTF8 | Select-Object -Last 60) -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
             Write-Host "::error title=Agent unit tests ($env:CULTURE)::$tail"
             exit 1
           }
 
       - name: roostfile.cmd as an agent runs it, then Allow in the real window
         run: |
+          $ErrorActionPreference = 'Continue'  # roostfile writes progress to stderr; only explicit throws fail the step.
           function Words([int[]]$codes) { -join [char[]]$codes }   # Chinese from code points: this file stays ASCII.
           function Escape([string]$text) { $text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A') }
           $check = Words 0x6816,0x6863                              # 栖档
