@@ -64,8 +64,10 @@ def risky_folder(path) -> str:
     folder = Path(path)
     if folder == Path(folder.anchor) or len(folder.parts) <= 1:
         return "a whole drive"
-    names = {part.casefold() for part in folder.parts}
-    if names & {"windows", "program files", "program files (x86)", "programdata", "system32", "appdata"} and os.name == "nt":
+    # Only Windows' own program folders, and only at the top of a drive: AppData stays allowed, since some
+    # apps keep the files people receive there (and the temporary folder lives in it too).
+    top = folder.parts[1].casefold() if len(folder.parts) > 1 else ""
+    if os.name == "nt" and top in {"windows", "program files", "program files (x86)", "programdata"}:
         return "a system folder"
     if folder in (Path("/usr"), Path("/etc"), Path("/bin"), Path("/System"), Path("/Library")):
         return "a system folder"
