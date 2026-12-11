@@ -27,6 +27,22 @@ def today() -> date:
     return TODAY or date.today()
 
 
+def now() -> datetime:
+    """This moment; with TODAY pinned by tests, that day at the current time, as the page reads it."""
+    return datetime.combine(TODAY, datetime.now().time()) if TODAY else datetime.now()
+
+
+def dates_set(core) -> bool:
+    """Whether the person set the exam days themselves, rather than living with the national defaults."""
+    ensure_schema(core)
+    with core._connect() as db:
+        row = db.execute("SELECT value FROM study_kaoyan_meta WHERE key='settings'").fetchone()
+    try:
+        return bool(row) and "day1" in json.loads(row[0])
+    except ValueError:
+        return False
+
+
 # ---------------------------------------------------------------- the exam itself
 
 # The class of 2027's preliminary exam, as announced (新华网 2026-09-24): Dec 19 and 20, 2026.

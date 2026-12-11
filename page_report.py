@@ -1440,7 +1440,7 @@ class Page(StudyPage):
             folder = sr.folder_of(row) or t("Top of the folder")
             where = Link(folder if row["name"] == group["name"] else f"{folder}  \u00b7  {row['name']}", theme.TEXT_2, 13)
             line.addWidget(where, 1)
-            if sr.is_chat_path(row["relative_path"]):
+            if sr.is_chat_path(row["relative_path"]) or sr.is_chat_path(row.get("path") or ""):
                 chat = QLabel(t("From WeChat/QQ"))
                 chat.setStyleSheet(f"color:{theme.ACCENT}; font-size:11px; border:1px solid {theme.HAIRLINE_STRONG}; border-radius:{theme.RADIUS_SMALL // 2 + 2}px; padding:0px 6px; background:transparent;")
                 chat.setFixedHeight(2 * theme.SPACE + 4)

@@ -364,6 +364,9 @@ class _HTMLText(HTMLParser):
 _SURROGATES = re.compile("[\ud800-\udfff]")  # PDF text maps can produce these, and they cannot be stored.
 
 
+OFFICE_READER = 1  # Raised when .xlsx/.docx reading changes; kept in the archive's PRAGMA user_version.
+
+
 def _clean_text(value: str) -> str:
     value = _SURROGATES.sub("", value.replace("\x00", " ")).translate(_RADICALS)
     return re.sub(r"[ \t\r\f\v]+", " ", value)[:MAX_TEXT_CHARS].strip()
@@ -394,10 +397,61 @@ def _local(tag):
     return tag.rsplit("}", 1)[-1]
 
 
-def _sheet_text(root):
-    # A cell of type "s" stores a number pointing at a shared string, not a value.
-    skipped = {id(value) for cell in root.iter() if _local(cell.tag) == "c" and cell.get("t") == "s" for value in cell}
-    return " ".join(node.text or "" for node in root.iter() if _local(node.tag) in {"t", "v"} and id(node) not in skipped)
+def _xlsx_text(archive, names, budget):
+    """Every sheet row by row, so a price stays beside its item.
+
+    Excel keeps most text in sharedStrings.xml and only a number in each cell; reading the two
+    files one after the other, as plain text, put every price after every name. Cells are joined
+    with " | ", which the text clean-up keeps (it folds tabs into spaces).
+    """
+    shared = []
+    if "xl/sharedStrings.xml" in names and archive.getinfo("xl/sharedStrings.xml").file_size <= MAX_XML_BYTES:
+        shared = ["".join(node.text or "" for node in item.iter() if _local(node.tag) == "t")
+                  for item in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
+    lines, used = [], 0
+    for name in sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=_natural):
+        if archive.getinfo(name).file_size > MAX_XML_BYTES:
+            continue
+        for row in ET.fromstring(archive.read(name)).iter():
+            if _local(row.tag) != "row":
+                continue
+            cells = []
+            for cell in row:
+                if _local(cell.tag) != "c":
+                    continue
+                value = "".join(part.text or "" for part in cell.iter() if _local(part.tag) in {"v", "t"})
+                if cell.get("t") == "s" and value.isdigit() and int(value) < len(shared):
+                    value = shared[int(value)]
+                cells.append(value.strip())
+            line = " | ".join(cells).rstrip(" |")
+            if line:
+                lines.append(line)
+                used += len(line)
+            if used >= budget:
+                return "\n".join(lines)
+    return "\n".join(lines)
+
+
+def _drop_deleted(root):
+    """Tracked changes: text a reviewer deleted (w:del, w:moveFrom) is not part of the document any more."""
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if _local(child.tag) in {"del", "moveFrom"}:
+                parent.remove(child)
+    return root
+
+
+def _comments(root):
+    """Word comments as lines that say who wrote them: [批注 王老师] 这里要补一个对照实验。"""
+    lines = []
+    for comment in root.iter():
+        if _local(comment.tag) != "comment":
+            continue
+        author = next((value for key, value in comment.attrib.items() if _local(key) == "author"), "")
+        text = " ".join("".join(node.itertext()).strip() for node in comment.iter() if _local(node.tag) == "p").strip()
+        if text:
+            lines.append(f"[批注{' ' + author if author else ''}] {text}")
+    return "\n".join(lines)
 
 
 def _paragraphs(root):
@@ -412,19 +466,20 @@ def _office_text(path, ext: str) -> str:
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if ext == ".docx":
-            selected = [n for n in names if n == "word/document.xml" or re.fullmatch(r"word/(header|footer)\d+\.xml", n)]
+            selected = [n for n in names if n in ("word/document.xml", "word/comments.xml") or re.fullmatch(r"word/(header|footer)\d+\.xml", n)]
         elif ext == ".pptx":
             selected = [n for n in names if re.fullmatch(r"ppt/(slides/slide|notesSlides/notesSlide)\d+\.xml", n)]
         elif ext == ".xlsx":
-            # Strings first, then numbers/inline strings; formatting and formulas are not executed.
-            selected = [n for n in names if n == "xl/sharedStrings.xml" or re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]
+            # Row by row with shared strings put back in place; formatting and formulas are not executed.
+            return _clean_text(_xlsx_text(archive, names, MAX_TEXT_CHARS))
         elif ext in {".odt", ".ods", ".odp"}:
             selected = ["content.xml"] if "content.xml" in names else []
         elif ext == ".epub":
             selected = [n for n in names if n.lower().endswith((".xhtml", ".html", ".htm"))][:150]
         else:
             return ""
-        for name in sorted(selected, key=_natural):
+        # Comments go after the text they comment on.
+        for name in sorted(selected, key=lambda item: (item == "word/comments.xml", _natural(item))):
             info = archive.getinfo(name)
             if info.file_size > MAX_XML_BYTES or total_bytes + info.file_size > MAX_XML_TOTAL:
                 continue
@@ -436,8 +491,10 @@ def _office_text(path, ext: str) -> str:
                 text = " ".join(parser.parts)
             else:
                 root = ET.fromstring(raw)
-                if ext == ".xlsx":
-                    text = _sheet_text(root)
+                if name == "word/comments.xml":
+                    text = _comments(root)
+                elif ext == ".docx":
+                    text = _paragraphs(_drop_deleted(root))
                 else:
                     text = _paragraphs(root)
             output.append(text)
@@ -1207,7 +1264,7 @@ class ArchiveCore:
         return vanished, back
 
     @staticmethod
-    def _examine(path, existing, mode, pdf_available, cancel):
+    def _examine(path, existing, mode, pdf_available, cancel, reread=()):
         """Everything that waits on the disk, so a virus scanner can check several files at once."""
         if _cancelled(cancel):
             return None
@@ -1226,7 +1283,9 @@ class ArchiveCore:
                 existing["extraction_status"] == "unreadable"
                 or (pdf_available and existing["extraction_error"] == NO_PDF_PARSER)
                 # Archives indexed before their contents could be read.
-                or (path.suffix.lower() == ".zip" and existing["extraction_error"] in (TOO_LARGE, "Indexed name, path and file details only.")))
+                or (path.suffix.lower() == ".zip" and existing["extraction_error"] in (TOO_LARGE, "Indexed name, path and file details only."))
+                # Read before the reader for this type improved (OFFICE_READER).
+                or path.suffix.lower() in reread)
             text, status, error = None, "", ""
             if placeholder and changed:
                 text, status, error = "", "cloud_placeholder", CLOUD_PLACEHOLDER
@@ -1258,6 +1317,10 @@ class ArchiveCore:
 
         try:
             pdf_available = _pdf_parser_available()
+            with self._connect() as db:
+                reader = db.execute("PRAGMA user_version").fetchone()[0]
+            # Excel rows and Word revisions are read better since OFFICE_READER: one full scan reads those files again.
+            reread = (".xlsx", ".docx") if reader < OFFICE_READER and only is None else ()
             for source in self.sources():
                 if _cancelled(cancel):
                     result["cancelled"] = True
@@ -1319,7 +1382,7 @@ class ArchiveCore:
                         entries.append((name, path, known.get(_path_key(path))))
                     for start in range(0, len(entries), SCAN_BATCH):
                         batch = entries[start:start + SCAN_BATCH]
-                        examined = pool.map(lambda entry: self._examine(entry[1], entry[2], source["mode"], pdf_available, cancel), batch)
+                        examined = pool.map(lambda entry: self._examine(entry[1], entry[2], source["mode"], pdf_available, cancel, reread), batch)
                         for (name, path, existing), found in zip(batch, examined):
                             if _cancelled(cancel):
                                 result["cancelled"] = True
@@ -1414,6 +1477,9 @@ class ArchiveCore:
                 carried = self._carry_moved(created, vanished)
                 result["moved"] = len(carried)
                 result["arrived"] = [file_id for file_id in created if file_id not in carried]
+            if reread and not result["cancelled"]:
+                with self._write_lock, self._connect() as db:
+                    db.execute(f"PRAGMA user_version={OFFICE_READER}")
             emit("cancelled" if result["cancelled"] else "complete", "")
             return dict(result)
         finally:

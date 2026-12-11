@@ -5,38 +5,54 @@ such as Claude Desktop starts it as a child process. Nothing is available until
 "Let connected tools read this archive" is on in Settings, and changing anything
 needs a second switch. Both are read for every request, so turning one off takes
 effect at once. Only the archive is reachable, never files that were not added.
+When a switch is off and Roostfile's window is running, the first refused call
+opens the window's Allow dialog (agent_bridge.py) and waits for the person.
+roostfile_cli.py offers the same tools on a command line.
 """
 import argparse
 from datetime import datetime
 import json
+import re
 from pathlib import Path
 import sys
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
+import agent_bridge
 from offline import enforce_offline
-from core import ArchiveCore, _normal, data_location, query_terms
+from core import ArchiveCore, _normal, _within as study_within, data_location, query_terms
+from search_ux import parse_query
 
 NAME = "roostfile"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
 READ_TEXT = 4_000  # What it returns when the tool does not ask for more.
 SNIPPET = 120  # Characters of matching text shown with each search result.
+NOTE_LIMIT = 100_000  # The longest note an assistant may save.
 PASSAGE = 160  # Characters kept on each side of a match, when reading by query.
 # Every reply lands in the connected AI's context, which the person pays for. So search
 # shows a short snippet per file, and reading starts small and can return just the
 # passages that match, instead of whole documents.
-NOT_ALLOWED = "Roostfile has not allowed this. Turn it on in Settings, under connected tools."
+NOT_ALLOWED = ("Roostfile has not allowed this. Run `roostfile connect --client <your name>` and ask the person to click "
+               "Allow in the Roostfile window, or turn it on in Settings, under connected tools.")
+NOT_ALLOWED_WRITE = ("Roostfile allows reading but not changes. Run `roostfile connect --client <your name> --write` and ask the "
+                     "person to click Allow with \"Organise and save notes\" ticked.")
 TOOLS = (
     {"name": "search_files",
-     "description": "Search the archive by words in file names, text and tags. Chinese and English both work. "
-                    "Each result has a short snippet around the match, which often answers the question without reading the file.",
+     "description": "Search the archive by words in file names, text and tags, the way the person says it: 上周 背影, 三月 发票, "
+                    "去年 期中 答案, 图片 准考证 all work (time and type words become filters). Common short names are understood "
+                    "(高数, 计组, 毛概…). If no file has every word, files with some of them come back, marked. Each result has a "
+                    "short snippet around the match, which often answers the question without reading the file, and says when "
+                    "a newer version of it exists or where it came from (WeChat, QQ).",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
-         "query": {"type": "string", "description": "The words to look for"},
-         "limit": {"type": "integer", "description": f"Most results to return, up to {MAX_RESULTS}. Keep it small.", "default": 10}}}},
+         "query": {"type": "string", "description": "The words to look for; may be \"\" to list by folder, type or time"},
+         "limit": {"type": "integer", "description": f"Most results to return, up to {MAX_RESULTS}. Keep it small.", "default": 10},
+         "latest_only": {"type": "boolean", "description": "Show each document once, as its newest version", "default": False},
+         "folder": {"type": "string", "description": "Only files inside this folder (a full path, or part of one such as 考研/政治)"},
+         "type": {"type": "string", "description": "Only this kind: pdf, 图片/images, 文档/documents, 表格/spreadsheets, 演示/slides"}}}},
     {"name": "read_file_text",
      "description": "Read the text of a file found by search_files, including words read from images. "
                     "To save context, pass query to get only the passages that mention those words. "
@@ -47,6 +63,23 @@ TOOLS = (
          "query": {"type": "string", "description": "Return only the passages around these words"},
          "offset": {"type": "integer", "description": "Character to start from", "default": 0},
          "max_chars": {"type": "integer", "description": f"Most characters to return, up to {MAX_TEXT}", "default": READ_TEXT}}}},
+    {"name": "library_overview",
+     "description": "What the archive holds: the folders it reads with their file counts, the most common file types, "
+                    "the newest files, and whether a scan is still reading. Call it first to get your bearings.",
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "recent_files",
+     "description": "Files changed or added most recently, newest first, such as what just arrived from WeChat or a download.",
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "properties": {
+         "days": {"type": "integer", "description": "How many days back, up to 365", "default": 7},
+         "limit": {"type": "integer", "description": f"Most results, up to {MAX_RESULTS}", "default": 20}}}},
+    {"name": "suggest_folders",
+     "description": "Folders on this computer that probably hold the person's files (Desktop, Documents, Downloads, "
+                    "WeChat and QQ files, cloud drive folders, Zotero), each marked added or not. Nothing is read or added: "
+                    "to add some, run `roostfile connect --folder <path>` so the person can confirm in Roostfile.",
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "list_collections", "description": "List the collections the person has made.",
      "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}},
     {"name": "list_collection_files", "description": "List the files in one collection.",
@@ -59,10 +92,26 @@ TOOLS = (
      "annotations": {"readOnlyHint": False, "destructiveHint": False},
      "inputSchema": {"type": "object", "required": ["file_ids"], "properties": {
          "file_ids": {"type": "array", "items": {"type": "integer"}, "description": "Two or more files. The first is linked to each of the others."}}}},
+    {"name": "unlink_files", "description": "Undo link_files: untie files that were linked by mistake. Files are never moved. Needs write access in Settings.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "required": ["file_ids"], "properties": {
+         "file_ids": {"type": "array", "items": {"type": "integer"}, "description": "The first file is untied from each of the others."}}}},
+    {"name": "remove_from_collection", "description": "Take files out of a collection. The files stay where they are. Needs write access in Settings.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "required": ["collection", "file_ids"], "properties": {
+         "collection": {"type": "string"}, "file_ids": {"type": "array", "items": {"type": "integer"}}}}},
     {"name": "add_to_collection", "description": "Add files to a collection, creating it if needed. Files are never moved. Needs write access in Settings.",
      "annotations": {"readOnlyHint": False, "destructiveHint": False},
      "inputSchema": {"type": "object", "required": ["collection", "file_ids"], "properties": {
          "collection": {"type": "string"}, "file_ids": {"type": "array", "items": {"type": "integer"}}}}},
+    {"name": "save_note",
+     "description": "Save something you wrote for the person, such as a review list, practice questions or a summary, as a new "
+                    "Markdown file in their AI notes folder inside the archive, so they can find it in Roostfile later. "
+                    "Never changes an existing file. Name the sources you used inside the note. Needs write access in Settings.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "required": ["title", "text"], "properties": {
+         "title": {"type": "string", "description": "A short title, used as the file name, such as 12月13日 马原错题复习"},
+         "text": {"type": "string", "description": f"The note in Markdown, up to {NOTE_LIMIT} characters"}}}},
 )
 
 
@@ -77,6 +126,40 @@ def _extension():
 
 EXTENSION = _extension()
 ALL_TOOLS = TOOLS + tuple(EXTENSION.TOOLS if EXTENSION else ())
+
+
+def _when(stamp):
+    try:
+        return datetime.fromtimestamp(float(stamp)).isoformat(timespec="minutes") if stamp else None
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
+
+
+# Short names people use for subjects, and what files call them.
+SYNONYMS = {
+    "高数": ("高数", "高等数学"), "线代": ("线代", "线性代数"), "概率论": ("概率论", "概率统计"), "大英": ("大英", "大学英语"),
+    "思政": ("思政", "毛概", "马原", "思修", "史纲", "思想道德"), "毛概": ("毛概", "毛泽东思想"), "马原": ("马原", "马克思主义基本原理"),
+    "英一": ("英一", "英语一"), "英二": ("英二", "英语二"), "数一": ("数一", "数学一"), "数二": ("数二", "数学二"),
+    "计组": ("计组", "计算机组成"), "计网": ("计网", "计算机网络"), "os": ("os", "操作系统"), "数据结构": ("数据结构", "数构"),
+    "408": ("408", "计算机综合"), "四级": ("四级", "cet4", "cet-4"), "六级": ("六级", "cet6", "cet-6"),
+    "肖四": ("肖四", "肖秀荣"), "肖八": ("肖八", "肖秀荣"),
+}
+_CN_MONTH = re.compile(r"(?<![0-9一二三四五六七八九十])(十[一二]?|[一二三四五六七八九])月份?(?:的)?")
+_CN_DIGIT = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
+
+
+def _month_words(query):
+    """三月份的发票 → 3月 发票: files write months in digits."""
+    return _CN_MONTH.sub(lambda found: f" {_CN_DIGIT[found.group(1)]}月 ", query)
+
+
+def _origin(path):
+    lowered = str(path).replace("\\", "/").casefold()
+    if "wechat files" in lowered or "xwechat_files" in lowered or "wxwork files" in lowered:
+        return "WeChat"
+    if "tencent files" in lowered or "/qq/" in lowered or "mobilefile" in lowered:
+        return "QQ"
+    return None
 
 
 def _compact(text):
@@ -143,10 +226,32 @@ class ToolError(Exception):
     """A problem the connected tool should show or act on, not a protocol failure."""
 
 
+ASK_SECONDS = 45  # How long a tool call waits for the Allow window: under the 60 s many MCP clients allow a call.
+
+
 class Server:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, ask=False):
         self.data_dir = Path(data_dir)
         self.core = None
+        # Run by a connected app (main()), a call the switches refuse opens the same Allow window
+        # `roostfile connect` does, if Roostfile's window is running. Asked once per session each way.
+        self.ask = ask
+        self.client = "An AI assistant"
+        self.asked = set()
+
+    def ask_person(self, write):
+        """Puts the request in the window and waits. Whether it was allowed. Never starts the window."""
+        key = "write" if write else "read"
+        if not self.ask or key in self.asked or not agent_bridge.app_running(self.data_dir):
+            return False
+        self.asked.add(key)
+        request = agent_bridge.submit(self.data_dir, self.client, read=True, write=write)
+        # Not withdrawn on timeout: if the person clicks Allow later, the next call simply works.
+        answer = agent_bridge.wait(self.data_dir, request, ASK_SECONDS, withdraw_on_timeout=False)
+        return bool(answer and answer.get("allowed"))
+
+    def can_write(self):
+        return self.allowed("mcp_write") or (self.ask_person(write=True) and self.allowed("mcp_write"))
 
     def allowed(self, key):
         try:
@@ -155,7 +260,7 @@ class Server:
             return False
 
     def archive(self):
-        if not self.allowed("mcp"):
+        if not self.allowed("mcp") and not (self.ask_person(write=False) and self.allowed("mcp")):
             raise ToolError(NOT_ALLOWED)
         if self.core is None:
             self.core = ArchiveCore(self.data_dir)
@@ -193,14 +298,62 @@ class Server:
             raise ToolError(f'There is no collection called "{name}".')
         return found
 
-    def search_files(self, query, limit=10):
+    def find_rows(self, core, query, limit, exts=None, after=None, before=None, folder=None):
+        """Rows for a query as a person says it: synonyms tried, and every word not required when none has them all.
+
+        Returns (rows, terms used for snippets, how: "all words", "some words" or "listing")."""
+        terms = query_terms(query)
+        wanted = limit + MAX_RESULTS  # Room for hidden folders and the folder filter.
+        def page(text):
+            rows = core.search_page(text, exts=exts, after=after, before=before, limit=wanted)["rows"]
+            rows = self.visible(core, rows)
+            if folder:
+                needle = _normal(str(folder).replace("\\", "/"))
+                rows = [row for row in rows if needle in _normal(str(row["path"]).replace("\\", "/"))]
+            return rows
+        if not terms:
+            return page(""), [], "listing"
+        variants = [SYNONYMS.get(term, (term,)) for term in terms]
+        combos = [[]]
+        for options in variants:
+            combos = [combo + [option] for combo in combos for option in options][:8]
+        found, seen = [], set()
+        for combo in combos:
+            for row in page(" ".join(combo)):
+                if row["id"] not in seen:
+                    seen.add(row["id"])
+                    found.append(row)
+        if found:
+            return found, [term for options in variants for term in options], "all words"
+        # No file has every word: rank files by how many of the words (or their pieces around 的) they have.
+        pieces = [piece for term in terms for piece in (term.split("的") if "的" in term else [term]) if len(piece) >= 2 or piece.isascii()]
+        counts, rows_by_id = {}, {}
+        for piece in dict.fromkeys(pieces):
+            for option in SYNONYMS.get(piece, (piece,)):
+                for row in page(option):
+                    counts[row["id"]] = counts.get(row["id"], 0) + 1
+                    rows_by_id[row["id"]] = row
+        ranked = sorted(rows_by_id.values(), key=lambda row: (-counts[row["id"]], -row["mtime"]))
+        return ranked, pieces, "some words"
+
+    def search_files(self, query, limit=10, latest_only=False, folder=None, type=None):
         core = self.archive()
         limit = max(1, min(int(limit), MAX_RESULTS))
-        hidden = self.hidden_sources(core)
-        page = core.search_page(str(query), limit=limit + (MAX_RESULTS if hidden else 0))
-        total = page["total"] - sum(core.search_page(str(query), source_id=source, limit=1)["total"] for source in hidden)
-        rows = self.visible(core, page["rows"])[:limit]
-        terms = query_terms(query)
+        parsed = parse_query(_month_words(str(query or "")))
+        exts = parsed["exts"] or None
+        if type:
+            kind = parse_query(str(type))["exts"]
+            if not kind:
+                raise ToolError(f"Unknown type {type}. Try pdf, 图片, 文档, 表格 or 演示.")
+            exts = sorted(set(kind) & set(exts)) if exts else kind
+        rows, terms, how = self.find_rows(core, parsed["text"], limit, exts, parsed["after"], parsed["before"], folder)
+        newer = self.newer_versions(core, rows)
+        if latest_only:
+            rows = [row for row in rows if row["id"] not in newer]
+        else:
+            rows = sorted(rows, key=lambda row: row["id"] in newer)  # Current versions first; older ones keep their order after.
+        total = len(rows)
+        rows = rows[:limit]
         bodies = core.bodies([row["id"] for row in rows]) if terms else {}
         files = []
         for row in rows:
@@ -208,8 +361,41 @@ class Server:
             text = bodies.get(row["id"]) or row.get("text") or ""
             snippet = _passages(text, terms, SNIPPET // 2, SNIPPET)["passages"] if terms else []
             entry["snippet"] = snippet[0]["text"] if snippet else _compact(text[:SNIPPET * 2])[:SNIPPET]
+            if row["id"] in newer:
+                entry["newer_version"] = newer[row["id"]]
+            origin = _origin(row["path"])
+            if origin:
+                entry["from"] = origin
             files.append(entry)
-        return {"total": total, "files": files}
+        reply = {"total": total, "files": files}
+        if parsed["labels"]:
+            reply["understood"] = parsed["labels"]
+        if not files:
+            reply["note"] = "Nothing matched. Try fewer or shorter words" + (", or without the time" if parsed["after"] else "") + "."
+        elif how == "some words":
+            reply["note"] = "No file has all the words; these have some of them, the most first."
+        return reply
+
+    def newer_versions(self, core, rows):
+        """{file id: newer version's id} for rows that are not the newest of their document (same company or person tag)."""
+        import study_versions
+        ids = {row["id"] for row in rows}
+        if not ids:
+            return {}
+        found = {}
+        for family in study_versions.families(core):
+            members = [version for version in family.versions]
+            if not ids & {version.id for version in members}:
+                continue
+            by_tag = {}
+            for version in members:
+                by_tag.setdefault(study_versions.tag_of(version.name), []).append(version)
+            for group in by_tag.values():
+                newest = max(group, key=study_versions.newest_key)
+                for version in group:
+                    if version.id in ids and version.id != newest.id:
+                        found[version.id] = newest.id
+        return found
 
     def read_file_text(self, file_id, offset=0, max_chars=READ_TEXT, query=None):
         row = self.visible_file(self.archive(), file_id)
@@ -232,8 +418,110 @@ class Server:
             reply["next_offset"] = end
         return reply
 
+    def library_overview(self):
+        core = self.archive()
+        hidden = self.hidden_sources(core)
+        folders = []
+        for source in core.sources():
+            if source["id"] in hidden:
+                continue
+            folders.append({"path": source["path"], "files": core.search_page(source_id=source["id"], limit=1)["total"],
+                            "last_read": _when(source.get("last_scan"))})
+        total = sum(folder["files"] for folder in folders)
+        with core._connect() as db:
+            marks = ",".join("?" * len(hidden))
+            skip = f" WHERE source_id NOT IN ({marks})" if hidden else ""
+            types = [{"type": row["ext"] or "(none)", "files": row["n"]} for row in db.execute(
+                f"SELECT ext,COUNT(*) AS n FROM files{skip} GROUP BY ext ORDER BY n DESC LIMIT 10", sorted(hidden))]
+        newest = self.visible(core, core.search_page(sort="recent", limit=5 + (MAX_RESULTS if hidden else 0))["rows"])[:5]
+        return {"files": total, "folders": folders, "types": types, "newest": [self.summary(row) for row in newest],
+                "scanning": core._scan_lock.locked(), "can_change": self.allowed("mcp_write")}
+
+    def recent_files(self, days=7, limit=20):
+        core = self.archive()
+        days = max(1, min(int(days), 365))
+        limit = max(1, min(int(limit), MAX_RESULTS))
+        since = datetime.now().timestamp() - days * 86400
+        hidden = self.hidden_sources(core)
+        rows = core.search_page(sort="recent", after=since, limit=limit + (MAX_RESULTS if hidden else 0))["rows"]
+        return {"days": days, "files": [self.summary(row) for row in self.visible(core, rows)[:limit]]}
+
+    def suggest_folders(self):
+        core = self.archive()
+        import study_connect
+        sources = core.sources()
+        home = Path.home()
+        found = [{"key": key, "app": label, "path": str(home / name)} for key, label, name in
+                 (("desktop", "Desktop", "Desktop"), ("documents", "Documents", "Documents"), ("downloads", "Downloads", "Downloads"))
+                 if (home / name).is_dir()]
+        found += [{"key": item["key"], "app": item.get("app") or item["key"], "path": str(item["path"])}
+                  for item in study_connect.find_folders()]
+        seen, folders = set(), []
+        for item in found:
+            key = study_connect._key(item["path"])
+            if key in seen:
+                continue
+            seen.add(key)
+            folders.append({**item, "state": study_connect.folder_state(item["path"], sources),
+                            "about_files": study_connect.count_files(item["path"], seconds=0.3)})
+        hidden = self.hidden_sources(core)
+        visible = [source["path"] for source in sources if source["id"] not in hidden]
+        return {"folders": [item for item in folders if not any(study_within(item["path"], source["path"]) or item["path"] == source["path"]
+                                                               for source in sources if source["id"] in hidden)],
+                "added": visible}
+
+    def notes_folder(self, core):
+        """The folder notes go in: in Documents, named in the interface language, added to the archive if it is not yet."""
+        import study_connect
+        try:
+            language = json.loads((self.data_dir / "ui-state.json").read_text(encoding="utf-8")).get("language")
+        except (OSError, ValueError, AttributeError):
+            language = None
+        home = Path.home()
+        parent = home / "Documents" if (home / "Documents").is_dir() else home
+        folder = parent / agent_bridge.NOTE_FOLDERS[0 if language == "zh" else 1]
+        folder.mkdir(parents=True, exist_ok=True)
+        if study_connect.folder_state(str(folder), core.sources()) not in ("added", "inside"):
+            core.add_source(str(folder))
+        return folder
+
+    def save_note(self, title, text):
+        core = self.archive()
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        title = " ".join(str(title or "").split())
+        text = str(text or "")
+        if not title or not text.strip():
+            raise ToolError("title and text must not be empty.")
+        if len(text) > NOTE_LIMIT:
+            raise ToolError(f"The note is {len(text)} characters; keep it under {NOTE_LIMIT}.")
+        safe = "".join("_" if char in '<>:"/\\|?*' or ord(char) < 32 else char for char in title).strip(" .")[:80] or "note"
+        folder = self.notes_folder(core)
+        target = folder / f"{safe}.md"
+        number = 2
+        while target.exists():  # Never overwrite: a second note with the same title gets a number.
+            target = folder / f"{safe} ({number}).md"
+            number += 1
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        body = text if text.lstrip().startswith("#") else f"# {title}\n\n{text}"
+        target.write_text(f"{body.rstrip()}\n\n---\n{self.client} · {stamp}\n", encoding="utf-8")
+        source = next((source["path"] for source in core.sources() if study_within(target, source["path"])), None)
+        try:
+            if source:
+                core.scan_all(only={source: [str(target)]})
+        except RuntimeError:
+            pass  # A scan is running; it or the next one reads the note.
+        row = next(iter(core.files_at([str(target)])), None)
+        return {"saved": str(target), "id": row["id"] if row else None}
+
     def list_collections(self):
-        return {"collections": [{"name": row["name"], "files": row["count"]} for row in self.archive().collections()]}
+        core = self.archive()
+        hidden = self.hidden_sources(core)
+        def count(row):
+            if not hidden:
+                return row["count"]
+            return len(self.visible(core, core.search_page(collection=row["id"], limit=10_000)["rows"]))
+        return {"collections": [{"name": row["name"], "files": count(row)} for row in core.collections()]}
 
     def list_collection_files(self, collection):
         core = self.archive()
@@ -257,26 +545,90 @@ class Server:
 
     def link_files(self, file_ids):
         core = self.archive()
-        if not self.allowed("mcp_write"):
-            raise ToolError(NOT_ALLOWED)
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
         ids = self.known_ids(core, file_ids)
         if len(set(ids)) < 2:
             raise ToolError("Link needs at least two different files.")
-        return {"linked": core.link(ids)}
+        new = core.link(ids)
+        names = self.names(core, ids)
+        return {"linked": new, "hub": names[0], "to": names[1:], "undo": "unlink_files with the same file_ids"}
+
+    def names(self, core, ids):
+        return [{"id": file_id, "name": (core.get_file(file_id) or {}).get("name")} for file_id in dict.fromkeys(ids)]
+
+    def unlink_files(self, file_ids):
+        core = self.archive()
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        ids = list(dict.fromkeys(self.known_ids(core, file_ids)))
+        if len(ids) < 2:
+            raise ToolError("Unlink needs at least two different files.")
+        for other in ids[1:]:
+            core.unlink(ids[0], other)
+        names = self.names(core, ids)
+        return {"untied": names[0], "from": names[1:]}
+
+    def remove_from_collection(self, collection, file_ids):
+        core = self.archive()
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        ids = self.known_ids(core, file_ids)
+        target = self.collection_named(core, collection)["id"]
+        for file_id in ids:
+            core.uncollect(target, file_id)
+        return {"collection": str(collection).strip(), "removed": self.names(core, ids)}
 
     def add_to_collection(self, collection, file_ids):
         core = self.archive()
-        if not self.allowed("mcp_write"):
-            raise ToolError(NOT_ALLOWED)
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
         ids = self.known_ids(core, file_ids)
+        created = False
         try:
             target = self.collection_named(core, collection)["id"]
         except ToolError:
-            target = core.create_collection(collection)
+            target, created = core.create_collection(collection), True
+        before = {row["id"] for row in core.search_page(collection=target, limit=10_000)["rows"]}
         core.collect(target, ids)
-        return {"added": len(ids), "collection": str(collection).strip()}
+        fresh = [file_id for file_id in dict.fromkeys(ids) if file_id not in before]
+        return {"collection": str(collection).strip(), "created": created, "added": self.names(core, fresh),
+                "already_in": len(set(ids)) - len(fresh)}
 
     def call(self, name, arguments):
+        """Runs one tool and notes it in the activity log the person can read in Settings."""
+        try:
+            reply = self.run_tool(name, arguments)
+        except ToolError as exc:
+            refused = str(exc) in (NOT_ALLOWED, NOT_ALLOWED_WRITE)
+            agent_bridge.log_activity(self.data_dir, self.client, name, self.describe(name, arguments), ok=False, refused=refused)
+            raise
+        files = reply.get("files") if isinstance(reply, dict) else None
+        agent_bridge.log_activity(self.data_dir, self.client, name, self.describe(name, arguments, reply),
+                                  count=len(files) if isinstance(files, list) else None)
+        return reply
+
+    def describe(self, name, arguments, reply=None):
+        """A few words for the log: what was searched, which file was read. Never a note's text."""
+        arguments = arguments if isinstance(arguments, dict) else {}
+        if name == "read_file_text" and isinstance(reply, dict):
+            return str(reply.get("name") or "") + (f" · {arguments['query']}" if arguments.get("query") else "")
+        if name == "save_note" and isinstance(reply, dict):
+            return Path(str(reply.get("saved") or "")).name
+        if isinstance(reply, dict) and reply.get("hub"):
+            return f"{reply['hub']['name']} ↔ " + "、".join(str(item["name"]) for item in reply.get("to", []))
+        if isinstance(reply, dict) and reply.get("untied"):
+            return f"{reply['untied']['name']} ↔ " + "、".join(str(item["name"]) for item in reply.get("from", []))
+        if name in ("assign_to_checklist", "remove_from_checklist") and isinstance(reply, dict):
+            return f"{reply.get('label') or reply.get('item')} · {reply.get('file') or reply.get('removed')}"
+        if name in ("add_route_station", "accept_date") and isinstance(reply, dict):
+            return f"{reply.get('station')} {reply.get('date')}"
+        for key in ("query", "subject", "collection", "name", "title", "period"):
+            if isinstance(arguments.get(key), str) and arguments[key].strip():
+                return arguments[key].strip()
+        return ""
+
+    def run_tool(self, name, arguments):
         if EXTENSION and name in [tool["name"] for tool in EXTENSION.TOOLS]:
             # An extension never imports this file (run as a script, it would load twice), so it says what
             # went wrong with built-in exceptions: LookupError for something missing, PermissionError for a switch that is off.
@@ -308,6 +660,9 @@ class Server:
         if not isinstance(params, dict):
             return {"jsonrpc": "2.0", "id": identifier, "error": {"code": -32602, "message": "params must be an object."}}
         if method == "initialize":
+            info = params.get("clientInfo")
+            if isinstance(info, dict) and isinstance(info.get("name"), str):
+                self.client = agent_bridge.clean_client(info.get("title") if isinstance(info.get("title"), str) else info["name"])
             asked = params.get("protocolVersion")
             result = {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
                       "serverInfo": {"name": NAME, "version": VERSION}}
@@ -327,8 +682,8 @@ class Server:
         return {"jsonrpc": "2.0", "id": identifier, "result": result}
 
 
-def serve(data_dir, incoming=None, outgoing=None):
-    server = Server(data_dir)
+def serve(data_dir, incoming=None, outgoing=None, ask=False):
+    server = Server(data_dir, ask=ask)
     for line in incoming or sys.stdin:
         if not line.strip():
             continue
@@ -349,7 +704,7 @@ def main():
     enforce_offline()
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    serve(args.data)
+    serve(args.data, ask=True)
 
 
 if __name__ == "__main__":

@@ -389,9 +389,9 @@ class ToolTests(unittest.TestCase):
     def test_writing_needs_the_second_switch(self):
         self.allow(mcp=True)
         self.assertEqual(self.call("assign_to_checklist", list_id=self.list_id, item="身份证", file_id=self.ids["身份证正反面.txt"]),
-                         (self.mcp_server.NOT_ALLOWED, True))
+                         (self.mcp_server.NOT_ALLOWED_WRITE, True))
         self.assertEqual(self.call("add_route_station", route_id=self.route_id, name="缴费", date="2026-12-15"),
-                         (self.mcp_server.NOT_ALLOWED, True))
+                         (self.mcp_server.NOT_ALLOWED_WRITE, True))
         self.assertEqual(study_checklist.get_list(self.core, self.list_id)["done"], 1)
         self.assertEqual(len(study_timeline.routes(self.core)[0]["stations"]), 2)
 

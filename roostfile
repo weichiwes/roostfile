@@ -1,0 +1,3 @@
+#!/bin/sh
+# Roostfile for AI agents on macOS and Linux. Prints one JSON reply; run: roostfile --help
+exec python3 "$(dirname "$0")/roostfile_cli.py" "$@"

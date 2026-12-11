@@ -1018,7 +1018,10 @@ _KINDS = [
     ("oral", r"口试|口语|speaking"),
     ("review", r"资格复审|资格审查|复审|qualification"),
     ("test", r"测评|在线测试|网测|online test|assessment"),
-    ("interview", r"面试|interview"),
+    ("hr", r"HR\s*面|hr\s*interview"),
+    ("interview2", r"二面|复面|second interview"),
+    ("interview1", r"一面|初面|first interview"),
+    ("interview", r"面试|终面|三面|群面|interview"),
     ("written", r"笔试|公共科目|行测|申论|written"),
     ("medical", r"体检|政审|medical"),
     ("assess", r"考察|考核"),
@@ -1035,13 +1038,16 @@ _KINDS = [
     ("expiry", r"有效期|valid until|expir"),
     ("reg", r"报名|注册|registration|register|sign[- ]up|enrol"),
     ("apply", r"网申|投递|申请|application|apply"),
+    # After 报名 and 申请, so 报名期限 stays a registration: contracts, leases and IDs that run out.
+    ("expiry", r"租期|到期|届满|合同期限|期限至|有效期限|expires?\b"),
     ("exam", r"考试|exam|test\b"),
     ("deadline", r"截止|截至|deadline|due"),
 ]
 _KIND_RES = [(kind, re.compile(pattern, re.I)) for kind, pattern in _KINDS]
 
 _ROUTES = [
-    ("cet", r"四六级|四级|六级|大学英语|CET"),
+    # Not 大学英语: that is a course, and its final exam belongs to the finals, not to CET.
+    ("cet", r"四六级|四级|六级|CET"),
     ("xuandiao", r"选调"),
     ("shiye", r"事业单位|事业编|教师招聘|教招"),
     ("guokao", r"国考|中央机关|国家公务员|national civil service"),
@@ -1263,6 +1269,7 @@ def guess_route(name, text=""):
 
 # ---------------------------------------------------------------- suggestions from the library
 
+NOTE_FOLDERS = ("栖档 AI 笔记", "Roostfile AI notes")  # agent_bridge.NOTE_FOLDERS (no import: this file is loaded by the window)
 DOC_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".bmp", ".gif", ".tif", ".tiff")
 SCAN_LIMIT = 300
 TEXT_LIMIT = 12000
@@ -1274,11 +1281,13 @@ def library_dates(core, cache=None, limit=SCAN_LIMIT):
     marks = ",".join("?" * len(DOC_EXTS))
     with core._connect() as db:
         rows = db.execute(
-            f"SELECT f.id,f.name,f.mtime,f.indexed_at,substr(b.text,1,{TEXT_LIMIT}) AS text FROM files f JOIN file_bodies b ON b.file_id=f.id"
+            f"SELECT f.id,f.name,f.path,f.mtime,f.indexed_at,substr(b.text,1,{TEXT_LIMIT}) AS text FROM files f JOIN file_bodies b ON b.file_id=f.id"
             f" WHERE f.missing=0 AND b.text<>'' AND b.text GLOB '*[0-9]*'"
             f" ORDER BY (lower(f.ext) IN ({marks})) DESC, f.mtime DESC LIMIT ?", (*DOC_EXTS, int(limit))).fetchall()
     found = []
     for row in rows:
+        if any(part in NOTE_FOLDERS for part in Path(row["path"] or "").parts):
+            continue  # Notes an AI assistant wrote repeat dates from real documents; they are not a source.
         key = (row["id"], row["indexed_at"])
         if key not in cache:
             ref = date.fromtimestamp(row["mtime"]) if row["mtime"] else today()
@@ -1353,7 +1362,10 @@ def accept(core, offer, route_id=None):
     elif offer.get("station_id") and offer.get("route_id") == route_id:
         update_station(core, offer["station_id"], **fields)
         return offer["station_id"]
-    return add_station(core, route_id, KIND_NAMES.get(offer["kind"], offer["label"]), offer["kind"], offer["start"], offer["end"],
+    # A generic kind says little ("Deadline" five times over); the document's own words say what it is.
+    generic = offer["kind"] in ("deadline", "exam", "expiry", "custom", "") and offer.get("label")
+    name = offer["label"] if generic else KIND_NAMES.get(offer["kind"], offer["label"])
+    return add_station(core, route_id, name, offer["kind"], offer["start"], offer["end"],
                        offer.get("time", ""), offer.get("end_time", ""), offer.get("fuzzy", ""), "", offer["file_id"], offer["sentence"])
 
 

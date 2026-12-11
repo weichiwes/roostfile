@@ -626,6 +626,8 @@ def app_title(key):
 
 def client_hint(key):
     return {
+        "workbuddy": t("Easiest: send it the AI-SETUP.md link and it connects itself. Or Connectors > Custom connector: line 1 is the command, line 2 the arguments."),
+        "doubao": t("In the desktop app's work mode. Easiest: send it the AI-SETUP.md link. Or Plugins > Add > Custom connector, STDIO: line 1 is the command, line 2 the arguments."),
         "claude": t("Supports local MCP. Settings > Developer > Edit Config, paste, then restart Claude."),
         "cherry": t("Supports local MCP. Settings > MCP servers > Add > Import from JSON."),
         "chatbox": t("Supports local MCP in the desktop app. Fill in its MCP settings page with this command."),
@@ -792,7 +794,7 @@ class Page(StudyPage):
         for item in sc.CLIENTS:
             card = grid.add(AppCard(item["key"], item["name"], "code" if item["key"] in CODE_CLIENTS else "spark"))
             self.cards["client:" + item["key"]] = card
-        self.cards["client:none"] = grid.add(AppCard("none", t("Doubao, DeepSeek, Kimi, Yuanbao"), "blocked", span=2))
+        self.cards["client:none"] = grid.add(AppCard("none", t("DeepSeek, Kimi, Yuanbao apps"), "blocked", span=2))
 
     def server(self):
         """The command desktop_app's setup uses, so every client starts the same server."""
@@ -831,8 +833,8 @@ class Page(StudyPage):
         if self.host.setting("mcp", False) is not True:
             self.host.roo_say(t("Copied. Remember to turn on reading in Settings."), "happy", 4)
 
-    def show_cherry(self, card):
-        target = self.cards["client:cherry"]
+    def show_cherry(self, card):  # The name predates WorkBuddy; it shows the first client that can.
+        target = self.cards["client:workbuddy"]
         self.scroll.ensureWidgetVisible(target, 40, 80)
         target.flash()
 
@@ -851,8 +853,8 @@ class Page(StudyPage):
                              lambda card, key=item["key"]: self.copy_setup(key, card),
                              tooltip=t("Copies the setup for {app}.", app=item["name"]))
         self.cards["client:none"].set_content(
-            t("As far as we know, these apps cannot start a local MCP server. Use their models in Cherry Studio or Chatbox instead, and connect {name} there.",
-              name=app_name()), "", t("Show Cherry Studio"), "blocked", self.show_cherry)
+            t("As far as we know, these chat apps cannot start a program on this computer. WorkBuddy and Doubao's desktop app can use the same models, and connect {name}.",
+              name=app_name()), "", t("Show WorkBuddy"), "blocked", self.show_cherry)
 
     # Folders -----------------------------------------------------------
 

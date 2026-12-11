@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 import i18n
 from i18n import ZH, condition_label, t
 
-UI_SOURCES = ("desktop_app.py", "visual_widgets.py", "study_kit.py", "fun.py", *sorted(path.name for path in ROOT.glob("page_*.py")))
+UI_SOURCES = ("desktop_app.py", "visual_widgets.py", "study_kit.py", "fun.py", "agent_window.py", *sorted(path.name for path in ROOT.glob("page_*.py")))
 CJK = re.compile(r"[\u3400-\u9fff]")
 
 

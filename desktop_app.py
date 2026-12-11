@@ -36,6 +36,7 @@ from background import (
     AUTOSTART_AVAILABLE, DEFAULT_HOTKEY, FolderWatcher, GlobalHotkey, SingleInstance, autostart_command, autostart_enabled,
     foreground_window, give_keyboard_to, key_label, native_keys, open_with_default, set_autostart, show_in_folder, user_is_busy,
 )
+from agent_window import AgentRequests, add_assistants
 from core import (
     ArchiveCore, MAX_PREVIEW_ROWS, TABLE_EXTS, _assert_local_path, _cloud_placeholder, archive_folder_in, data_location, forget_location, has_archive, is_noise,
     read_table, remember_location,
@@ -1715,6 +1716,8 @@ class ArchiveWindow(QMainWindow):
         self.watch = QTimer(self)
         self.watch.timeout.connect(self.auto_scan)
         self.watch.start(30000)
+        # AI agents ask for access through files in the archive folder; this window shows each request.
+        self.agent_requests = None if self.demo else AgentRequests(self, self.data_root)
 
     def load_config(self):
         try:
@@ -1725,7 +1728,11 @@ class ArchiveWindow(QMainWindow):
 
     def save_config(self):
         self.data_root.mkdir(parents=True, exist_ok=True)
-        self.config_file.write_text(json.dumps(self.config, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Whole or not at all: the MCP server and roostfile read this file at any moment, and half a file
+        # would read as "nothing hidden from connected tools".
+        temp = self.config_file.with_name(self.config_file.name + ".tmp")
+        temp.write_text(json.dumps(self.config, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, self.config_file)
 
     def build(self):
         root = QWidget()
@@ -4735,10 +4742,10 @@ class ArchiveWindow(QMainWindow):
         layout.addSpacing(6)
 
     def add_connected_tools(self, layout):
-        layout.addWidget(label(t("Connected tools (MCP)"), "caption"))
+        layout.addWidget(label(t("Connected tools and AI assistants"), "caption"))
         read = QCheckBox(t("Let connected tools read this archive"))
         read.setChecked(self.config.get("mcp", False))
-        write = QCheckBox(t("Also let them add files to collections"))
+        write = QCheckBox(t("Also let them organise and save notes"))
         write.setChecked(self.config.get("mcp_write", False))
         write.setEnabled(read.isChecked())
         read.toggled.connect(lambda checked: (self.save_setting("mcp", checked), write.setEnabled(checked), write.setChecked(checked and write.isChecked())))
@@ -4749,6 +4756,8 @@ class ArchiveWindow(QMainWindow):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addWidget(button(t("Copy setup for your tool"), self.copy_mcp_setup, "copy", "quiet"), 0, Qt.AlignLeft)
+        if not self.demo:
+            add_assistants(self, layout, read, write, label)
         layout.addSpacing(6)
 
     def mcp_setup(self):

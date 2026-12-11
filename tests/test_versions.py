@@ -303,7 +303,7 @@ class DemoArchiveTests(unittest.TestCase):
                           "某省2027年度考试录用公务员公告.pdf", "查重报告_第3版.pdf", "AIGC检测报告.pdf"):
             with self.subTest(name=unrelated):
                 self.assertIsNone(self.family_of(unrelated))
-        self.assertEqual(len(found), 5)
+        self.assertEqual(len(found), 7)  # 0.3 added 个人陈述 drafts and two 背诵手册 editions to the demo.
         self.assertTrue(all(version.ext.lower() in sv.VERSIONED_EXTS for family in found for version in family.versions))
 
     def test_identical_copies(self):
@@ -550,8 +550,8 @@ class QtSmokeTests(unittest.TestCase):
         self.window.open_module("versions")
         page = self.window.study_pages["versions"]
         self.assertTrue(page.wait_loaded())
-        self.assertEqual(page.list.count(), 5)
-        self.assertIn("5", self.window.result_count.text())
+        self.assertEqual(page.list.count(), 7)
+        self.assertIn("7", self.window.result_count.text())
         family = page.show_family("简历")
         self.assertEqual(page.canvas.family, family)
         self.assertEqual(page.heading.text(), "简历")

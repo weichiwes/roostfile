@@ -544,6 +544,10 @@ def lookup_path(path, libraries=None) -> dict | None:
 # and where that setup goes. "command" means the client has no file or JSON import we are
 # sure of, so the person fills in its MCP settings page with the command line.
 CLIENTS = (
+    # Desktop agents popular in China. Both add a local (stdio) server in a form with separate
+    # command and argument fields, and both can also run roostfile.cmd directly (AI-SETUP.md).
+    {"key": "workbuddy", "name": "WorkBuddy", "local": True, "format": "fields", "where": {}},
+    {"key": "doubao", "name": "豆包 Doubao", "local": True, "format": "fields", "where": {}},
     {"key": "claude", "name": "Claude Desktop", "local": True, "format": "json",
      "where": {"nt": r"%APPDATA%\Claude\claude_desktop_config.json", "darwin": "~/Library/Application Support/Claude/claude_desktop_config.json"}},
     {"key": "cherry", "name": "Cherry Studio", "local": True, "format": "json", "where": {}},
@@ -556,8 +560,9 @@ CLIENTS = (
     {"key": "codex", "name": "Codex", "local": True, "format": "toml", "where": {"any": "~/.codex/config.toml"}},
 )
 # Chat apps without local MCP, as far as is known at the end of 2026: they run in the
-# cloud or on a phone and cannot start a program on this computer.
-NO_LOCAL_MCP = ("Doubao", "DeepSeek", "Kimi", "Yuanbao")
+# cloud or on a phone and cannot start a program on this computer. (Doubao's desktop app
+# can, through its work mode, so it is a client above.)
+NO_LOCAL_MCP = ("DeepSeek", "Kimi", "Yuanbao")
 SERVER_NAME = "roostfile"
 
 
@@ -602,6 +607,9 @@ def config_text(key, server, platform=None) -> str:
         return json.dumps({"mcpServers": {SERVER_NAME: dict(server)}}, ensure_ascii=False, indent=2)
     if fmt == "vscode":
         return json.dumps({"servers": {SERVER_NAME: {"type": "stdio", **server}}}, ensure_ascii=False, indent=2)
+    if fmt == "fields":
+        # One line per field of the client's form: the program, then its arguments.
+        return f"{server['command']}\n{command_line({'command': server['args'][0], 'args': server['args'][1:]}, platform)}"
     if fmt == "toml":
         # JSON strings are valid TOML basic strings, backslashes in Windows paths included.
         args = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in server["args"])

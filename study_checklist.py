@@ -1205,9 +1205,10 @@ def status(core, today=None, translate=None):
                 continue
             for row in item["files"]:
                 found_status = expiry_status(parse_expiry(bodies.get(row["id"], "")), today, state.get("deadline"))
-                if found_status and found_status["state"] in ("expired", "before_deadline"):
+                if found_status and found_status["state"] in ("expired", "before_deadline", "soon"):
                     expiring.append({"label": display_label(item, translate), "date": found_status["date"].isoformat(),
-                                     "file": row["name"], "file_id": row["id"], "expired": found_status["state"] == "expired"})
+                                     "file": row["name"], "file_id": row["id"], "expired": found_status["state"] == "expired",
+                                     "state": found_status["state"]})
         found.append({
             "id": state["id"], "name": display_title(state, translate), "deadline": state.get("deadline") or "",
             "days_left": days_until(state.get("deadline"), today), "ready": state["done"], "total": state["total"],
