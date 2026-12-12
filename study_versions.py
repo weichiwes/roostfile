@@ -67,9 +67,11 @@ MAX_MARK_NAME = 24
 _CN_NUM = "0-9一二三四五六七八九十"
 _SEP = r"[\s_\-–—.·、,，+]*"
 _HARD_SEP = r"[\s_\-–—.·]+"
-_PEOPLE = "导师|老师|师兄|师姐|老板|领导|组长|同学|自己|学长|学姐"
+_PEOPLE = "导师|老师|师兄|师姐|老板|领导|组长|同学|自己|学长|学姐|主任|校长|院长|经理|主管|甲方|客户|.总"
 _WORDS_CN = (
-    "副本|拷贝|复件|最新版?|最终版?|终极版|终稿|终版|定稿|初稿|草稿|二稿|三稿|修改稿|修改版?|修订版?|改稿|"
+    # Longer words first where one ends another: 更新版 before 新版, or 考试安排-更新版 would keep its 更.
+    f"副本|拷贝|复件|(?:最新|最终|终极)版?[{_CN_NUM}]+|最新版?|最终版?|终极版|终稿|终版|定稿|初稿|草稿|二稿|三稿|修改稿|修改版?|修订版?|改稿|"
+    "更新版|修正版|更正版|盖章版?|已盖章|扫描件|扫描版|签字版|签署版|已签字?|"
     "完整版|正式版|提交版|送审版|投递版|新版|旧版|备份|"
     f"第[{_CN_NUM}]+稿|"
     f"(?:{_PEOPLE})(?:再|又)?(?:修|批)?改[{_CN_NUM}]*(?:版|稿)?|"
@@ -83,8 +85,11 @@ _WORDS_LATIN = (
 _EDITION_TEXT = rf"(?:19|20)\d\d\s*(?:年\s*)?(?:版|edition)|第\s*[{_CN_NUM}]+\s*版|\d+(?:st|nd|rd|th)\s+edition"
 # Only version markers come off the end. A trailing number on its own (Lab 3, 作业 2, 0927)
 # is part of the name, never a version.
+# A bracket that only says which version this is: (1), (修正), (改), （张主任修改）, 【更新】.
+_BRACKET_WORDS = "更新|更正|修正|修订|修改|改|最新|最终|终稿|定稿|副本|新|盖章|扫描|签字"
 _TAIL = re.compile(
     rf"(?:{_SEP}[(（\[【]\s*\d+\s*[)）\]】]"
+    rf"|{_SEP}[(（\[【][^()（）\[\]【】]{{0,8}}?(?:{_BRACKET_WORDS})[^()（）\[\]【】]{{0,4}}[)）\]】]"
     rf"|{_SEP}(?:{_WORDS_CN})"
     rf"|{_HARD_SEP}(?:{_WORDS_LATIN})"
     # 论文v2: after a Chinese character a v-number needs no separator, since no word runs on.
@@ -138,7 +143,23 @@ def strong_base(name: str) -> str:
         base = shorter
     base = _EDITION_ANYWHERE.sub("", base).strip(_STRIP)
     base = re.sub(r"\s{2,}", " ", base)
+    if base.count("(") > base.count(")"):
+        base += ")"  # Stripping separators took the closing half of a bracket that belongs to the name: 简历(英文版).
     return base or stem
+
+
+def tag_of(name: str) -> str:
+    """The -公司 / -人名 tag loose_base takes off: 字节 for 简历-字节, 王强 for 劳动合同-王强, "" for none.
+
+    Files with different tags are parallel copies for different companies or people, not older and newer versions.
+    """
+    strong, loose = strong_base(name), loose_base(name)
+    return strong[len(loose):].strip(_STRIP) if strong != loose and strong.startswith(loose) else ""
+
+
+def newest_key(version):
+    """How versions rank, newest last: a newer edition beats a later save, and a copy never beats its original."""
+    return (not getattr(version, "old", False), getattr(version, "copy_of", None) is None, version.mtime, version.id)
 
 
 def number_skeleton(key: str) -> str:

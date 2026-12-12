@@ -15,6 +15,8 @@ APP_FILES = (
     "desktop_app.py", "visual_widgets.py", "search_ux.py", "core.py", "background.py", "pages.py", "ocr.py", "assistant.py", "character.py", "roo_props.py", "link_board.py", "mcp_server.py", "chat_inbox.py",
     "i18n.py", "theme.py", "demo.py", "offline.py", "launch.ps1", "start.cmd", "demo.cmd", "demo-study.cmd", "README.md", "README.zh-CN.md",
     "LICENSE", "THIRD_PARTY_NOTICES.md",
+    # For AI agents: the command line, the request a window answers, and the guide an agent reads.
+    "roostfile_cli.py", "roostfile.cmd", "agent_bridge.py", "agent_window.py", "AI-SETUP.md",
 )
 
 
@@ -41,6 +43,7 @@ def build(python: Path, vendor: Path, out: Path, name: str) -> Path:
     for file in APP_FILES + STUDY_FILES():
         shutil.copy2(BASE / file, folder / file)
     shutil.copytree(BASE / "assets", folder / "assets")
+    shutil.copytree(BASE / "agent-skill", folder / "agent-skill")
     shutil.copytree(python, folder / "runtime")
     shutil.copytree(vendor, folder / ".vendor", ignore=SKIPPED)
     # pip's launchers are not used here, and each one records the path of the Python that made it.

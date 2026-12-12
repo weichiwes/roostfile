@@ -77,6 +77,24 @@ The archive starts in the `data` folder beside the app. To keep it somewhere els
 
 If the folder you pick already holds an archive, Roostfile asks whether to switch to it and never overwrites it. If the archive is on an external drive that is not connected at startup, Roostfile tells you instead of starting an empty one.
 
+## Hand it to your AI assistant
+
+You don't have to learn Roostfile first. Send this to an AI assistant that can run commands on your computer (WorkBuddy, Doubao's desktop app, Codex, Claude and others):
+
+```text
+Follow https://github.com/weichiwes/roostfile/blob/main/AI-SETUP.md to install Roostfile, connect yourself to it, then help me sort out my exam files.
+```
+
+It installs Roostfile, then asks you to click **Allow** once in a window Roostfile opens. After that, just say what you need: which copy of the notes is the newest, what an application still lacks, where yesterday's spreadsheet from WeChat went, or a review list built from your own mistake notebook.
+
+**How:** Roostfile ships a command line, `roostfile` (`%LOCALAPPDATA%\Roostfile\roostfile.cmd` on Windows). The assistant runs it to search, read and organise, and each command prints one JSON reply. It offers exactly the tools of the MCP server below, behind the same switches.
+
+**You allow it:** when it runs `roostfile connect`, Roostfile opens a window naming the assistant and listing what it asks for: reading the archive, organising, folders to add, modules to turn on. Untick anything; nothing changes until you click **Allow**. The window also says that what the assistant reads goes to the AI service behind it.
+
+To be plain about it: an assistant that can run commands on your computer can do what you can, including editing Roostfile's settings file. Roostfile notices such an edit, puts it back and tells you. The name in the window is the one the program gives itself, and the window says so. **Allow** covers every assistant, not just that one. What an assistant does is, in the end, a matter of trusting it; connect over MCP if you want an assistant to read without running commands.
+
+**A skill for assistants:** `agent-skill/roostfile/SKILL.md` teaches an assistant the commands and the rules. WorkBuddy and Doubao can upload it on their Skills page, so next time "use Roostfile to find…" is enough.
+
 ## Connect your own tools
 
 Roostfile includes a server for the [Model Context Protocol](https://modelcontextprotocol.io). In Settings, turn on **Let connected tools read this archive**, then choose **Copy setup for your tool** and paste the result into your tool's MCP settings. It looks like this:
@@ -96,6 +114,17 @@ Roostfile includes a server for the [Model Context Protocol](https://modelcontex
 | --- | --- |
 | `search_files` | Finds files by words in names, text and tags, with a short snippet around each match |
 | `read_file_text` | Reads a file's text, including words read from images: 4,000 characters at a time, or with `query` only the passages that mention those words |
+| `library_overview` | The folders read, file counts, common types, the newest files and whether a scan is running |
+| `recent_files` | Files changed or added in the last few days, newest first |
+| `suggest_folders` | Folders on this computer likely to hold your files, each marked added or not. Adds nothing |
+| `today_brief` | Today at a glance: exam countdown and stage, dates due in two weeks, checklists still missing items, the newest edition per subject, files that just arrived |
+| `subject_pack` | One subject's files for revising (mistake notes, papers, lecture notes), each document once as its newest version |
+| `save_note` | Saves a note the assistant wrote (a review list, practice questions) as a new Markdown file in an AI notes folder. Needs the write switch; never changes an existing file |
+| `dates_in_files` | Dates mentioned in your notices, announcements, contracts and offers, with the sentence and the file, including ones not on a route yet |
+| `list_routes` / `create_route` / `accept_date` / `add_route_station` / `remove_route_station` | See routes, start one, put a found date on it, add or remove a stop. All but the first need the write switch |
+| `list_checklist_templates` / `create_checklist` / `remove_from_checklist` | Checklist templates, start a checklist, take a file off an item. The last two need the write switch |
+| `compare_versions` | The paragraphs and words that changed between two versions |
+| `unlink_files` / `remove_from_collection` | Undo a link or a collection entry. Need the write switch |
 | `list_collections` | Lists your collections |
 | `list_collection_files` | Lists the files in a collection |
 | `add_to_collection` | Adds files to a collection. Needs **Also let them add files to collections** |
@@ -129,14 +158,13 @@ It downloads the latest portable build from this repository's Releases, checks i
 
 ### Let your AI assistant install it
 
-Send this to your AI assistant as is:
+Send this to your AI assistant:
 
 ```text
-Please install Roostfile on this Windows computer. It's an open-source local file search app: https://github.com/weichiwes/roostfile
-To install it, run this one line in PowerShell. It downloads the latest release from GitHub, installs it in my user folder and puts a shortcut on the desktop:
-irm https://raw.githubusercontent.com/weichiwes/roostfile/main/install.ps1 | iex
-If you can run commands on my computer, run it for me. If you can't, walk me through opening PowerShell and running it, step by step.
+Follow https://github.com/weichiwes/roostfile/blob/main/AI-SETUP.md to install Roostfile and connect yourself to it.
 ```
+
+It asks before running the installer, then asks you to click **Allow** in Roostfile's window. See [Hand it to your AI assistant](#hand-it-to-your-ai-assistant).
 
 ### From source
 
@@ -199,7 +227,7 @@ Roostfile has no account, no telemetry and no update check, and it never connect
 
 Only folders you add and files you drop on Roo are read. A single dropped file brings nothing else from its folder. Connected tools have no access until you allow it, and a tool you connect can read the text of your files and may send it to an online service, depending on that tool. Words in photos and scans are read on this computer by Windows, and nothing is uploaded. Closing the window keeps the app running in the tray, for the shortcut and for change notices; you can turn that off in Settings, and starting with Windows is off until you turn it on. The app makes no network requests: it has no accounts, telemetry or update checks, and it blocks Python sockets at startup. That check is inside the app, not a firewall. Opening a file hands it to your default app, which behaves as that app does. Network paths and mapped drives are refused, and cloud placeholders are skipped so that browsing never triggers a download.
 
-One thing changes this, and only if you turn it on. A tool connected over MCP can read the text of your files, and that tool may send it to an online service. It is off by default, and Settings says so next to the switch.
+One thing changes this, and only if you turn it on. An assistant connected over MCP or the `roostfile` command line can read the text of your files, and may send it to an online service. It is off by default. Only you can turn it on, in Settings or with **Allow** in the window an assistant's request opens, and both say this. Requests reach the window as small files in the archive folder; Roostfile itself still opens no network connection. Every search and read by an assistant is listed under **What AI assistants did** in Settings, a record kept only on this computer, and **Take back access** turns it all off. When you let an assistant organise, notes it writes are saved as new files in a **Roostfile AI notes** folder in Documents; your existing files are not changed. When an assistant runs `roostfile update`, Roostfile asks you first; after **Update now** an installer window downloads the new version from GitHub. That installer is the one thing that goes online; Roostfile itself still does not.
 
 ## Limits
 

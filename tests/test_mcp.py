@@ -85,7 +85,7 @@ class PermissionTests(Base):
     def test_reading_does_not_allow_changing(self):
         self.allow(mcp=True)
         file_id = self.call("search_files", query="合同")[0]["files"][0]["id"]
-        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[file_id]), (NOT_ALLOWED, True))
+        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[file_id]), (mcp_server.NOT_ALLOWED_WRITE, True))
         self.assertEqual(self.core.collections(), [])
 
     def test_changing_alone_does_not_allow_anything(self):
@@ -184,8 +184,9 @@ class ToolTests(Base):
     def test_files_go_into_a_collection_without_being_touched(self):
         entry = self.call("search_files", query="合同")[0]["files"][0]
         before = Path(entry["path"]).read_bytes()
-        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[entry["id"]])[0], {"added": 1, "collection": "家"})
-        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[entry["id"]])[0]["added"], 1)
+        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[entry["id"]])[0],
+                         {"collection": "家", "created": True, "added": [{"id": entry["id"], "name": entry["name"]}], "already_in": 0})
+        self.assertEqual(self.call("add_to_collection", collection="家", file_ids=[entry["id"]])[0]["already_in"], 1)  # Said once, not counted twice.
         self.assertEqual(self.call("list_collections")[0], {"collections": [{"name": "家", "files": 1}]})
         self.assertEqual(self.call("list_collection_files", collection="家")[0]["files"][0]["id"], entry["id"])
         self.assertEqual(Path(entry["path"]).read_bytes(), before)
@@ -194,9 +195,9 @@ class ToolTests(Base):
         self.allow(mcp=True)
         ids = [row["id"] for row in self.call("search_files", query="", limit=3)[0]["files"]]
         self.assertEqual(self.call("list_linked_files", file_id=ids[0])[0], {"files": []})
-        self.assertEqual(self.call("link_files", file_ids=ids[:2]), (NOT_ALLOWED, True))
+        self.assertEqual(self.call("link_files", file_ids=ids[:2]), (mcp_server.NOT_ALLOWED_WRITE, True))
         self.allow(mcp=True, mcp_write=True)
-        self.assertEqual(self.call("link_files", file_ids=ids[:2])[0], {"linked": 1})
+        self.assertEqual(self.call("link_files", file_ids=ids[:2])[0]["linked"], 1)
         self.assertEqual([row["id"] for row in self.call("list_linked_files", file_id=ids[0])[0]["files"]], [ids[1]])
         self.assertTrue(self.call("link_files", file_ids=[ids[0], ids[0]])[1])
         self.assertTrue(self.call("list_linked_files", file_id=99999)[1])
@@ -244,9 +245,10 @@ class ProtocolTests(Base):
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
         writes = [tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]]
-        self.assertEqual(writes[:2], ["link_files", "add_to_collection"])
+        self.assertEqual(writes[:5], ["link_files", "unlink_files", "remove_from_collection", "add_to_collection", "save_note"])
         if mcp_server.EXTENSION:  # The study kit's tools.
-            self.assertEqual(writes[2:], ["assign_to_checklist", "add_route_station"])
+            self.assertEqual(writes[5:], ["accept_date", "create_route", "remove_route_station", "create_checklist",
+                                          "remove_from_checklist", "assign_to_checklist", "add_route_station"])
 
     def test_it_runs_with_only_the_standard_library(self):
         # -I keeps out site-packages' paths from the environment, as the embedded runtime does.

@@ -1,5 +1,13 @@
 """Chinese wording for the Connected apps page (page_connect.py) and its app names (study_connect.py)."""
 WORDS = {
+    # AI agents in China
+    "Easiest: send it the AI-SETUP.md link and it connects itself. Or Connectors > Custom connector: line 1 is the command, line 2 the arguments.":
+        "最省事：把 AI-SETUP.md 的链接发给它，它会自己接好。也可以在「连接器」里点「自定义连接器」：第一行填运行命令，第二行填参数。",
+    "In the desktop app's work mode. Easiest: send it the AI-SETUP.md link. Or Plugins > Add > Custom connector, STDIO: line 1 is the command, line 2 the arguments.":
+        "用电脑版的豆包工作。最省事：把 AI-SETUP.md 的链接发给它。也可以在「插件」里点「+ 添加」，新建自定义连接器，选 STDIO：第一行填运行命令，第二行填参数。",
+    "As far as we know, these chat apps cannot start a program on this computer. WorkBuddy and Doubao's desktop app can use the same models, and connect {name}.":
+        "据我们所知，这几个聊天 App 不能启动你电脑上的程序。WorkBuddy 和电脑版豆包可以用同样的模型，并且能接入{name}。",
+    "Show WorkBuddy": "看 WorkBuddy",
     # Apps
     "Baidu Netdisk": "百度网盘",
     "Quark Drive": "夸克网盘",
@@ -13,7 +21,7 @@ WORDS = {
     "Obsidian": "Obsidian",
     "Calendars": "日历",
     "Note apps": "笔记软件",
-    "Doubao, DeepSeek, Kimi, Yuanbao": "豆包、DeepSeek、Kimi、元宝",
+    "DeepSeek, Kimi, Yuanbao apps": "DeepSeek、Kimi、元宝 App",
     # Sections
     "Chat apps": "聊天",
     "Calendars and notes": "日历与笔记",

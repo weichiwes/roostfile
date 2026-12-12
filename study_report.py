@@ -109,7 +109,8 @@ def is_chat_path(relative_path) -> bool:
 def source_of(row) -> str:
     """Where a file came from: a chat app's download folder, or the top folder it sits in."""
     relative = str(row.get("relative_path") or row.get("name") or "")
-    if is_chat_path(relative):
+    # The added folder may itself be WeChat's (…\WeChat Files\wxid…\FileStorage\File): then only the full path says so.
+    if is_chat_path(relative) or is_chat_path(row.get("path") or row.get("source_path") and f"{row['source_path']}/x" or ""):
         return CHAT_SOURCE
     parts = [part for part in re.split(r"[\\/]", relative) if part]
     if len(parts) > 1:

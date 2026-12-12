@@ -1,0 +1,127 @@
+name: AI agents
+
+# The roostfile command line and the Allow window on a clean GitHub Windows machine, the way an agent
+# such as WorkBuddy or Doubao uses them: roostfile.cmd from Windows PowerShell 5.1 and from cmd, Chinese
+# file names in the JSON, and connect answered by clicking Allow in the real window (through UI Automation).
+on:
+  push:
+    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'mcp_study.py', 'core.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
+  pull_request:
+    paths: ['roostfile_cli.py', 'roostfile.cmd', 'agent_bridge.py', 'agent_window.py', 'mcp_server.py', 'mcp_study.py', 'core.py', 'tests/test_agent*.py', '.github/workflows/agent-test.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        culture: [en-US, zh-CN]
+    defaults:
+      run:
+        shell: powershell
+    env:
+      CULTURE: ${{ matrix.culture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Regional format and dependencies
+        run: |
+          Set-Culture $env:CULTURE
+          python -m pip install --disable-pip-version-check --only-binary=:all: --target .vendor -r requirements-ui.txt
+          if ($LASTEXITCODE) { throw "pip failed ($LASTEXITCODE)." }
+
+      - name: Unit tests
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          # Through cmd: Windows PowerShell turns a program's stderr (where unittest reports) into errors that stop the step.
+          cmd /c "python -m unittest -v tests.test_agent tests.test_agent_window tests.test_agent_more > unit.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content unit.log -Encoding UTF8 | Out-Host
+          if ($code) {
+            $tail = ((Get-Content unit.log -Encoding UTF8 | Select-Object -Last 60) -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Host "::error title=Agent unit tests ($env:CULTURE)::$tail"
+            exit 1
+          }
+
+      - name: roostfile.cmd as an agent runs it, then Allow in the real window
+        run: |
+          $ErrorActionPreference = 'Continue'  # roostfile writes progress to stderr; only explicit throws fail the step.
+          function Words([int[]]$codes) { -join [char[]]$codes }   # Chinese from code points: this file stays ASCII.
+          function Escape([string]$text) { $text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A') }
+          $check = Words 0x6816,0x6863                              # 栖档
+          $mistakes = (Words 0x9519,0x9898,0x672C) + '.txt'         # 错题本.txt
+          $cmd = Join-Path $PWD 'roostfile.cmd'
+          $source = Join-Path $env:RUNNER_TEMP (Words 0x8003,0x7814,0x8D44,0x6599)   # 考研资料
+          New-Item -ItemType Directory -Path $source -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $source $mistakes), (Words 0x9A6C,0x539F,0x9519,0x9898), (New-Object Text.UTF8Encoding $false))
+          $failures = @()
+          try {
+            Write-Output '== Before connecting: status works, search is refused with exit code 2'
+            $raw = & $cmd status | Out-String
+            Write-Output $raw
+            if (-not ($raw | ConvertFrom-Json).ok) { throw "status failed: $raw" }
+            & $cmd search x | Out-Null
+            if ($LASTEXITCODE -ne 2) { throw "search before connect exited $LASTEXITCODE, not 2." }
+
+            Write-Output '== connect, answered by clicking Allow'
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $job = Start-Job -ScriptBlock { param($c, $s) & $c connect --client CI-Agent --write --folder $s --timeout 120 | Out-String; "exit=$LASTEXITCODE" } -ArgumentList $cmd, $source
+            $root = [Windows.Automation.AutomationElement]::RootElement
+            $allowWords = @('Allow', (Words 0x5141,0x8BB8))     # 允许
+            $clicked = $false
+            foreach ($i in 1..120) {
+              Start-Sleep 1
+              $buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants,
+                (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Button)))
+              $allow = $buttons | Where-Object { $allowWords -contains $_.Current.Name } | Select-Object -First 1
+              if ($allow) {
+                $allow.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $clicked = $true
+                Write-Output "Clicked '$($allow.Current.Name)' after $i s."
+                break
+              }
+            }
+            $result = Receive-Job $job -Wait -AutoRemoveJob | Out-String
+            Write-Output $result
+            if (-not $clicked) { throw "No Allow button appeared within 120 s. connect said: $result" }
+            if ($result -notmatch 'exit=0') { throw "connect did not succeed: $result" }
+
+            Write-Output '== After Allow: the folder is read and search finds the Chinese file'
+            $found = $false
+            foreach ($i in 1..60) {
+              $bytes = & cmd /c "`"$cmd`" search $(Words 0x9519,0x9898) > `"$env:RUNNER_TEMP\out.json`""
+              $text = [IO.File]::ReadAllText("$env:RUNNER_TEMP\out.json", [Text.Encoding]::UTF8)
+              if ($text.Contains($mistakes)) { $found = $true; break }
+              Start-Sleep 1
+            }
+            if (-not $found) { throw "search never found $mistakes. Last reply: $text" }
+            if (-not $text.Contains("`"check`":`"$check`"")) { throw "The UTF-8 bytes did not carry the check word: $text" }
+            Write-Output 'Found through cmd, read as UTF-8.'
+
+            # How Windows PowerShell 5.1 itself sees the output, as an agent that runs commands through it does.
+            $seen = & $cmd search (Words 0x9519,0x9898) | Out-String
+            $ascii = & $cmd --ascii search (Words 0x9519,0x9898) | Out-String | ConvertFrom-Json
+            if ($ascii.check -ne $check -or $ascii.files[0].name -ne $mistakes) { throw "--ascii did not decode: $($ascii | ConvertTo-Json -Compress)" }
+            $note = $(if ($seen.Contains($check)) { 'PowerShell read the UTF-8 output correctly.' } else { 'PowerShell garbled the UTF-8 output; --ascii worked.' })
+            Write-Output $note
+            "### AI agents ($env:CULTURE)`n`nconnect + Allow, search through cmd and --ascii passed. $note" >> $env:GITHUB_STEP_SUMMARY
+            Write-Host "::notice title=PowerShell output ($env:CULTURE)::$note"
+          }
+          catch {
+            Write-Host "::error title=Agent end-to-end ($env:CULTURE)::$(Escape $_.Exception.Message)"
+            exit 1
+          }
+          finally {
+            Get-Process pythonw, python -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }

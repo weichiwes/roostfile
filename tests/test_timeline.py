@@ -377,7 +377,8 @@ class ArchiveTests(unittest.TestCase):
         expiry = next(o for o in offers if o["kind"] == "expiry")
         station_id = logic.accept(self.core, expiry, guokao)
         added = next(s for s in logic.routes(self.core)[0]["stations"] if s["id"] == station_id)
-        self.assertEqual((added["name"], added["date_start"]), ("Expires", "2026-12-20"))
+        # A generic kind is named in the document's own words.
+        self.assertEqual((added["name"], added["date_start"]), ("报告有效期至", "2026-12-20"))
 
     def test_roo_cheers_once_a_day(self):
         logic.add_route(self.core, "guokao")

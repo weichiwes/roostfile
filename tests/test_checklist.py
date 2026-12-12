@@ -545,7 +545,8 @@ class OtherAppsTests(ArchiveFixture):
         self.assertEqual(entry["missing"], ["准考证", "证件照", "在读证明", "四六级成绩单", "报名登记表"])
         self.assertEqual(entry["expiring"], [{"label": "学信网备案表/学籍在线验证报告", "date": "2026-12-20",
                                               "file": "学信网学历电子注册备案表.pdf",
-                                              "file_id": self.files["学信网学历电子注册备案表.pdf"]["id"], "expired": False}])
+                                              "file_id": self.files["学信网学历电子注册备案表.pdf"]["id"], "expired": False,
+                                              "state": "before_deadline"}])
         import json
         json.dumps(found, ensure_ascii=False)  # Plain data, ready for an MCP reply.
         self.assertEqual(logic.status(self.core, dt.date(2027, 1, 1), WORDS.get)[0]["expiring"][0]["expired"], True)
