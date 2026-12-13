@@ -201,6 +201,10 @@ def cmd_update(args):
             "next": "Roostfile closed and an installer window opened. When it says Installed, Roostfile opens again; run roostfile status to see the version."}
 
 
+def cmd_ask(args):
+    return tool(args.data, "ask_files", {"question": " ".join(args.words), "limit": args.limit})
+
+
 def cmd_search(args):
     return tool(args.data, "search_files", {"query": " ".join(args.words), "limit": args.limit})
 
@@ -383,6 +387,10 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument("--cn", action="store_true", help="Try the mirror in mainland China first")
     update.add_argument("--timeout", type=float, default=CONNECT_WAIT)
     update.set_defaults(run=cmd_update)
+    ask_parser = commands.add_parser("ask", help="Ask in the person's own words, a whole sentence; answers with passages")
+    ask_parser.add_argument("words", nargs="+")
+    ask_parser.add_argument("--limit", type=int, default=5)
+    ask_parser.set_defaults(run=cmd_ask)
     search = commands.add_parser("search")
     search.add_argument("words", nargs="+")
     search.add_argument("--limit", type=int, default=10)

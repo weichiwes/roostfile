@@ -50,6 +50,17 @@ INSTRUCTIONS = ("Roostfile is the person's own file archive on this computer. It
                 "copies received in WeChat, newer versions). Pass it on near the start of your answer, and when you list files, "
                 "say how each was found (found_by), so the person can tell what came from their files and what you wrote.")
 TOOLS = (
+    {"name": "ask_files",
+     "description": "Ask the archive a question in the person's own words, a whole sentence, uncut: "
+                    "老师在微信里发的大学物理复习安排第七周考什么. Roostfile picks the words its files actually contain, "
+                    "ranks files by how much of the question they hold, and returns each with the passage that answers it "
+                    "(passage), how it was found (found_by: name, text, words read from a picture or scan, text inside a zip) "
+                    "and the zip member (inside). Usually the first file's passage is the answer: use this first, and "
+                    "search_files when you want a list by words.",
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "required": ["question"], "properties": {
+         "question": {"type": "string", "description": "The question as the person said it"},
+         "limit": {"type": "integer", "description": "Most files, up to 20", "default": 5}}}},
     {"name": "search_files",
      "description": "Search the archive by words in file names, text and tags, the way the person says it: 上周 背影, 三月 发票, "
                     "去年 期中 答案, 图片 准考证 all work (time and type words become filters). Common short names are understood "
@@ -255,7 +266,7 @@ def _fits(row, hint):
     return ext in IMAGE_EXTS  # photo
 
 
-def _snippet(text, terms, size=SNIPPET, name=""):
+def _snippet(text, terms, size=SNIPPET, name="", weights=None):
     """The stretch of text, size characters long, holding the most different words of the search; None when none is in it.
 
     Words already in the file's name count for less: the name is shown anyway, so the snippet shows what it does not say."""
@@ -271,7 +282,9 @@ def _snippet(text, terms, size=SNIPPET, name=""):
     if not hits:
         return None
     hits.sort()
-    in_name = {number for number, term in enumerate(dict.fromkeys(term for term in terms if term)) if named and term in named}
+    unique = list(dict.fromkeys(term for term in terms if term))
+    in_name = {number for number, term in enumerate(unique) if named and term in named}
+    weight = [float((weights or {}).get(term, 1.0)) for term in unique]
     reach = size * 3 // 4
     best, best_score, last = 0, (-1, -1, -1), 0
     for first in range(len(hits)):
@@ -279,11 +292,12 @@ def _snippet(text, terms, size=SNIPPET, name=""):
             last += 1
         window = hits[first:last]
         numbers = {number for _, number in window}
-        score = (len(numbers - in_name), len(numbers), len(window))
+        score = (round(sum(weight[number] for number in numbers - in_name), 6), len(numbers), len(window))
         if score > best_score:
             best, best_score = first, score
     window = [hit for hit in hits[best:] if hit[0] < hits[best][0] + reach]
-    anchor = next((position for position, number in window if number not in in_name), hits[best][0])
+    outside = [(position, number) for position, number in window if number not in in_name]
+    anchor = min(outside, key=lambda hit: (-weight[hit[1]], hit[0]))[0] if outside else hits[best][0]
     low = max(0, anchor - size // 4)
     high = min(len(text), low + size * 2)
     piece = _compact(text[low:high])[:size]
@@ -493,6 +507,10 @@ class Server:
                     rows_by_id[row["id"]] = row
         ranked = sorted(rows_by_id.values(), key=lambda row: (-counts[row["id"]], -row["mtime"]))
         return ranked, pieces, "some words"
+
+    def ask_files(self, question, limit=5):
+        import ask
+        return ask.ask(self, question, limit)
 
     def search_files(self, query, limit=10, latest_only=False, folder=None, type=None):
         core = self.archive()
@@ -805,7 +823,7 @@ class Server:
             return f"{reply.get('label') or reply.get('item')} · {reply.get('file') or reply.get('removed')}"
         if name in ("add_route_station", "accept_date") and isinstance(reply, dict):
             return f"{reply.get('station')} {reply.get('date')}"
-        for key in ("query", "subject", "collection", "name", "title", "period"):
+        for key in ("question", "query", "subject", "collection", "name", "title", "period"):
             if isinstance(arguments.get(key), str) and arguments[key].strip():
                 return arguments[key].strip()
         return ""

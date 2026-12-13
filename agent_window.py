@@ -22,7 +22,7 @@ import theme
 
 TICK_MS = 1500
 NOTE_FOLDERS = agent_bridge.NOTE_FOLDERS
-READING_TOOLS = {"search_files", "read_file_text", "library_overview", "recent_files", "today_brief", "subject_pack",
+READING_TOOLS = {"ask_files", "search_files", "read_file_text", "library_overview", "recent_files", "today_brief", "subject_pack",
                  "version_families", "checklist_status", "upcoming_deadlines", "dates_in_files", "compare_versions"}
 ALIVE_EVERY = 4  # Ticks between touches of app-alive, well inside agent_bridge.ALIVE_SECONDS.
 
@@ -344,7 +344,7 @@ class AgentRequests(QObject):
 # ---------------------------------------------------------------- Settings
 
 TOOL_WORDS = {
-    "search_files": "searched", "read_file_text": "read", "library_overview": "looked over the archive",
+    "ask_files": "asked", "search_files": "searched", "read_file_text": "read", "library_overview": "looked over the archive",
     "recent_files": "listed recent files", "suggest_folders": "looked for folders to add", "today_brief": "read today's brief",
     "subject_pack": "looked at a subject's files", "save_note": "saved a note", "list_collections": "listed collections",
     "list_collection_files": "opened a collection", "list_linked_files": "listed linked files", "link_files": "linked files",
@@ -362,7 +362,7 @@ TOOL_WORDS = {
 def work_line(entry, client) -> str:
     """Roo's words for one call: what was found, read or saved, not just that something happened."""
     tool = entry.get("tool")
-    if tool == "search_files" and isinstance(entry.get("count"), int) and entry["count"]:
+    if tool in ("search_files", "ask_files") and isinstance(entry.get("count"), int) and entry["count"]:
         return t("Found {count} files for {client}", count=entry["count"], client=client)
     if tool == "read_file_text" and entry.get("detail"):
         return t("{client} is reading {file}", client=client, file=entry["detail"].split(" · ")[0])

@@ -70,6 +70,7 @@ WORDS = {
     " · refused": " · 被拒绝",
     "used {tool}": "使用了 {tool}",
     "searched": "搜索了",
+    "asked": "问了",
     "read": "读取了",
     "looked over the archive": "看了资料库概况",
     "listed recent files": "看了最近的文件",

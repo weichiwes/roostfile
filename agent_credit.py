@@ -80,7 +80,7 @@ def did(server, name, arguments, reply, seconds) -> str | None:
         return None
     lang = language(server.data_dir)
     arguments = arguments if isinstance(arguments, dict) else {}
-    if name == "search_files":
+    if name in ("search_files", "ask_files"):
         total = library_size(server, server.archive())
         files = reply.get("files") or []
         if not files:
