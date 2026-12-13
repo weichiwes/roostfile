@@ -176,8 +176,10 @@ EXTRA_ALIASES = {
 
 QUESTION_NUMBER = re.compile(
     r"(?m)^\s*(?:[(（]?\d{1,3}[)）]?\s*[.．、:：)）]|例\s*\d+|例题|【例|第\s*[\d一二三四五六七八九十]+\s*题|[一二三四五六七八九十]{1,3}\s*[、．.])"
-    r"|第\s*[\d一二三四五六七八九十]+\s*题")
-QUESTION_WORDS = ("计算", "证明", "求证", "求解", "选择题", "填空题", "解答题", "判断题", "简答题", "已知", "下列", "正确的是",
+    r"|第\s*[\d一二三四五六七八九十]+\s*题"
+    # OCR often returns a photo as one line: "大学物理 第6章 7．真空中…". A number with a full-width point or 、 after a space counts.
+    r"|(?<=\s)\d{1,3}\s*[．、]\s*(?=\S)")
+QUESTION_WORDS = ("解：", "解:", "计算", "证明", "求证", "求解", "选择题", "填空题", "解答题", "判断题", "简答题", "已知", "下列", "正确的是",
                   "错误的是", "试求", "试证", "如图", "求出", "简述", "分析题", "论述")
 QUESTION_CHARS = ("求", "设", "则", "若", "试")
 MISTAKE_WORDS = ("错题", "订正", "正确答案", "错因", "易错", "错解", "改错", "答案", "解析", "做错")
@@ -341,6 +343,8 @@ def exercise_score(name, relative_path, text):
         score += 2
     if any(word in _normal(f"{relative_path} {name}") for word in DOC_WORDS):
         score += 2
+    if HEADING.search(raw[:200]):
+        score += 1  # 「大学物理 第6章」「习题」 at the top of the page: a textbook or exercise sheet.
     return score
 
 

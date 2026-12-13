@@ -130,6 +130,42 @@ def did(server, name, arguments, reply, seconds) -> str | None:
                                 n=len(reply.get("files") or []), days=reply.get("days", "")))
     if name == "today_brief":
         return _end(lang, words(lang, "Roostfile put together today's brief from your files"))
+    if name == "mistake_book":
+        items = reply.get("items") or []
+        photos = sum(1 for item in items if item.get("source_type") in ("photo", "scan"))
+        sentence = words(lang, "Roostfile found {total} mistakes ({questions} different questions) in your photos and notes",
+                         total=reply.get("total", len(items)), questions=reply.get("questions", len(items)))
+        extras = []
+        if photos:
+            extras.append(words(lang, "{n} read from photos on this computer", n=photos))
+        again = int(reply.get("total", len(items)) or 0) - int(reply.get("questions", len(items)) or 0)
+        if again > 0:
+            extras.append(words(lang, "{n} photos were a question photographed again, not counted twice", n=again))
+        return _end(lang, sentence + (("：" if lang == "zh" else ": ") + _join(lang, extras) if extras else ""))
+    if name == "new_files":
+        files = reply.get("files") or []
+        versions = sum(1 for entry in files if any(note.get("kind") == "new_version" for note in entry.get("notes") or []))
+        dated = sum(1 for entry in files if any(note.get("kind") == "dates" for note in entry.get("notes") or []))
+        same = sum(1 for entry in files if any(note.get("kind") == "same_as" for note in entry.get("notes") or []))
+        extras = [words(lang, text, n=n) for n, text in ((versions, "{n} newer versions of files you have"),
+                                                         (dated, "{n} with dates in them"), (same, "{n} identical to ones you have"))
+                  if n]
+        sentence = words(lang, "Roostfile looked at the {n} files that arrived in the last {days} days", n=len(files), days=reply.get("days", ""))
+        return _end(lang, sentence + (("：" if lang == "zh" else ": ") + _join(lang, extras) if extras else ""))
+    if name == "invoices":
+        totals = reply.get("totals") or {}
+        sentence = words(lang, "Roostfile found {n} invoices in your files", n=totals.get("count", 0))
+        extras = []
+        if reply.get("duplicates"):
+            extras.append(words(lang, "{n} of them saved more than once, counted once", n=len(reply["duplicates"])))
+        if reply.get("already_claimed"):
+            extras.append(words(lang, "{n} claimed before", n=len(reply["already_claimed"])))
+        return _end(lang, sentence + (("：" if lang == "zh" else ": ") + _join(lang, extras) if extras else ""))
+    if name == "advisor_round" and reply.get("based_on"):
+        summary = reply.get("summary") or {}
+        return _end(lang, words(lang, "Roostfile found that {file} was edited from {base}, with {comments} comments, {changed} of them on paragraphs you have rewritten since",
+                                file=(reply.get("revision") or {}).get("name", ""), base=reply["based_on"].get("name", ""),
+                                comments=summary.get("comments", 0), changed=summary.get("already_changed", 0)))
     if name == "save_note":
         saved = Path(str(reply.get("saved") or ""))
         return _end(lang, words(lang, "Roostfile saved the note as {file} in {folder}; a search will find it later",

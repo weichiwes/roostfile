@@ -26,7 +26,7 @@ from core import ArchiveCore, _normal, _within as study_within, data_location, q
 from search_ux import IMAGE_EXTS, parse_query
 
 NAME = "roostfile"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
