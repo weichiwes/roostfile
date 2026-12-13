@@ -162,6 +162,7 @@ class AgentRequests(QObject):
         self.busy = False
         self.ticks = 0
         self.last_activity = None
+        self.announced = set()  # Assistants the tray has already told the person about, this run.
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(TICK_MS)
@@ -211,9 +212,27 @@ class AgentRequests(QObject):
             self.last_activity = stamp
             if not first and time.time() - stamp < 10:
                 found = agent_bridge.activity(self.data_dir, limit=1)
-                if found and found[0].get("ok") and found[0].get("tool") in READING_TOOLS:
-                    client = found[0]["client"].replace(" (command line)", "")
-                    self.host.roo_say(t("{client} is looking through your files", client=client), "working", 3)
+                if found and found[0].get("ok") and (found[0].get("tool") in READING_TOOLS or found[0].get("tool") == "save_note"):
+                    self.show_work(found[0])
+
+    def show_work(self, entry):
+        """What the assistant just had Roostfile do, said by Roo; and once per assistant, a tray notice when the window is hidden.
+
+        The person is looking at the assistant's chat. This is how they see that the answer stands on their own archive."""
+        client = entry["client"].replace(" (command line)", "")
+        self.host.roo_say(work_line(entry, client), "working", 3)
+        if client in self.announced:
+            return
+        tray = getattr(self.host, "tray", None)
+        hidden = not self.host.isVisible() if hasattr(self.host, "isVisible") else False
+        if tray is not None and hidden:
+            self.announced.add(client)
+            try:
+                from i18n import app_name
+                tray.showMessage(app_name(), t("{client} is using Roostfile to find your files. Settings, under connected tools, shows what it looked at.",
+                                               client=client))
+            except RuntimeError:
+                pass  # The tray icon is gone.
 
     def handle(self, request):
         if request.get("kind") == "update":
@@ -338,6 +357,18 @@ TOOL_WORDS = {
     "remove_from_collection": "took files out of a collection", "compare_versions": "compared two versions",
     "open": "opened", "reveal": "showed in its folder",
 }
+
+
+def work_line(entry, client) -> str:
+    """Roo's words for one call: what was found, read or saved, not just that something happened."""
+    tool = entry.get("tool")
+    if tool == "search_files" and isinstance(entry.get("count"), int) and entry["count"]:
+        return t("Found {count} files for {client}", count=entry["count"], client=client)
+    if tool == "read_file_text" and entry.get("detail"):
+        return t("{client} is reading {file}", client=client, file=entry["detail"].split(" · ")[0])
+    if tool == "save_note":
+        return t("Saved a note for {client}", client=client)
+    return t("{client} is looking through your files", client=client)
 
 
 def activity_line(entry) -> str:

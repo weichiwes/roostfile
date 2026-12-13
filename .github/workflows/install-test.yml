@@ -68,15 +68,19 @@ jobs:
           foreach ($file in 'start.cmd', 'launch.ps1', 'desktop_app.py', 'runtime\python.exe', 'runtime\pythonw.exe') {
             if (-not (Test-Path (Join-Path $target $file))) { throw "$file is missing." }
           }
-          foreach ($folder in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) {
+          $icon = Join-Path $target 'assets\roostfile.ico'
+          foreach ($folder in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'), $target) {
             if (-not (Test-Path $folder)) { continue }
             $link = Join-Path $folder $linkName
             if (-not (Test-Path -LiteralPath $link)) { throw "No shortcut $link." }
             # WScript.Shell can't open a Chinese file name on English Windows either, so read a plain-named copy.
             $copy = Join-Path $env:RUNNER_TEMP 'check.lnk'
             Copy-Item -LiteralPath $link -Destination $copy -Force
-            $to = (New-Object -ComObject WScript.Shell).CreateShortcut($copy).TargetPath
+            $read = (New-Object -ComObject WScript.Shell).CreateShortcut($copy)
+            $to = $read.TargetPath
             if ($to -ne (Join-Path $target 'start.cmd')) { throw "$link points to $to." }
+            # Releases from 0.3.1 carry the icon; without it a shortcut shows the console's icon.
+            if ((Test-Path $icon) -and $read.IconLocation -notlike "$icon*") { throw "$link has icon '$($read.IconLocation)', not $icon." }
           }
           WaitForApp
           $state = Join-Path $target 'data\ui-state.json'

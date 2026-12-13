@@ -76,7 +76,13 @@
 
         $shell = New-Object -ComObject WScript.Shell
         $name = $(if ($zh) { '栖档 Roostfile.lnk' } else { 'Roostfile.lnk' })
-        foreach ($folder in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) {
+        $icon = Join-Path $target 'assets\roostfile.ico'
+        # Some shells an assistant runs commands in report no desktop folder; the profile's Desktop is the same place.
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if (-not $desktop) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+        $made = @()
+        # The Start menu, the desktop, and the install folder itself, which otherwise shows only start.cmd.
+        foreach ($folder in @([Environment]::GetFolderPath('Programs'), $desktop, $target)) {
             if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
             # WScript.Shell saves through the ANSI code page, which turns 栖档 into ?? on English Windows, so the
             # shortcut is saved under a plain name and given its real name by a rename. A shortcut that can't be
@@ -87,12 +93,19 @@
                 $link.TargetPath = Join-Path $target 'start.cmd'
                 $link.WorkingDirectory = $target
                 $link.WindowStyle = 7  # minimized: the launcher's console closes as soon as the window opens
+                # Without it the shortcut shows the console's icon, since it points at start.cmd.
+                if (Test-Path -LiteralPath $icon) { $link.IconLocation = "$icon,0" }
+                $link.Description = $(if ($zh) { '栖档：你电脑上的资料库' } else { 'Roostfile: the archive on your computer' })
                 $link.Save()
                 Move-Item -LiteralPath $temp -Destination (Join-Path $folder $name) -Force
+                $made += $folder
             }
             catch {
                 Say "没能在 $folder 里创建快捷方式：$($_.Exception.Message)" "Could not make a shortcut in ${folder}: $($_.Exception.Message)"
             }
+        }
+        if ($made -notcontains $desktop) {
+            Say '桌面上没建成快捷方式。栖档第一次打开时会再试一次。' 'No desktop shortcut was made. Roostfile tries again the first time it opens.'
         }
 
         Say "已装好：$target" "Installed in $target"

@@ -16,7 +16,9 @@ APP_FILES = (
     "i18n.py", "theme.py", "demo.py", "offline.py", "launch.ps1", "start.cmd", "demo.cmd", "demo-study.cmd", "README.md", "README.zh-CN.md",
     "LICENSE", "THIRD_PARTY_NOTICES.md",
     # For AI agents: the command line, the request a window answers, and the guide an agent reads.
-    "roostfile_cli.py", "roostfile.cmd", "agent_bridge.py", "agent_window.py", "AI-SETUP.md",
+    "roostfile_cli.py", "roostfile.cmd", "agent_bridge.py", "agent_window.py", "agent_credit.py", "AI-SETUP.md",
+    # Gives the Start menu and desktop shortcuts Roostfile's icon, and makes them if an install left none.
+    "shortcuts.py",
 )
 
 

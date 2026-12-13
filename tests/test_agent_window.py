@@ -189,3 +189,49 @@ class WindowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkShownTests(unittest.TestCase):
+    """While an assistant uses the archive, Roo says what it found, and the tray says so once if the window is hidden."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.host = Host(Path(folder.name) / "data")
+        self.notices = []
+        test = self
+
+        class Tray:
+            def showMessage(self, title, text):
+                test.notices.append(text)
+        self.host.tray = Tray()
+        self.watcher = agent_window.AgentRequests(self.host, Path(folder.name) / "data", ask=lambda request: None)
+        self.watcher.timer.stop()
+        i18n.set_language("zh")
+        self.addCleanup(i18n.set_language, "en")
+
+    def test_roo_says_what_was_found_read_or_saved(self):
+        self.watcher.show_work({"client": "WorkBuddy (command line)", "tool": "search_files", "count": 3, "ok": True})
+        self.watcher.show_work({"client": "WorkBuddy", "tool": "read_file_text", "detail": "错题本_大学物理.docx · 高斯", "ok": True})
+        self.watcher.show_work({"client": "WorkBuddy", "tool": "save_note", "detail": "今日复习.md", "ok": True})
+        self.watcher.show_work({"client": "WorkBuddy", "tool": "today_brief", "ok": True})
+        self.assertEqual([text for text, _ in self.host.roo], ["帮「WorkBuddy」找到 3 份文件", "「WorkBuddy」在读「错题本_大学物理.docx」",
+                                                             "帮「WorkBuddy」存好了笔记", "「WorkBuddy」正在翻你的资料"])
+
+    def test_the_tray_tells_the_person_once_per_assistant_while_the_window_is_hidden(self):
+        for client in ("WorkBuddy", "WorkBuddy", "豆包"):
+            self.watcher.show_work({"client": client, "tool": "search_files", "count": 1, "ok": True})
+        self.assertEqual(len(self.notices), 2)
+        self.assertIn("「WorkBuddy」正在用栖档找你的资料", self.notices[0])
+        self.assertIn("「豆包」", self.notices[1])
+
+    def test_no_tray_notice_while_the_window_is_open(self):
+        self.host.show()
+        self.addCleanup(self.host.hide)
+        self.watcher.show_work({"client": "WorkBuddy", "tool": "search_files", "count": 1, "ok": True})
+        self.assertEqual(self.notices, [])
+        self.assertEqual(len(self.host.roo), 1)
