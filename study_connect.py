@@ -292,6 +292,50 @@ def find_folders(r: Roots | None = None) -> list[dict]:
     return found
 
 
+# Top-level folders on other drives that hold programs, games or the system, never a person's files.
+_NOT_FILES = {"$recycle.bin", "system volume information", "program files", "program files (x86)", "programdata", "windows",
+              "recovery", "perflogs", "msocache", "boot", "config.msi", "windowsapps", "wpsystem", "xboxgames", "onedrivetemp",
+              "intel", "amd", "nvidia", "drivers", "steam", "steamlibrary", "epic games", "wegame", "games", "riot games",
+              "tencent", "netease", "mihoyo", "genshin impact", "battle.net", "origin games", "ea games", "ubisoft", "jetbrains",
+              "python", "anaconda3", "miniconda3", "msys64", "cygwin64", "android", "androidsdk", "vmware", "virtualbox vms",
+              "docker", "wsl", "cache", "temp", "tmp", "users", "documents and settings"}
+_PROGRAM_EXTS = (".exe", ".dll", ".sys", ".msi")
+
+
+def drive_folders(drives, most=8, seconds=0.2) -> list[dict]:
+    """[{key, app, path}] for folders at the top of other drives (D:\\资料, E:\\课件) that look like they hold files.
+
+    Program, game and system folders are skipped, and so is any folder with programs at its top.
+    Only names are listed; nothing is read.
+    """
+    found = []
+    system = os.environ.get("SystemDrive", "C:").casefold()
+    for drive in drives:
+        if str(drive).casefold().startswith(system):
+            continue  # The system drive: its own folders are Users, Windows and programs.
+        try:
+            children = sorted(_children(drive), key=lambda child: child.name.casefold())
+        except OSError:
+            continue
+        for child in children:
+            name = child.name.casefold()
+            if name in _NOT_FILES or name.startswith(("$", ".")):
+                continue
+            try:
+                with os.scandir(child) as entries:
+                    if any(entry.name.casefold().endswith(_PROGRAM_EXTS) for entry, _ in zip(entries, range(200))):
+                        continue
+            except OSError:
+                continue
+            count = count_files(child, seconds=seconds)
+            if count is not None and count < 10:
+                continue
+            found.append({"key": "drive", "app": str(drive).rstrip("\\/"), "path": str(child)})
+            if len(found) >= most:
+                return found
+    return found
+
+
 def count_files(folder, limit=20000, seconds=1.0, clock=None) -> int | None:
     """How many files a found folder holds, for a card's "about 230 files". Only names are listed, nothing is read.
 

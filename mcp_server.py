@@ -22,16 +22,16 @@ sys.path.insert(0, str(BASE))
 import agent_bridge
 import agent_credit
 from offline import enforce_offline
-from core import ArchiveCore, _normal, _within as study_within, data_location, query_terms
-from search_ux import parse_query
+from core import ArchiveCore, _normal, _within as study_within, data_location, query_terms, zip_documents
+from search_ux import IMAGE_EXTS, parse_query
 
 NAME = "roostfile"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
 READ_TEXT = 4_000  # What it returns when the tool does not ask for more.
-SNIPPET = 120  # Characters of matching text shown with each search result.
+SNIPPET = 160  # Characters of matching text shown with each search result, around where most of the words are.
 NOTE_LIMIT = 100_000  # The longest note an assistant may save.
 PASSAGE = 160  # Characters kept on each side of a match, when reading by query.
 # Every reply lands in the connected AI's context, which the person pays for. So search
@@ -42,7 +42,10 @@ NOT_ALLOWED = ("Roostfile has not allowed this. Run `roostfile connect --client 
 NOT_ALLOWED_WRITE = ("Roostfile allows reading but not changes. Run `roostfile connect --client <your name> --write` and ask the "
                      "person to click Allow with \"Organise and save notes\" ticked.")
 # For assistants that read MCP server instructions; the skill says the same (agent-skill/roostfile/SKILL.md).
-INSTRUCTIONS = ("Roostfile is the person's own file archive on this computer. Most replies carry roostfile_did: one sentence, "
+INSTRUCTIONS = ("Roostfile is the person's own file archive on this computer. It has already read the names and text of the "
+                "person's files, the words in their photos and scans, and what is inside their zip files, so search it before "
+                "listing folders or opening files yourself: one search usually answers, and a result's snippet often holds the "
+                "answer, so read a file only when it does not. Most replies carry roostfile_did: one sentence, "
                 "in the person's language, saying what Roostfile did (how many files it searched, words it read from pictures, "
                 "copies received in WeChat, newer versions). Pass it on near the start of your answer, and when you list files, "
                 "say how each was found (found_by), so the person can tell what came from their files and what you wrote.")
@@ -52,7 +55,10 @@ TOOLS = (
                     "去年 期中 答案, 图片 准考证 all work (time and type words become filters). Common short names are understood "
                     "(高数, 计组, 毛概…). If no file has every word, files with some of them come back, marked. Each result has a "
                     "short snippet around the match, which often answers the question without reading the file, and says when "
-                    "a newer version of it exists or where it came from (WeChat, QQ).",
+                    "a newer version of it exists or where it came from (WeChat, QQ). 微信, QQ, 下载, 桌面, 扫描, 拍的 say where a file "
+                    "came from or what it is: those files are listed first (listed_first) instead of the word being searched for. "
+                    "第七周 also finds 第7周. A zip's result names the document inside it that matched (inside) and others "
+                    "with some of the words (also_inside).",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string", "description": "The words to look for; may be \"\" to list by folder, type or time"},
@@ -82,8 +88,9 @@ TOOLS = (
          "days": {"type": "integer", "description": "How many days back, up to 365", "default": 7},
          "limit": {"type": "integer", "description": f"Most results, up to {MAX_RESULTS}", "default": 20}}}},
     {"name": "suggest_folders",
-     "description": "Folders on this computer that probably hold the person's files (Desktop, Documents, Downloads, "
-                    "WeChat and QQ files, cloud drive folders, Zotero), each marked added or not. Nothing is read or added: "
+     "description": "Folders on this computer that probably hold the person's files (Desktop, Documents, Downloads, Pictures, "
+                    "WeChat and QQ files, cloud drive folders, Zotero, folders at the top of other drives such as D:\\资料), "
+                    "each marked added or not. Nothing is read or added: "
                     "to add some, run `roostfile connect --folder <path>` so the person can confirm in Roostfile.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {}}},
@@ -150,6 +157,8 @@ SYNONYMS = {
     "计组": ("计组", "计算机组成"), "计网": ("计网", "计算机网络"), "os": ("os", "操作系统"), "数据结构": ("数据结构", "数构"),
     "408": ("408", "计算机综合"), "四级": ("四级", "cet4", "cet-4"), "六级": ("六级", "cet6", "cet-6"),
     "肖四": ("肖四", "肖秀荣"), "肖八": ("肖八", "肖秀荣"),
+    **dict.fromkeys(("往年卷", "往年题", "往年试卷", "往年试题", "历年卷", "历年试卷"),
+                    ("往年卷", "往年题", "往年试卷", "往年试题", "历年卷", "历年试卷", "历年真题")),
 }
 _CN_MONTH = re.compile(r"(?<![0-9一二三四五六七八九十])(十[一二]?|[一二三四五六七八九])月份?(?:的)?")
 _CN_DIGIT = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
@@ -158,6 +167,148 @@ _CN_DIGIT = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 
 def _month_words(query):
     """三月份的发票 → 3月 发票: files write months in digits."""
     return _CN_MONTH.sub(lambda found: f" {_CN_DIGIT[found.group(1)]}月 ", query)
+
+
+# 第七周 and 第7周 are the same week: a file may write either, so a search tries both.
+_CN_NUMERALS = "零一二三四五六七八九"
+_ORDINAL = re.compile(r"第([一二三四五六七八九十两]{1,3}|[0-9]{1,3})(?=[周章节题讲课套单元次篇部页卷版期])")
+
+
+def _cn_number(text):
+    text = text.replace("两", "二")
+    if text == "十":
+        return 10
+    if "十" in text:
+        tens, _, ones = text.partition("十")
+        if len(tens) > 1 or len(ones) > 1:
+            return None
+        return (_CN_NUMERALS.index(tens) if tens else 1) * 10 + (_CN_NUMERALS.index(ones) if ones else 0)
+    return _CN_NUMERALS.index(text) if len(text) == 1 else None
+
+
+def _cn_numeral(number):
+    if number < 10:
+        return _CN_NUMERALS[number]
+    tens, ones = divmod(number, 10)
+    return ("" if tens == 1 else _CN_NUMERALS[tens]) + "十" + (_CN_NUMERALS[ones] if ones else "") if tens < 10 else None
+
+
+def _swap_ordinal(found):
+    value = found.group(1)
+    if value.isdigit():
+        number = int(value)
+        other = _cn_numeral(number) if 0 < number < 100 else None
+    else:
+        number = _cn_number(value)
+        other = str(number) if number else None
+    return f"第{other}" if other else found.group(0)
+
+
+def _variants(term):
+    """The ways a file may write a word: subject short names (SYNONYMS), and 第七周 / 第7周."""
+    options = list(SYNONYMS.get(term, (term,)))
+    for option in list(options):
+        other = _ORDINAL.sub(_swap_ordinal, option)
+        if other not in options:
+            options.append(other)
+    return tuple(options)
+
+
+# Words that say where a file came from or what it is, not what it says. They order the results
+# (those files first) instead of being searched for, since a file rarely contains the word 微信.
+_PLACE_WORDS = {
+    **dict.fromkeys(("微信", "微信里", "微信里的", "微信上", "微信群", "微信群里", "微信发的", "wechat"), "wechat"),
+    **dict.fromkeys(("qq", "qq里", "qq上", "qq群", "qq群里", "qq发的"), "qq"),
+    **dict.fromkeys(("下载", "下载的", "下载里", "下载里的", "downloads"), "downloads"),
+    **dict.fromkeys(("桌面", "桌面上", "桌面上的", "desktop"), "desktop"),
+    **dict.fromkeys(("扫描", "扫描件", "扫描的", "扫过的", "扫描过", "扫描过的", "scan", "scanned"), "scan"),
+    **dict.fromkeys(("拍的", "拍过", "拍过的", "手机拍的", "拍照", "拍下来的"), "photo"),
+}
+PLACE_LABELS = {"wechat": "received in WeChat", "qq": "received in QQ", "downloads": "in Downloads", "desktop": "on the desktop",
+                "scan": "scans (words read from the picture)", "photo": "photos"}
+
+
+def _place_words(text):
+    """(the query without its place words, [hint, ...])"""
+    kept, hints = [], []
+    for word in str(text).split():
+        hint = _PLACE_WORDS.get(_normal(word))
+        if hint:
+            if hint not in hints:
+                hints.append(hint)
+        else:
+            kept.append(word)
+    return " ".join(kept), hints
+
+
+def _fits(row, hint):
+    parts = {part.casefold() for part in re.split(r"[\\/]", str(row.get("path") or ""))}
+    ext = str(row.get("ext") or "").casefold()
+    if hint in ("wechat", "qq"):
+        return _origin(row.get("path") or "") == ("WeChat" if hint == "wechat" else "QQ")
+    if hint == "downloads":
+        return bool(parts & {"downloads", "下载"})
+    if hint == "desktop":
+        return bool(parts & {"desktop", "桌面"})
+    if hint == "scan":
+        return row.get("extraction_status") == "ocr" or ext in IMAGE_EXTS or "扫描" in str(row.get("name") or "")
+    return ext in IMAGE_EXTS  # photo
+
+
+def _snippet(text, terms, size=SNIPPET, name=""):
+    """The stretch of text, size characters long, holding the most different words of the search; None when none is in it.
+
+    Words already in the file's name count for less: the name is shown anyway, so the snippet shows what it does not say."""
+    named = _normal(name)
+    normal, where = _normal_index(text)
+    at = (lambda index: index) if where is None else (lambda index: where[min(index, len(where) - 1)] if where else 0)
+    hits = []
+    for number, term in enumerate(dict.fromkeys(term for term in terms if term)):
+        index = normal.find(term)
+        while index >= 0 and len(hits) < 4000:
+            hits.append((at(index), number))
+            index = normal.find(term, index + max(1, len(term)))
+    if not hits:
+        return None
+    hits.sort()
+    in_name = {number for number, term in enumerate(dict.fromkeys(term for term in terms if term)) if named and term in named}
+    reach = size * 3 // 4
+    best, best_score, last = 0, (-1, -1, -1), 0
+    for first in range(len(hits)):
+        while last < len(hits) and hits[last][0] < hits[first][0] + reach:
+            last += 1
+        window = hits[first:last]
+        numbers = {number for _, number in window}
+        score = (len(numbers - in_name), len(numbers), len(window))
+        if score > best_score:
+            best, best_score = first, score
+    window = [hit for hit in hits[best:] if hit[0] < hits[best][0] + reach]
+    anchor = next((position for position, number in window if number not in in_name), hits[best][0])
+    low = max(0, anchor - size // 4)
+    high = min(len(text), low + size * 2)
+    piece = _compact(text[low:high])[:size]
+    more = len(_compact(text[low:low + size * 3])) > len(piece)
+    return ("…" if low else "") + piece + ("…" if more else "")
+
+
+def _zip_match(path, terms):
+    """(member name, snippet, [other members with some of the words]) for the document inside a zip
+    that has the most of the words, or None."""
+    try:
+        documents = zip_documents(path)
+    except Exception:
+        return None  # Gone, damaged or locked: the archive's own snippet still stands.
+    scored = []
+    for name, text in documents:
+        normal = _normal(text)
+        found = [term for term in dict.fromkeys(terms) if term and term in normal]
+        if found:
+            scored.append(((len(found), sum(normal.count(term) for term in found)), name, text))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)  # Stable: equal scores keep the archive's order.
+    _, name, text = scored[0]
+    return name, _snippet(text, terms), [other for _, other, _ in scored[1:6]]
 
 
 def _origin(path):
@@ -320,7 +471,7 @@ class Server:
             return rows
         if not terms:
             return page(""), [], "listing"
-        variants = [SYNONYMS.get(term, (term,)) for term in terms]
+        variants = [_variants(term) for term in terms]
         combos = [[]]
         for options in variants:
             combos = [combo + [option] for combo in combos for option in options][:8]
@@ -336,7 +487,7 @@ class Server:
         pieces = [piece for term in terms for piece in (term.split("的") if "的" in term else [term]) if len(piece) >= 2 or piece.isascii()]
         counts, rows_by_id = {}, {}
         for piece in dict.fromkeys(pieces):
-            for option in SYNONYMS.get(piece, (piece,)):
+            for option in _variants(piece):
                 for row in page(option):
                     counts[row["id"]] = counts.get(row["id"], 0) + 1
                     rows_by_id[row["id"]] = row
@@ -353,7 +504,11 @@ class Server:
             if not kind:
                 raise ToolError(f"Unknown type {type}. Try pdf, 图片, 文档, 表格 or 演示.")
             exts = sorted(set(kind) & set(exts)) if exts else kind
-        rows, terms, how = self.find_rows(core, parsed["text"], limit, exts, parsed["after"], parsed["before"], folder)
+        text, hints = _place_words(parsed["text"])
+        rows, terms, how = self.find_rows(core, text, limit, exts, parsed["after"], parsed["before"], folder)
+        placed = [hint for hint in hints if any(_fits(row, hint) for row in rows)]
+        if placed:
+            rows = sorted(rows, key=lambda row: -sum(_fits(row, hint) for hint in placed))
         newer = self.newer_versions(core, rows)
         if latest_only:
             rows = [row for row in rows if row["id"] not in newer]
@@ -366,12 +521,17 @@ class Server:
         files = []
         for row in rows:
             entry = self.summary(row)
-            how_found = agent_credit.found_by(row["name"], terms, lang)
+            how_found = agent_credit.found_by(row["name"], terms, lang, row.get("extraction_status") == "ocr")
             if how_found:
                 entry["found_by"] = how_found
-            text = bodies.get(row["id"]) or row.get("text") or ""
-            snippet = _passages(text, terms, SNIPPET // 2, SNIPPET)["passages"] if terms else []
-            entry["snippet"] = snippet[0]["text"] if snippet else _compact(text[:SNIPPET * 2])[:SNIPPET]
+            body = bodies.get(row["id"]) or row.get("text") or ""
+            inside = _zip_match(row["path"], terms) if terms and str(row.get("ext") or "").casefold() == ".zip" else None
+            if inside:
+                entry["inside"] = inside[0]
+                if inside[2]:
+                    entry["also_inside"] = inside[2]
+            snippet = (inside[1] if inside else None) or (_snippet(body, terms, name=row["name"]) if terms else None)
+            entry["snippet"] = snippet or _compact(body[:SNIPPET * 2])[:SNIPPET]
             if row["id"] in newer:
                 entry["newer_version"] = newer[row["id"]]
             origin = _origin(row["path"])
@@ -381,6 +541,8 @@ class Server:
         reply = {"total": total, "files": files}
         if parsed["labels"]:
             reply["understood"] = parsed["labels"]
+        if placed:
+            reply["listed_first"] = [PLACE_LABELS[hint] for hint in placed]
         if not files:
             reply["note"] = "Nothing matched. Try fewer or shorter words" + (", or without the time" if parsed["after"] else "") + "."
         elif how == "some words":
@@ -463,10 +625,12 @@ class Server:
         sources = core.sources()
         home = Path.home()
         found = [{"key": key, "app": label, "path": str(home / name)} for key, label, name in
-                 (("desktop", "Desktop", "Desktop"), ("documents", "Documents", "Documents"), ("downloads", "Downloads", "Downloads"))
+                 (("desktop", "Desktop", "Desktop"), ("documents", "Documents", "Documents"), ("downloads", "Downloads", "Downloads"),
+                  ("pictures", "Pictures", "Pictures"))  # Pictures: phone photos and screenshots, whose words Roostfile reads.
                  if (home / name).is_dir()]
         found += [{"key": item["key"], "app": item.get("app") or item["key"], "path": str(item["path"])}
                   for item in study_connect.find_folders()]
+        found += study_connect.drive_folders(study_connect.default_drives())
         seen, folders = set(), []
         for item in found:
             key = study_connect._key(item["path"])

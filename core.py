@@ -617,23 +617,24 @@ def _zip_name(info):
         return info.filename
 
 
-def _zip_text(source, depth=0, budget=None) -> str:
-    """The names inside an archive, and the text of the documents in it, without unpacking anything to disk.
+def _zip_entries(source, depth=0, budget=None) -> list[tuple[str, str]]:
+    """[(name, text)] for the members of an archive, in order, without unpacking anything to disk.
 
-    Only the stored bytes of small members are read, a total is kept across nested
-    archives, and a member that would inflate far beyond its packed size is skipped.
+    Text is "" for a member that is not a document or is too large. Only the stored bytes of
+    small members are read, a total is kept across nested archives, and a member that would
+    inflate far beyond its packed size is skipped.
     """
     budget = budget if budget is not None else {"bytes": MAX_ZIP_READ, "chars": MAX_TEXT_CHARS}
-    names, texts = [], []
+    entries = []
     with zipfile.ZipFile(source) as archive:
         members = [info for info in archive.infolist()[:MAX_ZIP_MEMBERS] if not info.is_dir()]
         for info in members:
             name = _zip_name(info)
-            names.append(name)
             ext = Path(name).suffix.lower()
             readable = ext in TEXT_EXTS or ext in {".docx", ".xlsx", ".pptx", ".pdf"} or (ext == ".zip" and depth < 1)
             if (not readable or info.file_size > MAX_ZIP_MEMBER or info.file_size > budget["bytes"] or budget["chars"] <= 0
                     or info.file_size > 200 * max(1, info.compress_size) or info.flag_bits & 0x1):
+                entries.append((name, ""))
                 continue
             raw = archive.read(info)
             budget["bytes"] -= len(raw)
@@ -647,12 +648,23 @@ def _zip_text(source, depth=0, budget=None) -> str:
                 else:
                     text = _clean_text(_decode_text(raw))
             except Exception:
-                continue  # One damaged member does not hide the others.
+                text = ""  # One damaged member does not hide the others.
             if text:
                 text = text[:budget["chars"]]
                 budget["chars"] -= len(text)
-                texts.append(text)
-    return _clean_text("\n".join([*names, *texts]))
+            entries.append((name, text or ""))
+    return entries
+
+
+def _zip_text(source, depth=0, budget=None) -> str:
+    """The names inside an archive, then the text of the documents in it: what search reads for a zip."""
+    entries = _zip_entries(source, depth, budget)
+    return _clean_text("\n".join([*(name for name, _ in entries), *(text for _, text in entries if text)]))
+
+
+def zip_documents(source) -> list[tuple[str, str]]:
+    """[(member name, text)] for the documents in an archive that have text, to say which one a search matched."""
+    return [(name, text) for name, text in _zip_entries(source) if text]
 
 
 def _pdf_text(source):

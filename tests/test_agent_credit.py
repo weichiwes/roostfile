@@ -96,6 +96,7 @@ class CreditTests(unittest.TestCase):
         self.assertEqual(agent_credit.found_by("往年卷.zip", terms, "zh"), "压缩包里的文字")
         self.assertEqual(agent_credit.found_by("第3周_高斯定理.pdf", terms, "zh"), "文件名")
         self.assertEqual(agent_credit.found_by("讲义.pdf", terms, "en"), "text inside the file")
+        self.assertEqual(agent_credit.found_by("扫描全能王 2026-11-20 14.32.pdf", terms, "zh", from_picture=True), "图片里认出的字")
         self.assertIsNone(agent_credit.found_by("讲义.pdf", [], "en"))
 
 
