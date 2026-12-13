@@ -722,6 +722,16 @@ def families(core, use_cache=True) -> list:
     return found
 
 
+def families_if_cached(core):
+    """families(core) when the cache is current, else None. Never rebuilds (that can take seconds)."""
+    with _cache_lock:
+        cached = _cache.get(str(core.db_path))
+    if not cached:
+        return None
+    stamp = (signature(core), tuple(sorted(overrides(core).items())))
+    return cached[1] if cached[0] == stamp else None
+
+
 def sort_families(found, order="versions"):
     if order == "recent":
         return sorted(found, key=lambda family: (-family.newest, -len(family.versions), family.title))

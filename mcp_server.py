@@ -26,7 +26,7 @@ from core import ArchiveCore, _normal, _within as study_within, data_location, q
 from search_ux import IMAGE_EXTS, parse_query
 
 NAME = "roostfile"
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
@@ -105,6 +105,38 @@ TOOLS = (
                     "to add some, run `roostfile connect --folder <path>` so the person can confirm in Roostfile.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "make_pack",
+     "description": "Put files together for one purpose without moving them: a folder of shortcuts (or, with mode copies, "
+                    "copies to send or hand in) in Documents\\栖档整理\\<title>, the newest version of each and one of each set "
+                    "of identical copies. Give file_ids from a search, or a query (a subject, 复试材料, 职称). Adding to an existing "
+                    "pack keeps what is there. Needs the person's permission for changes. The person's files never move.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "required": ["title"], "properties": {
+         "title": {"type": "string", "description": "The pack's name, such as 复试材料包 or 期末·大学物理"},
+         "file_ids": {"type": "array", "items": {"type": "integer"}, "description": "Files to put in"},
+         "query": {"type": "string", "description": "Or: words for the files to put in", "default": ""},
+         "mode": {"type": "string", "enum": ["shortcuts", "copies"], "default": "shortcuts"}}}},
+    {"name": "list_packs", "description": "The packs made so far, with their folders.",
+     "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "propose_moves",
+     "description": "Propose moving or renaming files, or setting copies aside, for the person to confirm in the Roostfile window. "
+                    "Only works when the person turned on \"let assistants propose moves\" in Roostfile's settings. Nothing moves "
+                    "until they click Allow; every plan can be undone with undo_moves; nothing is ever deleted (set_aside puts a "
+                    "file in a 栖档回收区 folder beside it). Use it instead of moving files with shell commands. Returns plan_id; "
+                    "ask the person to look at the window, then call move_status.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "properties": {
+         "moves": {"type": "array", "description": "Each {file_id, folder (absolute, or relative to the folder the file is in), name (optional new name)}",
+                   "items": {"type": "object", "properties": {"file_id": {"type": "integer"}, "folder": {"type": "string"}, "name": {"type": "string"}},
+                             "required": ["file_id"]}},
+         "set_aside": {"type": "array", "items": {"type": "integer"}, "description": "File ids to put in 栖档回收区, such as identical copies"},
+         "reason": {"type": "string", "description": "One line the person sees, such as 按科目整理下载文件夹"}}}},
+    {"name": "move_status", "description": "Whether the person allowed a move plan, and what happened to each file.",
+     "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "required": ["plan_id"], "properties": {"plan_id": {"type": "string"}}}},
+    {"name": "undo_moves", "description": "Put every file a move plan moved back where it was.",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "required": ["plan_id"], "properties": {"plan_id": {"type": "string"}}}},
     {"name": "list_collections", "description": "List the collections the person has made.",
      "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}},
     {"name": "list_collection_files", "description": "List the files in one collection.",
@@ -140,17 +172,27 @@ TOOLS = (
 )
 
 
-def _extension():
-    """Optional extra tools, such as the study kit's, from mcp_study.py: TOOLS and call(server, name, arguments)."""
-    try:
-        import mcp_study
-    except ImportError:
-        return None
-    return mcp_study
+# Modules with more tools, each with TOOLS and call(server, name, arguments): the study kit, and 0.4's
+# file management (new files and versions, mistake book, invoices, advisor rounds and writing snapshots).
+EXTENSION_MODULES = ("mcp_study", "arrivals", "mistakes", "invoices", "drafts")
 
 
-EXTENSION = _extension()
-ALL_TOOLS = TOOLS + tuple(EXTENSION.TOOLS if EXTENSION else ())
+def _extensions():
+    import importlib
+    found = []
+    for name in EXTENSION_MODULES:
+        try:
+            module = importlib.import_module(name)
+        except Exception:  # A missing or broken extra never takes the server down; its tools are just not offered.
+            continue
+        if getattr(module, "TOOLS", None) and callable(getattr(module, "call", None)):
+            found.append(module)
+    return found
+
+
+EXTENSIONS = _extensions()
+EXTENSION = next((module for module in EXTENSIONS if module.__name__ == "mcp_study"), None)  # Kept for older callers.
+ALL_TOOLS = TOOLS + tuple(tool for module in EXTENSIONS for tool in module.TOOLS)
 
 
 def _when(stamp):
@@ -556,6 +598,7 @@ class Server:
             if origin:
                 entry["from"] = origin
             files.append(entry)
+        self.enrich(core, rows, files)
         reply = {"total": total, "files": files}
         if parsed["labels"]:
             reply["understood"] = parsed["labels"]
@@ -707,6 +750,109 @@ class Server:
         row = next(iter(core.files_at([str(target)])), None)
         return {"saved": str(target), "id": row["id"] if row else None}
 
+    def enrich(self, core, rows, entries):
+        """Adds what only the archive knows to result entries: a USB drive not plugged in, and the truth about
+        versions (newest or not, how many older ones, which version went through WeChat)."""
+        try:
+            import removable
+            away = removable.offline_note(core, rows)
+        except Exception:
+            away = {}
+        facts = {}
+        arrivals = next((module for module in EXTENSIONS if module.__name__ == "arrivals"), None)
+        if arrivals is not None and hasattr(arrivals, "version_facts"):
+            try:
+                facts = arrivals.version_facts(core, rows, server=self) or {}
+            except Exception:
+                facts = {}
+        for row, entry in zip(rows, entries):
+            if row["id"] in away:
+                entry["offline"] = away[row["id"]]
+            for key, value in (facts.get(row["id"]) or {}).items():
+                entry.setdefault(key, value)
+        return entries
+
+    def _rows_for(self, core, file_ids=None, query=""):
+        if file_ids:
+            rows = [self.visible_file(core, file_id) for file_id in self.known_ids(core, file_ids)]
+            return [row for row in rows if row]
+        if str(query or "").strip():
+            return self.find_rows(core, str(query), 300)[0]
+        raise ToolError("Give file_ids or a query.")
+
+    def _chinese(self):
+        try:
+            return json.loads((self.data_dir / "ui-state.json").read_text(encoding="utf-8")).get("language") == "zh"
+        except (OSError, ValueError, AttributeError):
+            return True
+
+    def make_pack(self, title, file_ids=None, query="", mode="shortcuts"):
+        import packs
+        core = self.archive()
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        if not str(title or "").strip():
+            raise ToolError("title must not be empty.")
+        rows = self._rows_for(core, file_ids, query)
+        if not rows:
+            raise ToolError("No files matched, so the pack would be empty.")
+        newer = self.newer_versions(core, rows)
+        try:
+            return packs.make_pack(core, self.data_dir, rows, title, mode, newer, chinese=self._chinese())
+        except (OSError, ValueError) as exc:
+            raise ToolError(f"The pack could not be made: {exc}") from None
+
+    def list_packs(self):
+        import packs
+        self.archive()
+        return {"packs": packs.list_packs(self.data_dir)}
+
+    def propose_moves(self, moves=None, set_aside=None, reason=""):
+        import moves as moving
+        core = self.archive()
+        if not self.allowed(moving.SWITCH):
+            raise ToolError("Moving files is off. The person can turn on \"Let assistants propose moves\" in Roostfile's settings, "
+                            "under connected tools; each plan still needs their Allow. Until then, suggest a pack (make_pack), "
+                            "which moves nothing.")
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        ids = [item.get("file_id") for item in moves or [] if isinstance(item, dict)] + list(set_aside or [])
+        rows = {row["id"]: row for row in (self.visible_file(core, file_id) for file_id in self.known_ids(core, ids)) if row}
+        try:
+            plan = moving.propose(core, self.data_dir, rows, [item for item in moves or [] if isinstance(item, dict)],
+                                  set_aside or [], self.client, reason, chinese=self._chinese())
+        except moving.PlanError as exc:
+            raise ToolError(str(exc)) from None
+        except LookupError as exc:
+            raise ToolError(str(exc).strip("'\"")) from None
+        request = agent_bridge.submit_moves(self.data_dir, self.client, plan["id"])
+        return {**moving.summary(plan), "pending": request, "window_running": agent_bridge.app_running(self.data_dir),
+                "next": "Tell the person the plan is waiting in the Roostfile window, then call move_status with this plan_id."
+                        " If window_running is false, the window opens when they start Roostfile."}
+
+    def move_status(self, plan_id):
+        import moves as moving
+        self.archive()
+        try:
+            return moving.summary(moving.load(self.data_dir, str(plan_id)))
+        except LookupError as exc:
+            raise ToolError(str(exc).strip("'\"")) from None
+
+    def undo_moves(self, plan_id):
+        import moves as moving
+        core = self.archive()
+        if not self.can_write():
+            raise ToolError(NOT_ALLOWED_WRITE)
+        try:
+            result = moving.undo(self.data_dir, str(plan_id))
+        except (moving.PlanError, LookupError) as exc:
+            raise ToolError(str(exc).strip("'\"")) from None
+        try:
+            core.scan_all()
+        except RuntimeError:
+            pass  # A scan is running and will see the files back in place.
+        return result
+
     def list_collections(self):
         core = self.archive()
         hidden = self.hidden_sources(core)
@@ -829,11 +975,12 @@ class Server:
         return ""
 
     def run_tool(self, name, arguments):
-        if EXTENSION and name in [tool["name"] for tool in EXTENSION.TOOLS]:
+        owner = next((module for module in EXTENSIONS if name in [tool["name"] for tool in module.TOOLS]), None)
+        if owner is not None:
             # An extension never imports this file (run as a script, it would load twice), so it says what
             # went wrong with built-in exceptions: LookupError for something missing, PermissionError for a switch that is off.
             try:
-                return EXTENSION.call(self, name, arguments)
+                return owner.call(self, name, arguments)
             except (LookupError, PermissionError) as exc:
                 raise ToolError(str(exc).strip("'\"")) from None
             except (TypeError, ValueError, OverflowError) as exc:

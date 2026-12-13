@@ -196,6 +196,7 @@ def ask(server, question, limit=5):
         if origin:
             entry["from"] = origin
         files.append(entry)
+    server.enrich(core, [rows[file_id] for file_id in best], files)
     reply.update(total=len(ordered), files=files, seconds=round(time.monotonic() - started, 2))
     if placed:
         reply["listed_first"] = [mcp_server.PLACE_LABELS[hint] for hint in placed]

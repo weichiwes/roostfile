@@ -1426,6 +1426,7 @@ class WorkerSignals(QObject):
     sorted = Signal(object)
     copying = Signal(float)
     copied = Signal(object)
+    managed = Signal(object)
 
 
 _QSS = """
@@ -1649,6 +1650,11 @@ class ArchiveWindow(QMainWindow):
         self.signals = WorkerSignals(self)
         self.signals.progress.connect(self.scan_progress)
         self.signals.finished.connect(self.scan_finished)
+        self.signals.managed.connect(self.say_managed)
+        self.manage_thread = None
+        self.roo_lines = []
+        self.drive_timer = None
+        self.drives_seen = None
         self.signals.failed.connect(self.scan_failed)
         self.signals.changed.connect(self.note_change)
         self.signals.copying.connect(lambda share: self.copy_box.setValue(round(share * 1000)))
@@ -3869,6 +3875,10 @@ class ArchiveWindow(QMainWindow):
         if FolderWatcher.available:
             self.watch.start(SAFETY_SCAN_MS)
         self.start_reading()
+        if os.name == "nt" and not self.demo:
+            self.drive_timer = QTimer(self)
+            self.drive_timer.timeout.connect(self.watch_drives)
+            self.drive_timer.start(5000)
         # Catches what changed while the app was not running.
         QTimer.singleShot(10000, self.auto_scan)
 
@@ -3914,6 +3924,8 @@ class ArchiveWindow(QMainWindow):
             pass  # The window has gone.
 
     def reading_progress(self, remaining):
+        if not remaining and self.hotkey and not self.scanning:
+            self.start_managing({"arrived": []})  # Photos just read may be mistakes or invoices worth a word.
         if not remaining and self.search.text().strip() and not self.on_own_page():
             self.refresh_in_place()  # The words just read may be what they searched for.
         if self.scanning:
@@ -4344,6 +4356,8 @@ class ArchiveWindow(QMainWindow):
             self.assistant.say(t("Moved {files} into your library, sorted into {names}.", files=file_count(len(result["moved"])), names=names), 6)
 
     def stop_background(self):
+        if self.drive_timer:
+            self.drive_timer.stop()
         if self.assistant:
             self.assistant_watch.stop()
             self.assistant.timer.stop()
@@ -4894,6 +4908,7 @@ class ArchiveWindow(QMainWindow):
         self.watch_sources()
         if self.hotkey:
             self.start_reading()
+            self.start_managing(result)
         # A full check finds what arrived hours ago, which is not news.
         if automatic and self.scan_partial:
             self.announce_arrivals(result.get("arrived", []))
@@ -4914,6 +4929,92 @@ class ArchiveWindow(QMainWindow):
             self.save_setting("hotkey_shown", True)
             self.show_status(t("Press {key} to search from anywhere.", key=key_label(self.config.get("hotkey", DEFAULT_HOTKEY))), 12)
         self.scan_new_sources()
+
+    def start_managing(self, result):
+        """Fingerprints, writing snapshots and what Roo should say about new files, on a thread after each scan."""
+        if self.demo or (self.manage_thread and self.manage_thread.is_alive()):
+            return
+        # Snapshots look at what changed; once an hour they look at everything, for saves a scan missed.
+        changed = list(result.get("arrived") or [])
+        if time.monotonic() - getattr(self, "last_full_manage", -10 ** 9) > 3600:
+            self.last_full_manage, changed = time.monotonic(), None
+        core, data_dir, lang = self.core, self.data_root, language()
+
+        def work():
+            import manager_hooks
+            lines = manager_hooks.after_scan(core, data_dir, lang, changed, cancel=self.ocr_stop)
+            if lines and not self.closing:
+                self.signals.managed.emit(lines)
+        self.manage_thread = threading.Thread(target=work, daemon=True, name="managing")
+        self.manage_thread.start()
+
+    def say_managed(self, lines):
+        """Roo says one line now and the rest a few seconds apart, unless the person is busy in a full-screen app."""
+        self.roo_lines += list(lines)
+        if len(self.roo_lines) == len(lines):
+            self.next_roo_line()
+
+    def next_roo_line(self):
+        if not self.roo_lines or self.closing:
+            return
+        if user_is_busy():
+            self.roo_lines = []  # Old news by the time they are back.
+            return
+        self.roo_say(self.roo_lines.pop(0), "happy", 6)
+        if self.roo_lines:
+            QTimer.singleShot(7000, self, self.next_roo_line)
+
+    def watch_drives(self):
+        """A USB stick plugged in: one known before is found again (even under a new letter); a new one is offered once."""
+        import removable
+        found = removable.drives()
+        serials = {item["serial"] for item in found if item["removable"]}
+        if serials == self.drives_seen:
+            return
+        first, self.drives_seen = self.drives_seen is None, serials
+        if self.scanning:
+            self.drives_seen = None  # Look again when the scan is done.
+            return
+        try:
+            if removable.relocate(self.core):
+                self.start_scan(automatic=True)
+        except RuntimeError:
+            self.drives_seen = None
+            return
+        if first:
+            return  # Sticks already in when Roostfile started are offered next time they are plugged in.
+        declined = self.config.get("removable_declined") or []
+        for stick in removable.new_sticks(self.core, declined):
+            self.offer_stick(stick)
+            break
+
+    def offer_stick(self, stick):
+        import removable
+        if user_is_busy():
+            return
+        name = stick["label"] or stick["root"]
+        box = QMessageBox(QMessageBox.Question, app_name(),
+                          t("A USB drive «{name}» is plugged in. Should Roostfile remember what is on it?", name=name))
+        count = stick.get("files")
+        box.setInformativeText((t("About {count} files.", count=f"{count:,}") + " " if count else "")
+                               + t("Searches find them even after you unplug it, and say which drive they are on. Nothing on the drive is changed."))
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        yes = box.addButton(t("Remember it"), QMessageBox.AcceptRole)
+        box.addButton(t("Not this drive"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not yes:
+            self.save_setting("removable_declined", [*(self.config.get("removable_declined") or []), stick["serial"]][-50:])
+            return
+        try:
+            source = self.core.add_source(stick["root"])
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.show_status(t(str(exc)), 6)
+            return
+        source_id = source["id"] if isinstance(source, dict) else source
+        removable.remember(self.core, source_id, stick["root"])
+        self.refresh_stats()
+        self.start_scan()
+        self.roo_say(t("I'll remember what is on «{name}»", name=name), "happy", 5)
 
     def scan_new_sources(self):
         """A folder added while something else was running has not been looked at yet."""

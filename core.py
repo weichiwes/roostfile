@@ -64,7 +64,9 @@ CODE_EXTS = TEXT_EXTS - {
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".avif", ".svg", ".ico"}
 DESIGN_EXTS = {".psd", ".ai", ".sketch", ".fig", ".blend", ".fbx", ".obj", ".glb", ".gltf", ".stl", ".eps", ".indd"}
 MEDIA_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".aiff", ".aif"}
-IGNORED_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", "$recycle.bin", "system volume information"}
+IGNORED_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", "$recycle.bin", "system volume information",
+                # Roostfile's own: packs hold shortcuts or copies, and the recycle folder holds copies the person set aside.
+                "栖档整理", "roostfile packs", "栖档回收区", "roostfile set aside"}
 IGNORED_FILES = {"desktop.ini", "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", ".ds_store"}
 MAX_WINDOWS_DIR = 248
 NO_PDF_PARSER = "PDF parser not installed. Indexed file details only."
@@ -117,6 +119,31 @@ _RADICALS = str.maketrans("⺁⺂⺃⺄⺅⺆⺇⺈⺉⺊⺋⺌⺍⺎⺏⺐⺑�
 
 def _normal(value: str) -> str:
     return unicodedata.normalize("NFKC", str(value).translate(_RADICALS)).casefold()
+
+
+FULL_HASH_BYTES = 8 * 1024 * 1024  # Up to this size a file's fingerprint is the SHA-256 of all of it.
+QUICK_PART = 1024 * 1024
+
+
+def fingerprint(path) -> str:
+    """What says two files are the same: SHA-256 of a file up to 8 MB; for a bigger one, "q" and a hash of its
+    size, first and last megabyte (videos and installers, where reading everything would cost a scan dearly).
+    "" when it cannot be read."""
+    try:
+        size = os.path.getsize(path)
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            if size <= FULL_HASH_BYTES:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+                return digest.hexdigest()
+            digest.update(str(size).encode())
+            digest.update(handle.read(QUICK_PART))
+            handle.seek(max(0, size - QUICK_PART))
+            digest.update(handle.read(QUICK_PART))
+            return "q" + digest.hexdigest()[:63]
+    except OSError:
+        return ""
 
 
 def _path_key(path: Path | str) -> str:
@@ -1039,6 +1066,40 @@ class ArchiveCore:
         finally:
             self._scan_lock.release()
 
+    def relocate_source(self, source_id, new_path):
+        """A source that is now at another path (a USB stick under a new letter): records follow, nothing is rescanned."""
+        if self._scan_lock.locked():
+            raise RuntimeError("Wait for the scan to finish before moving a source.")
+        new_root = os.path.abspath(str(new_path))
+        with self._write_lock, self._connect() as db:
+            row = db.execute("SELECT path FROM sources WHERE id=?", (int(source_id),)).fetchone()
+            if row is None:
+                raise ValueError("There is no such source.")
+            old_root = os.path.abspath(row["path"])
+            db.execute("UPDATE sources SET path=?,path_key=?,status='ready',last_error='' WHERE id=?",
+                       (new_root, _path_key(new_root), int(source_id)))
+            for file_id, path in db.execute("SELECT id,path FROM files WHERE source_id=?", (int(source_id),)).fetchall():
+                moved = os.path.join(new_root, os.path.relpath(path, old_root)) if path else path
+                db.execute("UPDATE files SET path=?,path_key=? WHERE id=?", (moved, _path_key(moved), file_id))
+
+    def fill_fingerprints(self, limit=2000, cancel=None) -> int:
+        """Fingerprints for files indexed before Roostfile kept them, a batch at a time. Returns how many were filled."""
+        with self._connect() as db:
+            rows = db.execute("SELECT f.id,f.path FROM files f JOIN sources s ON s.id=f.source_id"
+                              " WHERE f.content_hash='' AND f.missing=0 AND s.mode='index' AND f.extraction_status<>'cloud_placeholder'"
+                              " ORDER BY f.mtime DESC LIMIT ?", (int(limit),)).fetchall()
+        filled = []
+        for row in rows:
+            if _cancelled(cancel):
+                break
+            found = fingerprint(row["path"])
+            if found:
+                filled.append((found, row["id"]))
+        if filled:
+            with self._write_lock, self._connect() as db:
+                db.executemany("UPDATE files SET content_hash=? WHERE id=? AND content_hash=''", filled)
+        return len(filled)
+
     def remove_source(self, source_id):
         """Remove only catalogue records. Source files and archive copies stay intact."""
         if self._scan_lock.locked():
@@ -1428,6 +1489,8 @@ class ArchiveCore:
                                 content_hash = existing["content_hash"] if existing else ""
                                 if changed and source["mode"] == "index":
                                     archive_path, content_hash = "", ""
+                                if source["mode"] == "index" and not content_hash and not _cloud_placeholder(stat):
+                                    content_hash = fingerprint(path)
                                 if copy_needed:
                                     try:
                                         archive_path, content_hash = self._copy_to_vault(path, cancel)

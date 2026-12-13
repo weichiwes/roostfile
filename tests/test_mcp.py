@@ -245,9 +245,10 @@ class ProtocolTests(Base):
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
         writes = [tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]]
-        self.assertEqual(writes[:5], ["link_files", "unlink_files", "remove_from_collection", "add_to_collection", "save_note"])
+        self.assertEqual(writes[:8], ["make_pack", "propose_moves", "undo_moves", "link_files", "unlink_files",
+                                      "remove_from_collection", "add_to_collection", "save_note"])
         if mcp_server.EXTENSION:  # The study kit's tools.
-            self.assertEqual(writes[5:], ["accept_date", "create_route", "remove_route_station", "create_checklist",
+            self.assertEqual(writes[8:15], ["accept_date", "create_route", "remove_route_station", "create_checklist",
                                           "remove_from_checklist", "assign_to_checklist", "add_route_station"])
 
     def test_it_runs_with_only_the_standard_library(self):

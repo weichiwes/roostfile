@@ -32,7 +32,7 @@ ALIVE_SECONDS = 15  # The window touches app-alive more often than this while it
 EXPIRES = 10 * 60  # A request older than this is never shown.
 MAX_PATHS = 20
 MAX_MODULES = 12
-KINDS = ("setup", "update")
+KINDS = ("setup", "update", "moves")
 
 
 def folder(data_dir) -> Path:
@@ -107,6 +107,14 @@ def submit_update(data_dir, client, mirror_first=False, clock=time.time) -> str:
     return request_id
 
 
+def submit_moves(data_dir, client, plan_id, clock=time.time) -> str:
+    """Asks the window to show a move plan (moves.py) for the person to allow or not."""
+    request_id = uuid.uuid4().hex[:12]
+    _write_json(folder(data_dir) / f"{request_id}.json", {
+        "id": request_id, "kind": "moves", "client": clean_client(client), "created": clock(), "plan_id": str(plan_id)[:12]})
+    return request_id
+
+
 def answer_of(data_dir, request_id):
     if not valid_id(request_id):
         return None
@@ -166,6 +174,7 @@ def pending(data_dir, clock=time.time) -> list[dict]:
             continue
         request["client"] = clean_client(request.get("client"))
         request["mirror_first"] = bool(request.get("mirror_first"))
+        request["plan_id"] = str(request.get("plan_id") or "")[:12]
         request["paths"] = [str(path) for path in request.get("paths") or [] if isinstance(path, str)][:MAX_PATHS]
         request["modules"] = [key for key in request.get("modules") or [] if isinstance(key, str)][:MAX_MODULES]
         request["read"], request["write"] = bool(request.get("read")), bool(request.get("write"))
