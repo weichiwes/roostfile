@@ -19,6 +19,9 @@ APP_FILES = (
     "roostfile_cli.py", "roostfile.cmd", "agent_bridge.py", "agent_window.py", "agent_credit.py", "AI-SETUP.md",
     # Gives the Start menu and desktop shortcuts Roostfile's icon, and makes them if an install left none.
     "shortcuts.py",
+    # 0.4, the file manager: one-sentence questions, packs, move plans, USB drives, new files and versions,
+    # the mistake book, invoices, advisor rounds and writing snapshots, and what runs after a scan.
+    "ask.py", "packs.py", "moves.py", "removable.py", "arrivals.py", "mistakes.py", "invoices.py", "drafts.py", "manager_hooks.py",
 )
 
 

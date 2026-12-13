@@ -201,6 +201,22 @@ def cmd_update(args):
             "next": "Roostfile closed and an installer window opened. When it says Installed, Roostfile opens again; run roostfile status to see the version."}
 
 
+def cmd_ask(args):
+    return tool(args.data, "ask_files", {"question": " ".join(args.words), "limit": args.limit})
+
+
+def cmd_new(args):
+    return tool(args.data, "new_files", {"days": args.days, "limit": args.limit})
+
+
+def cmd_mistakes(args):
+    return tool(args.data, "mistake_book", {"subject": " ".join(args.subject), "days": args.days, "limit": args.limit})
+
+
+def cmd_invoices(args):
+    return tool(args.data, "invoices", {"month": args.month, "status": args.status, "limit": args.limit})
+
+
 def cmd_search(args):
     return tool(args.data, "search_files", {"query": " ".join(args.words), "limit": args.limit})
 
@@ -271,7 +287,10 @@ def cmd_call(args):
         raise Failure(f"The arguments are not JSON: {exc}. In PowerShell, put the JSON in a file and pass --args-file.") from None
     if not isinstance(arguments, dict):
         raise Failure('The arguments must be a JSON object, such as {"query": "肖四"}.')
-    return tool(args.data, args.tool, arguments)
+    reply = tool(args.data, args.tool, arguments)
+    if args.tool == "propose_moves" and isinstance(reply, dict) and not reply.get("window_running"):
+        reply["window_running"] = ensure_running(args.data)  # The plan waits in the window, so the window must be open.
+    return reply
 
 
 def cmd_modules(args):
@@ -383,6 +402,24 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument("--cn", action="store_true", help="Try the mirror in mainland China first")
     update.add_argument("--timeout", type=float, default=CONNECT_WAIT)
     update.set_defaults(run=cmd_update)
+    ask_parser = commands.add_parser("ask", help="Ask in the person's own words, a whole sentence; answers with passages")
+    ask_parser.add_argument("words", nargs="+")
+    ask_parser.add_argument("--limit", type=int, default=5)
+    ask_parser.set_defaults(run=cmd_ask)
+    new_parser = commands.add_parser("new", help="Files that arrived lately: newer versions and what changed, copies you have, dates in them")
+    new_parser.add_argument("--days", type=int, default=3)
+    new_parser.add_argument("--limit", type=int, default=30)
+    new_parser.set_defaults(run=cmd_new)
+    mistakes_parser = commands.add_parser("mistakes", help="The mistake book: photos and notes of wrong answers, by subject and chapter")
+    mistakes_parser.add_argument("subject", nargs="*")
+    mistakes_parser.add_argument("--days", type=int, default=0)
+    mistakes_parser.add_argument("--limit", type=int, default=50)
+    mistakes_parser.set_defaults(run=cmd_mistakes)
+    invoices_parser = commands.add_parser("invoices", help="Invoices found in the archive, one per invoice number, with duplicates and ones claimed before")
+    invoices_parser.add_argument("--month", default="", help="2026-11")
+    invoices_parser.add_argument("--status", default="all", choices=["all", "unclaimed", "claimed"])
+    invoices_parser.add_argument("--limit", type=int, default=100)
+    invoices_parser.set_defaults(run=cmd_invoices)
     search = commands.add_parser("search")
     search.add_argument("words", nargs="+")
     search.add_argument("--limit", type=int, default=10)

@@ -317,7 +317,8 @@ class NewToolTests(Scratch):
         self.assertEqual(len(server.call("recent_files", {"days": 7})["files"]), 2)
         home = self.root / "home"
         (home / "Downloads").mkdir(parents=True)
-        with patch.object(Path, "home", lambda: home), patch("study_connect.find_folders", lambda: []):
+        with patch.object(Path, "home", lambda: home), patch("study_connect.find_folders", lambda: []), \
+                patch("study_connect.default_drives", lambda: []):  # A Windows runner's D: has folders of its own.
             found = server.call("suggest_folders", {})
         self.assertEqual([(item["key"], item["state"]) for item in found["folders"]], [("downloads", "new")])
         self.assertEqual(found["added"], [str(self.source)])

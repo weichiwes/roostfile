@@ -22,7 +22,7 @@ import theme
 
 TICK_MS = 1500
 NOTE_FOLDERS = agent_bridge.NOTE_FOLDERS
-READING_TOOLS = {"search_files", "read_file_text", "library_overview", "recent_files", "today_brief", "subject_pack",
+READING_TOOLS = {"ask_files", "search_files", "read_file_text", "library_overview", "recent_files", "today_brief", "subject_pack",
                  "version_families", "checklist_status", "upcoming_deadlines", "dates_in_files", "compare_versions"}
 ALIVE_EVERY = 4  # Ticks between touches of app-alive, well inside agent_bridge.ALIVE_SECONDS.
 
@@ -88,7 +88,7 @@ class RequestDialog(QDialog):
             self.write.setChecked(True)
             inside.addWidget(self.write)
             inside.addWidget(_label(t("Collections, links, checklists, dates, and notes it writes for you as new files. "
-                                      "Your files are never moved, renamed, changed or deleted."), "agNote"))
+                                      "Your files are not moved, renamed, changed or deleted: moving needs its own switch in Settings and your Allow each time."), "agNote"))
         self.folders = []
         paths = [path for path in request["paths"] if not agent_bridge.risky_folder(path)]
         if paths:
@@ -136,6 +136,47 @@ class RequestDialog(QDialog):
                 "modules": [key for key, box in self.modules if box.isChecked()]}
 
 
+class MovesDialog(QDialog):
+    """A move plan an assistant proposed: every file, from where to where. Only Allow carries it out."""
+
+    def __init__(self, request, plan, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("An AI assistant proposes moving files"))
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setStyleSheet(style())
+        self.setMinimumWidth(560)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 16)
+        outer.setSpacing(10)
+        moving = [entry for entry in plan["entries"] if not entry.get("aside")]
+        aside = [entry for entry in plan["entries"] if entry.get("aside")]
+        outer.addWidget(_label(t("{client} proposes moving {count} files", client=request["client"], count=len(plan["entries"])), "agTitle"))
+        if plan.get("reason"):
+            outer.addWidget(_label(plan["reason"], "agText"))
+        listing = QListWidget()
+        for entry in moving:
+            origin, target = Path(entry["from"]), Path(entry["to"])
+            renamed = origin.name != target.name
+            text = (f"{origin.name}  →  {target.parent.name}{'/' + target.name if renamed else ''}")
+            item = QListWidgetItem(text)
+            item.setToolTip(f"{entry['from']}\n→ {entry['to']}")
+            listing.addItem(item)
+        for entry in aside:
+            item = QListWidgetItem(t("{name}  →  set aside", name=Path(entry["from"]).name))
+            item.setToolTip(f"{entry['from']}\n→ {entry['to']}")
+            listing.addItem(item)
+        outer.addWidget(listing, 1)
+        outer.addWidget(_label(t("Nothing is deleted: files set aside go to a set-aside folder beside them. "
+                                 "Settings, under connected tools, puts everything back with one click."), "agNote"))
+        buttons = QDialogButtonBox()
+        allow = buttons.addButton(t("Move them"), QDialogButtonBox.AcceptRole)
+        allow.setObjectName("primary")
+        buttons.addButton(t("Don't move"), QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+
 class AgentRequests(QObject):
     """Watches for requests while the window runs. host is the main window (desktop_app.ArchiveWindow).
 
@@ -158,6 +199,7 @@ class AgentRequests(QObject):
         self.data_dir = Path(data_dir)
         self.ask = ask or self.ask_person  # Tests answer for the person.
         self.ask_update_fn = self.ask_update
+        self.ask_moves_fn = self.ask_moves
         self.start_updater = agent_bridge.start_updater
         self.busy = False
         self.ticks = 0
@@ -238,6 +280,9 @@ class AgentRequests(QObject):
         if request.get("kind") == "update":
             self.handle_update(request)
             return
+        if request.get("kind") == "moves":
+            self.handle_moves(request)
+            return
         choices = self.ask(request)
         if not agent_bridge.still_waiting(self.data_dir, request["id"]):
             return  # The agent gave up while the dialog was open.
@@ -307,13 +352,45 @@ class AgentRequests(QObject):
             on_disk = json.loads(Path(host.config_file).read_text(encoding="utf-8"))
         except (OSError, ValueError, AttributeError):
             return
-        keys = ("mcp", "mcp_write", "mcp_hidden_sources")
+        keys = ("mcp", "mcp_write", "mcp_hidden_sources", "allow_moves")
         if not isinstance(on_disk, dict) or all(on_disk.get(key) == host.config.get(key) for key in keys):
             return
-        raised = any(on_disk.get(key) is True and host.config.get(key) is not True for key in ("mcp", "mcp_write"))
+        raised = any(on_disk.get(key) is True and host.config.get(key) is not True for key in ("mcp", "mcp_write", "allow_moves"))
         host.save_config()
         if raised:
             host.show_status(t("A program outside Roostfile tried to turn on AI access. Roostfile turned it back off."), 8)
+
+    def ask_moves(self, request, plan):
+        dialog = MovesDialog(request, plan, None)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog.exec() == QDialog.Accepted
+
+    def handle_moves(self, request):
+        import moves
+        try:
+            plan = moves.load(self.data_dir, request.get("plan_id"))
+        except LookupError:
+            agent_bridge.respond(self.data_dir, request["id"], False, error="no such plan")
+            return
+        if self.host.setting(moves.SWITCH) is not True or plan.get("status") != "proposed":
+            moves.decline(self.data_dir, plan["id"])
+            agent_bridge.respond(self.data_dir, request["id"], False, error="moving files is off" if plan.get("status") == "proposed" else plan.get("status"))
+            return
+        allowed = self.ask_moves_fn(request, plan)
+        if not allowed:
+            moves.decline(self.data_dir, plan["id"])
+            agent_bridge.respond(self.data_dir, request["id"], False)
+            return
+        result = moves.apply(self.data_dir, plan["id"])
+        agent_bridge.respond(self.data_dir, request["id"], True, counts=result["counts"])
+        host = self.host
+        if not host.scanning:
+            host.start_scan()
+        done = result["counts"].get("moved", 0)
+        host.confirm(t("Moved {count} files. Settings, under connected tools, can put them back.", count=done), 6)
+        host.roo_say(t("Moved {count} files for {client}", count=done, client=request["client"]), "working", 4)
 
     def ask_update(self, request):
         box = QMessageBox(QMessageBox.Question, t("Update Roostfile"),
@@ -344,7 +421,7 @@ class AgentRequests(QObject):
 # ---------------------------------------------------------------- Settings
 
 TOOL_WORDS = {
-    "search_files": "searched", "read_file_text": "read", "library_overview": "looked over the archive",
+    "ask_files": "asked", "search_files": "searched", "read_file_text": "read", "library_overview": "looked over the archive",
     "recent_files": "listed recent files", "suggest_folders": "looked for folders to add", "today_brief": "read today's brief",
     "subject_pack": "looked at a subject's files", "save_note": "saved a note", "list_collections": "listed collections",
     "list_collection_files": "opened a collection", "list_linked_files": "listed linked files", "link_files": "linked files",
@@ -362,7 +439,7 @@ TOOL_WORDS = {
 def work_line(entry, client) -> str:
     """Roo's words for one call: what was found, read or saved, not just that something happened."""
     tool = entry.get("tool")
-    if tool == "search_files" and isinstance(entry.get("count"), int) and entry["count"]:
+    if tool in ("search_files", "ask_files") and isinstance(entry.get("count"), int) and entry["count"]:
         return t("Found {count} files for {client}", count=entry["count"], client=client)
     if tool == "read_file_text" and entry.get("detail"):
         return t("{client} is reading {file}", client=client, file=entry["detail"].split(" · ")[0])
@@ -434,10 +511,14 @@ def add_assistants(host, layout, read_box, write_box, label):
     row.addWidget(record)
     revoke = QPushButton(t("Take back access"))
     revoke.setObjectName("quiet")
+    holder = []
 
     def take_back():
         host.save_setting("mcp", False)
         host.save_setting("mcp_write", False)
+        host.save_setting("allow_moves", False)
+        if holder:
+            holder[0].setChecked(False)
         host.save_setting("ai_clients", [])
         read_box.setChecked(False)
         write_box.setChecked(False)
@@ -448,3 +529,35 @@ def add_assistants(host, layout, read_box, write_box, label):
     row.addWidget(revoke)
     row.addStretch(1)
     layout.addLayout(row)
+    holder.append(add_moves(host, layout, label))
+
+
+def add_moves(host, layout, label):
+    """The switch for move plans, off until the person turns it on, and a way to put the last plan back."""
+    import moves
+    moves_box = QCheckBox(t("Let assistants propose moving and renaming files"))
+    moves_box.setChecked(host.setting(moves.SWITCH) is True)
+    moves_box.toggled.connect(lambda on: host.save_setting(moves.SWITCH, bool(on)))
+    layout.addWidget(moves_box)
+    note = label(t("Each plan shows here first and moves nothing until you allow it. Nothing is ever deleted, and every plan can be put back."), "caption")
+    note.setWordWrap(True)
+    layout.addWidget(note)
+    done = [plan for plan in moves.recent(host.data_root) if plan["status"] in ("applied", "partly undone")]
+    if done:
+        last = done[0]
+        row = QHBoxLayout()
+        undo = QPushButton(t("Put back the last move ({count} files)", count=last["counts"].get("moved", 0)))
+        undo.setObjectName("quiet")
+
+        def put_back():
+            result = moves.undo(host.data_root, last["plan_id"])
+            undo.setEnabled(False)
+            if not host.scanning:
+                host.start_scan()
+            left = sum(1 for move in result["moves"] if move.get("undo") not in (None, "put back"))
+            host.confirm(t("Put the files back.") if not left else t("Put most files back; {count} could not go back.", count=left), 6)
+        undo.clicked.connect(put_back)
+        row.addWidget(undo)
+        row.addStretch(1)
+        layout.addLayout(row)
+    return moves_box

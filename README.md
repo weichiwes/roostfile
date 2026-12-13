@@ -87,6 +87,15 @@ Follow https://github.com/weichiwes/roostfile/blob/main/AI-SETUP.md to install R
 
 It installs Roostfile, then asks you to click **Allow** once in a window Roostfile opens. After that, just say what you need: which copy of the notes is the newest, what an application still lacks, where yesterday's spreadsheet from WeChat went, or a review list built from your own mistake notebook.
 
+**What an assistant can't do alone, and can with Roostfile (0.4):**
+- **Ask in one sentence:** the assistant passes your words whole (`roostfile ask`); Roostfile cuts them by what your files actually contain and returns the passage that answers, with its source, including words in photos, scans and zip files.
+- **New files speak up:** when a file lands in WeChat or Downloads, Roostfile tells whether it is a newer version of something you have and what changed, an identical copy, or holds a deadline. Roo says so only when it matters.
+- **The truth about versions:** which copy is newest, which version went out (its exact bytes sit in the WeChat folder), and which version a returned revision was edited from, with the comments you have already dealt with.
+- **Mistake book and invoice ledger:** photographed mistakes filed by subject and chapter, the same question twice recognised; invoices counted once per number, with ones claimed before remembered.
+- **Writing snapshots:** each save of a thesis-like file is copied, with its time, into the archive; the file itself is untouched. Export the writing process, or bring back an earlier save.
+- **USB drives remembered:** after you say so, a stick's files stay searchable when it is unplugged, and results say which stick.
+- **Tidying:** by default a pack, a folder of shortcuts (or copies) in Documents\Roostfile packs, with your files left where they are. To really move files, turn on "Let assistants propose moving and renaming files" in Settings: each plan shows in Roostfile first, moves nothing until you allow it, can be put back in one click, and never deletes.
+
 **How:** Roostfile ships a command line, `roostfile` (`%LOCALAPPDATA%\Roostfile\roostfile.cmd` on Windows). The assistant runs it to search, read and organise, and each command prints one JSON reply. It offers exactly the tools of the MCP server below, behind the same switches.
 
 **You allow it:** when it runs `roostfile connect`, Roostfile opens a window naming the assistant and listing what it asks for: reading the archive, organising, folders to add, modules to turn on. Untick anything; nothing changes until you click **Allow**. The window also says that what the assistant reads goes to the AI service behind it.
@@ -142,7 +151,7 @@ Everything a tool reads goes into the AI's context, and you pay for that context
 
 Under Sources, any folder can be kept from connected tools while staying searchable here, for confidential or private work.
 
-It runs over stdin and stdout, opens no network connection, and reaches only what is already in your archive. Both switches are read on every request, so turning one off works at once, even mid-session. No tool moves, changes or deletes a file.
+It runs over stdin and stdout, opens no network connection, and reaches only what is already in your archive. Both switches are read on every request, so turning one off works at once, even mid-session. No tool moves, changes or deletes a file, except `propose_moves`, which only proposes: it needs its own switch in Settings and your Allow in the window each time, can be undone, and never deletes.
 
 ## Getting started
 

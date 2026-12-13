@@ -34,15 +34,17 @@ def words(lang, text, **values) -> str:
     return text.format(**values) if values else text
 
 
-def found_by(name, terms, lang) -> str | None:
-    """How a search found a file: its name, its text, words read from a picture, or text inside a zip."""
+def found_by(name, terms, lang, from_picture=False) -> str | None:
+    """How a search found a file: its name, its text, words read from a picture, or text inside a zip.
+
+    from_picture: the text was read from the page images, as for a scanned PDF with no text of its own."""
     if not terms:
         return None
     lowered = str(name).casefold()
     if any(str(term).casefold() in lowered for term in terms):
         return words(lang, "its name")
     ext = Path(str(name)).suffix.casefold()
-    if ext in IMAGE_EXTS:
+    if ext in IMAGE_EXTS or from_picture:
         return words(lang, "words read from the picture")
     if ext in ARCHIVE_EXTS:
         return words(lang, "text inside the zip")
@@ -78,7 +80,7 @@ def did(server, name, arguments, reply, seconds) -> str | None:
         return None
     lang = language(server.data_dir)
     arguments = arguments if isinstance(arguments, dict) else {}
-    if name == "search_files":
+    if name in ("search_files", "ask_files"):
         total = library_size(server, server.archive())
         files = reply.get("files") or []
         if not files:

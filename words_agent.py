@@ -70,6 +70,7 @@ WORDS = {
     " · refused": " · 被拒绝",
     "used {tool}": "使用了 {tool}",
     "searched": "搜索了",
+    "asked": "问了",
     "read": "读取了",
     "looked over the archive": "看了资料库概况",
     "listed recent files": "看了最近的文件",
@@ -95,8 +96,8 @@ WORDS = {
     "The name is what the program calls itself. Allow only if you just asked an AI assistant to use Roostfile.":
         "名字是对方自己报的。只有在你刚刚让 AI 助手用栖档时，才点允许。",
     "Organise and save notes": "帮你整理、存笔记",
-    "Collections, links, checklists, dates, and notes it writes for you as new files. Your files are never moved, renamed, changed or deleted.":
-        "建文件集、关联文件、放进清单、加日期，并把它为你写的笔记存成新文件。你的文件不会被移动、改名、修改或删除。",
+    "Collections, links, checklists, dates, and notes it writes for you as new files. Your files are not moved, renamed, changed or deleted: moving needs its own switch in Settings and your Allow each time.":
+        "文件集、关联、清单、日期，以及它替你写成新文件的笔记。你的文件不会被移动、改名、修改或删除：移动文件要在设置里单独打开，而且每次都要你点允许。",
     "Files received in WeChat": "微信收到的文件",
     "Files received in QQ": "QQ 收到的文件",
     "This folder already holds {names}, which Roostfile reads on its own. Remove that under Sources first to add the whole folder.":
@@ -118,4 +119,19 @@ WORDS = {
     "compared two versions": "对比了两个版本",
     "opened": "打开了",
     "showed in its folder": "在文件夹里显示了",
+    "An AI assistant proposes moving files": "AI 助手想帮你移动文件",
+    "{client} proposes moving {count} files": "「{client}」想移动 {count} 个文件",
+    "{name}  →  set aside": "{name}  →  放进栖档回收区",
+    "Nothing is deleted: files set aside go to a set-aside folder beside them. Settings, under connected tools, puts everything back with one click.":
+        "不会删除任何文件：放到一边的文件会进旁边的「栖档回收区」文件夹。在设置 →「连接的工具与 AI 助手」里一键就能全部放回原处。",
+    "Move them": "移动",
+    "Don't move": "不移动",
+    "Moved {count} files. Settings, under connected tools, can put them back.": "移动了 {count} 个文件。设置 →「连接的工具与 AI 助手」里可以放回原处。",
+    "Moved {count} files for {client}": "帮「{client}」移动了 {count} 个文件",
+    "Let assistants propose moving and renaming files": "允许 AI 助手提出移动、改名文件的方案",
+    "Each plan shows here first and moves nothing until you allow it. Nothing is ever deleted, and every plan can be put back.":
+        "每个方案都先在栖档里给你看，你点允许才会动。不会删除任何文件，每次都能放回原处。",
+    "Put back the last move ({count} files)": "把上次移动的 {count} 个文件放回原处",
+    "Put the files back.": "文件都放回原处了。",
+    "Put most files back; {count} could not go back.": "大部分文件放回原处了，有 {count} 个没能放回。",
 }

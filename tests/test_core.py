@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import ArchiveCore
+from core import fingerprint, ArchiveCore
 import core as core_module
 
 
@@ -414,7 +414,7 @@ class ArchiveCoreTests(unittest.TestCase):
         self.core.scan_all()
         updated = self.core.get_file(archived["id"])
         self.assertEqual(updated["archive_path"], "")
-        self.assertEqual(updated["content_hash"], "")
+        self.assertEqual(updated["content_hash"], fingerprint(path))  # The new content's own, not the archived copy's.
         self.assertIn("切换模式后", updated["text"])
         self.assertEqual(historical_copy.read_text(encoding="utf-8"), "归档前的正文")
         self.assertEqual(len(list(self.core.vault_dir.rglob("*.txt"))), 1)
