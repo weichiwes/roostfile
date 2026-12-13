@@ -3852,6 +3852,9 @@ class ArchiveWindow(QMainWindow):
         key = self.config.get("hotkey", DEFAULT_HOTKEY)
         if not self.hotkey.register(key) and FolderWatcher.available:
             self.show_status(t("{key} is used by another program. Choose another shortcut in Settings.", key=key_label(key)))
+        if not self.demo:
+            import shortcuts
+            shortcuts.ensure(BASE, self.config, self.save_setting, language() == "zh")
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(app_icon(), self)
             self.tray.setToolTip(app_name())

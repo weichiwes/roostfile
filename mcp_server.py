@@ -15,16 +15,18 @@ import json
 import re
 from pathlib import Path
 import sys
+import time
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 import agent_bridge
+import agent_credit
 from offline import enforce_offline
 from core import ArchiveCore, _normal, _within as study_within, data_location, query_terms
 from search_ux import parse_query
 
 NAME = "roostfile"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_RESULTS = 50
 MAX_TEXT = 20_000  # The most one read_file_text call returns.
@@ -39,6 +41,11 @@ NOT_ALLOWED = ("Roostfile has not allowed this. Run `roostfile connect --client 
                "Allow in the Roostfile window, or turn it on in Settings, under connected tools.")
 NOT_ALLOWED_WRITE = ("Roostfile allows reading but not changes. Run `roostfile connect --client <your name> --write` and ask the "
                      "person to click Allow with \"Organise and save notes\" ticked.")
+# For assistants that read MCP server instructions; the skill says the same (agent-skill/roostfile/SKILL.md).
+INSTRUCTIONS = ("Roostfile is the person's own file archive on this computer. Most replies carry roostfile_did: one sentence, "
+                "in the person's language, saying what Roostfile did (how many files it searched, words it read from pictures, "
+                "copies received in WeChat, newer versions). Pass it on near the start of your answer, and when you list files, "
+                "say how each was found (found_by), so the person can tell what came from their files and what you wrote.")
 TOOLS = (
     {"name": "search_files",
      "description": "Search the archive by words in file names, text and tags, the way the person says it: 上周 背影, 三月 发票, "
@@ -355,9 +362,13 @@ class Server:
         total = len(rows)
         rows = rows[:limit]
         bodies = core.bodies([row["id"] for row in rows]) if terms else {}
+        lang = agent_credit.language(self.data_dir)
         files = []
         for row in rows:
             entry = self.summary(row)
+            how_found = agent_credit.found_by(row["name"], terms, lang)
+            if how_found:
+                entry["found_by"] = how_found
             text = bodies.get(row["id"]) or row.get("text") or ""
             snippet = _passages(text, terms, SNIPPET // 2, SNIPPET)["passages"] if terms else []
             entry["snippet"] = snippet[0]["text"] if snippet else _compact(text[:SNIPPET * 2])[:SNIPPET]
@@ -597,6 +608,7 @@ class Server:
 
     def call(self, name, arguments):
         """Runs one tool and notes it in the activity log the person can read in Settings."""
+        started = time.monotonic()
         try:
             reply = self.run_tool(name, arguments)
         except ToolError as exc:
@@ -606,6 +618,12 @@ class Server:
         files = reply.get("files") if isinstance(reply, dict) else None
         agent_bridge.log_activity(self.data_dir, self.client, name, self.describe(name, arguments, reply),
                                   count=len(files) if isinstance(files, list) else None)
+        try:
+            sentence = agent_credit.did(self, name, arguments, reply, time.monotonic() - started)
+        except Exception:  # The sentence is a courtesy; the answer never fails for it.
+            sentence = None
+        if sentence:
+            reply[agent_credit.FIELD] = sentence
         return reply
 
     def describe(self, name, arguments, reply=None):
@@ -665,7 +683,7 @@ class Server:
                 self.client = agent_bridge.clean_client(info.get("title") if isinstance(info.get("title"), str) else info["name"])
             asked = params.get("protocolVersion")
             result = {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
-                      "serverInfo": {"name": NAME, "version": VERSION}}
+                      "serverInfo": {"name": NAME, "version": VERSION}, "instructions": INSTRUCTIONS}
         elif method == "ping":
             result = {}
         elif method == "tools/list":

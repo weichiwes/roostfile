@@ -40,6 +40,7 @@ BASE = Path(__file__).resolve().parent
 sys.path[:0] = [str(BASE / ".vendor"), str(BASE)]
 
 import agent_bridge  # noqa: E402
+import agent_credit  # noqa: E402
 from core import data_location  # noqa: E402
 import mcp_server  # noqa: E402
 
@@ -333,7 +334,10 @@ def cmd_open(args):
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
     agent_bridge.log_activity(args.data, server.client, args.command, row["name"])
-    return {"opened" if args.command == "open" else "revealed": row["name"], "path": path}
+    lang = agent_credit.language(args.data)
+    did = agent_credit.words(lang, "Roostfile opened {file}" if args.command == "open" else "Roostfile showed {file} in its folder", file=row["name"])
+    return {"opened" if args.command == "open" else "revealed": row["name"], "path": path,
+            agent_credit.FIELD: did + ("。" if lang == "zh" else ".")}
 
 
 def cmd_mcp_config(args):
