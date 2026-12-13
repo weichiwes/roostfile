@@ -134,4 +134,16 @@ WORDS = {
     "Put back the last move ({count} files)": "把上次移动的 {count} 个文件放回原处",
     "Put the files back.": "文件都放回原处了。",
     "Put most files back; {count} could not go back.": "大部分文件放回原处了，有 {count} 个没能放回。",
+    "Roostfile found {total} mistakes ({questions} different questions) in your photos and notes": "栖档从你的照片和笔记里找到 {total} 道错题（{questions} 道不同的题）",
+    "{n} read from photos on this computer": "{n} 道是在这台电脑上从照片里认出来的",
+    "{n} photos were a question photographed again, not counted twice": "有 {n} 张是同一道题又拍了一次，没有重复算",
+    "Roostfile looked at the {n} files that arrived in the last {days} days": "栖档看了最近 {days} 天收到的 {n} 份文件",
+    "{n} newer versions of files you have": "{n} 份是你已有资料的新版本",
+    "{n} with dates in them": "{n} 份里有日期",
+    "{n} identical to ones you have": "{n} 份和你已有的一模一样",
+    "Roostfile found {n} invoices in your files": "栖档在你的文件里找到 {n} 张发票",
+    "{n} of them saved more than once, counted once": "其中 {n} 张存了不止一份，只算一张",
+    "{n} claimed before": "{n} 张以前报过",
+    "Roostfile found that {file} was edited from {base}, with {comments} comments, {changed} of them on paragraphs you have rewritten since":
+        "栖档看出「{file}」是在「{base}」上改的，有 {comments} 条批注，其中 {changed} 条所在的段落你后来已经改过",
 }
